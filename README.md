@@ -1,5 +1,8 @@
 # Wind Tunnel Controller
 
+> **Note (2026-12):** this README describes an early state of the project and is partly outdated.
+> For an accurate description of the current system, its known issues and the plan for a rewrite, see [`docs/`](docs/README.md).
+
 A Flask-based web application for controlling and monitoring a university wind tunnel system. Designed for Raspberry Pi 5 with a 1080p touchscreen display.
 
 ## Features
