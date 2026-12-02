@@ -64,10 +64,6 @@ as "don't change this". These are therefore questions, not recommendations:
 
 ## Screens
 
-* **Phone navigation.** The 6-item bottom bar scrolls sideways and hides System. Material's
-  guideline is at most 5 items plus "More".
-* **Plots on phones.** They take every vertical swipe, so the page is hard to scroll.
-  *Proposal:* two fingers to pan, as embedded Google Maps does.
 * **Data timeline.** It always spans the whole recording; after months, a 2-minute run is
   less than a pixel wide. *Proposal:* zoom and presets ("Today", "Last hour", a run), like
   Grafana's time picker.
