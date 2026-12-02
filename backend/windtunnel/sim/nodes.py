@@ -21,7 +21,7 @@ import websockets
 from .plant import Plant
 
 log = logging.getLogger("windtunnel.sim.nodes")
-FW_VERSION = "1.0.1"
+FW_VERSION = "1.0.2"
 
 # The real firmware's driver catalogue (firmware/test_host: `tests --catalog`), so forms match real nodes.
 CATALOG: list[dict[str, Any]] = json.loads((Path(__file__).parent / "catalog.json").read_text())
