@@ -6,9 +6,7 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 **Nothing has run on the Pi, on a real ESP32 or on the tunnel yet.**
 
 * Node firmware **1.0.0 is released** (GitHub release `fw-v1.0.0`, made on the Releases page);
-  the Pi's download script fetched and verified it. `firmware/VERSION` now pins **1.0.1** (the
-  fixes from the December review): its release `fw-v1.0.1` is made after that pull request is
-  merged; until then apply says the firmware could not be fetched.
+  the Pi's download script fetched and verified it. `firmware/VERSION` now pins **1.0.2** (the fixes from the December review and the boot-loop guard): its release `fw-v1.0.2` is made after that pull request is merged; until then apply says the firmware could not be fetched.
 * A review by five separate reviewers (one per area) found about 50 bugs, all fixed with tests
   where they can run here; what is not a plain bug is collected in [08-ideas.md](08-ideas.md).
 * The first real install, the **demo profile in a Proxmox container**, is being tried
@@ -28,7 +26,7 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 1. **Flash the SSD** with Raspberry Pi OS (64-bit, desktop, Trixie), connect the phone (USB tethering) or a USB WiFi stick, and run the installer (see [deployment-guide.md](deployment-guide.md)). Restart when asked. The first restart loads the PWM overlay; the backend finds the PWM chip by itself.
 2. **Touchscreen:** the kiosk starts on the UI. Check the on-screen keyboard in text fields (run names). `./windtunnel info` shows the AP passphrase and the admin PIN.
 3. **Nodes:** flash both ESP32s from the Nodes screen (USB to the Pi), adopt them with the Pitot and Force-balance templates. **Check the HX711 pin mapping** (which cell is lift front/rear/drag) and the SDP address (0x26 for SDP811).
-4. **Fan output, with the cabinet switched to external setpoint:** in Fan power mode set 10 %, 50 %, 85 %, 100 % and **measure the BNC voltage** with a multimeter. This also answers the open question about saturation near 20 m/s (module potentiometer or the drive's current limit).
+4. **Fan output, with the cabinet switched to external setpoint:** System → Calibration → Fan → **Measure output voltage**: a multimeter at the BNC input, the voltage at a few fan powers; saving corrects the output so that x % gives x % of 10 V. This also answers the open question about saturation near 20 m/s (module potentiometer or the drive's current limit). Then **Measure the fan curve** (about 3 minutes, test section empty) and use it: the airspeed controller's feedforward then matches this fan.
 5. **Zero and tare** with the fan off. Then check the airspeed against the handheld PCE-PDA at a few speeds; recalibrate in the UI if needed.
 6. **Controller:** step the target (e.g. 5 → 10 → 15 m/s) and tune Kp/Ki on the Calibration screen (System → Calibration) if the response is too slow or overshoots. The defaults come from the plant model, not from the real tunnel.
 7. **Safety behaviour:** STOP; pull the pitot node's power while running in airspeed mode (the fan must ramp down with an alarm); with the fan in fan power mode, check that the airspeed reads positive (swapped tubes read negative and airspeed mode refuses to start); close the browser while running (the fan must stop after 60 s).
