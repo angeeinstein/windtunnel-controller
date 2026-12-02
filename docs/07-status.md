@@ -11,7 +11,7 @@ on a real ESP32 or on the tunnel yet.**
 | Backend | 26 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, and a full end-to-end run in demo mode with simulated nodes. ruff clean. |
 | Frontend | eslint + `tsc` + Vite build clean. Every screen and the main flows were clicked through in headless Chromium against the demo backend at 1920×1080 and 400×860: airspeed/fan control, slider live update, keypad, STOP, plots (pan/zoom/readout), runs, USB export (simulated), PIN, node configure/adopt/flash/OTA (simulated), sequences, formulas, calibration, theme/units. 1 h of 100 Hz data in two plots draws at about 20 ms per frame with 4× CPU slowdown. |
 | Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (57 % of an OTA slot). 1332 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
-| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 21 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
+| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 24 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
 
 ## On-site checklist (first install)
 
@@ -22,7 +22,8 @@ on a real ESP32 or on the tunnel yet.**
 5. **Zero and tare** with the fan off. Then check the airspeed against the handheld PCE-PDA at a few speeds; recalibrate in the UI if needed.
 6. **Controller:** step the target (e.g. 5 → 10 → 15 m/s) and tune Kp/Ki on the Calibrate screen if the response is too slow or overshoots. The defaults come from the plant model, not from the real tunnel.
 7. **Safety behaviour:** STOP; pull the pitot node's power while running in airspeed mode (the fan must ramp down with an alarm); close the browser while running (the fan must stop after 60 s).
-8. **Update path:** with internet over the phone, run *Check for updates* and *Install update* once from the System screen.
+8. **Access point change:** on the System screen change the AP passphrase and do *not* confirm. After the revert time the old passphrase must work again, and both nodes must reconnect by themselves (they get the old credentials back 15 s before the revert). Then change it again and confirm, and check that the nodes follow.
+9. **Update path:** with internet over the phone, run *Check for updates* and *Install update* once from the System screen.
 
 ## Known limitations / later
 
