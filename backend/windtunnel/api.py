@@ -19,7 +19,7 @@ from .export import FrameWriter, export_channels, file_name, preview, write_csv
 from .formula import FormulaError
 from .nodes import TEMPLATES, NodeError
 from .physics import fit_polynomial
-from .system import AgentError, follow_agent_job
+from .system import AgentError, follow_agent_job, normalize_usb
 
 if TYPE_CHECKING:
     from .app import Core
@@ -673,19 +673,44 @@ class ApBody(BaseModel):
     channel: int = Field(6, ge=1, le=13)
 
 
-@router.put("/system/ap", dependencies=ADMIN)
-async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
+async def _nodes_wifi(c: Core, ssid: str, psk: str) -> None:
+    """Stage credentials on every connected node (each reverts by itself if it cannot reconnect)."""
     for did in list(c.hub.sessions):
         try:
-            await c.hub.command(did, "wifi.set", {"ssid": body.ssid, "psk": body.psk, "server": "10.42.0.1"})
+            await c.hub.command(did, "wifi.set", {"ssid": ssid, "psk": psk, "server": "10.42.0.1"})
         except NodeError:
             pass
-    return await _agent(c, "ap.set", body.model_dump())
+
+
+@router.put("/system/ap", dependencies=ADMIN)
+async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
+    """Change the AP. The agent reverts it after `revert_in` s unless confirmed; nodes commit new
+    credentials as soon as they reconnect, so before that revert they are given the old ones back."""
+    old_ssid, old_psk = c.ap_credentials()
+    await _nodes_wifi(c, body.ssid, body.psk)
+    res = await _agent(c, "ap.set", body.model_dump())
+    if c.ap_revert_task:
+        c.ap_revert_task.cancel()
+        c.ap_revert_task = None
+    if res.get("changed", True) and old_psk:
+        revert_in = float(res.get("revert_in", 180))
+
+        async def restore_nodes() -> None:
+            await asyncio.sleep(max(5.0, revert_in - 15.0))
+            await _nodes_wifi(c, old_ssid, old_psk)
+            c.db.event("ap.unconfirmed", {"restored_nodes_to": old_ssid})
+
+        c.ap_revert_task = asyncio.get_running_loop().create_task(restore_nodes())
+    return res
 
 
 @router.post("/system/ap/confirm", dependencies=ADMIN)
 async def confirm_ap(c: Core = Depends(core)) -> dict:
-    return await _agent(c, "ap.confirm")
+    res = await _agent(c, "ap.confirm")
+    if c.ap_revert_task:
+        c.ap_revert_task.cancel()
+        c.ap_revert_task = None
+    return res
 
 
 class UplinkBody(BaseModel):
@@ -744,8 +769,9 @@ async def put_display(body: DisplayBody, c: Core = Depends(core)) -> dict:
 @router.get("/usb")
 async def usb(c: Core = Depends(core)) -> dict:
     res = await _agent(c, "usb.list")
-    c.flags["usb"] = res.get("devices", [])
-    return res
+    devices = normalize_usb(res.get("devices"))
+    c.flags["usb"] = devices
+    return {"devices": devices}
 
 
 class DeviceBody(BaseModel):
@@ -811,11 +837,11 @@ async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
     fname = file_name(t0, name)
 
     async def run(job: Any) -> dict:
-        if c.agent.simulated or not body.device:
+        if not body.device:
             target_dir = c.settings.data_dir / "exports"
         else:
             m = await c.agent.call("usb.mount", {"device": body.device})
-            target_dir = Path(m["path"])
+            target_dir = Path(m["mountpoint"])
         path = target_dir / fname
         loop = asyncio.get_running_loop()
 

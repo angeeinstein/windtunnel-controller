@@ -42,3 +42,25 @@ def test_retention_deletes_only_what_is_needed(tmp_path: Path, monkeypatch):
     days_left = conn.execute("SELECT COUNT(DISTINCT (t - ?) / ?) FROM samples", (day0, 86400 * US)).fetchone()[0]
     assert days_left >= 3, f"retention deleted too much: {days_left} of 5 days left"
     assert fake_usage(None).free / total >= 0.10
+
+
+def test_retention_skips_protected_oldest_window(tmp_path: Path, monkeypatch):
+    """A kept run on the oldest day must not stop retention of newer unprotected days (Codex P2)."""
+    path = tmp_path / "wt.db"
+    Database(path)
+    conn = connect(path)
+    day0 = 1_800_000_000 * US
+    conn.execute("INSERT INTO runs(name,t0,t1,keep) VALUES('kept', ?, ?, 1)", (day0, day0 + 3600 * US))
+    rows = [(1, day0 + 60 * US, 1.0, 0)] + [(1, day0 + d * 86400 * US + i * US, 1.0, 0) for d in (1, 2) for i in range(100)]
+    conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)", rows)
+    calls = {"n": 0}
+
+    def tight(_p):
+        calls["n"] += 1
+        return Usage(1000, 950, 50) if calls["n"] == 1 else Usage(1000, 0, 1000)
+
+    monkeypatch.setattr(shutil, "disk_usage", tight)
+    SampleWriter(path).retention(conn)
+    remaining = [r[0] for r in conn.execute("SELECT t FROM samples ORDER BY t")]
+    assert day0 + 60 * US in remaining, "the kept run's sample must stay"
+    assert not any(day0 + 86400 * US <= t < day0 + 2 * 86400 * US for t in remaining), "day 2 should be deleted"

@@ -29,7 +29,7 @@ from .nodes import NodeHub
 from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
 from .sim.nodes import SimNode, make_nodes
 from .sim.plant import Plant
-from .system import AgentClient, AgentError, SimulatedAgent
+from .system import AgentClient, AgentError, SimulatedAgent, normalize_usb
 from .ui_hub import UiHub
 
 log = logging.getLogger("windtunnel")
@@ -81,6 +81,7 @@ class Core:
         self.sim_nodes: list[SimNode] = []
         self.sim_spawn: Callable[[str], None] | None = None
         self.tasks: list[asyncio.Task] = []
+        self.ap_revert_task: asyncio.Task | None = None
         self._fw_cache: tuple[float, dict] = (0.0, {})
 
     # --- info ------------------------------------------------------------------------------
@@ -161,7 +162,7 @@ class Core:
             for key, action in (("uplink", "uplink.status"), ("usb", "usb.list")):
                 try:
                     res = await self.agent.call(action, timeout=5)
-                    self.flags[key] = res.get("devices", []) if key == "usb" else res
+                    self.flags[key] = normalize_usb(res.get("devices")) if key == "usb" else res
                 except (TimeoutError, AgentError, OSError):
                     self.flags[key] = [] if key == "usb" else None
             await asyncio.sleep(10)

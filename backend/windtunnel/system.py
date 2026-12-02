@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,44 @@ class AgentClient:
         return resp.get("result")
 
 
+def human_bytes(n: int | None) -> str:
+    if n is None:
+        return "—"
+    for unit in ("B", "kB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit in ("B", "kB") else f"{n:.1f} {unit}"
+        n /= 1000  # type: ignore[assignment]
+    return f"{n} B"
+
+
+def normalize_usb(devices: list[dict] | None) -> list[dict]:
+    """The agent's usb.list entries (conventions.md) → the shape the UI shows.
+
+    A stick is offered for export when its filesystem is supported and it is not mounted somewhere
+    else. Free space is read from the stick when it is mounted.
+    """
+    out = []
+    for d in devices or []:
+        mp = d.get("mountpoint")
+        free = None
+        if mp:
+            try:
+                free = shutil.disk_usage(mp).free
+            except OSError:
+                free = None
+        supported = bool(d.get("supported", True))
+        out.append({
+            "present": supported and not d.get("mounted_elsewhere", False),
+            "device": d.get("device", ""), "disk": d.get("disk"),
+            "label": d.get("label") or d.get("model") or Path(str(d.get("device", "USB stick"))).name,
+            "model": d.get("model", ""), "fstype": d.get("fstype", ""), "supported": supported,
+            "mounted_elsewhere": bool(d.get("mounted_elsewhere", False)),
+            "size": human_bytes(int(d["size"])) if d.get("size") else "—", "free": human_bytes(free),
+            "mounted": bool(mp), "path": mp or "",
+        })
+    return out
+
+
 class SimulatedAgent:
     """Plausible answers for demo/dev mode. Nothing on the host is changed."""
 
@@ -54,8 +93,9 @@ class SimulatedAgent:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
         self.jobs: dict[str, dict] = {}
-        self.usb = {"present": True, "device": "sda1", "label": "DEMO-STICK", "size": "28.8 GB", "free": "27.4 GB",
-                    "mounted": True, "path": str(data_dir / "exports")}
+        self.usb_present = True
+        self.usb_mounted = False
+        self.usb_path = data_dir / "exports"
         self.uplink = {"kind": "USB WiFi (wlan1)", "network": "Phone hotspot", "connected": False, "internet": False,
                        "saved": ["Phone hotspot"]}
         self.ap = {"ssid": "windtunnel", "channel": 6, "address": "10.42.0.1"}
@@ -106,16 +146,23 @@ class SimulatedAgent:
             return {"revert_in_s": 180}
         if action == "ap.confirm":
             return {}
+        # USB answers have exactly the real agent's shape (agent/windtunnel_agent.py usb_entries).
         if action == "usb.list":
-            return {"devices": [self.usb] if self.usb["present"] else []}
+            if not self.usb_present:
+                return {"devices": []}
+            return {"devices": [{"device": "/dev/sda1", "disk": "/dev/sda", "label": "DEMO-STICK", "fstype": "vfat",
+                                 "size": 28_800_000_000, "model": "Simulated USB stick",
+                                 "mountpoint": str(self.usb_path) if self.usb_mounted else None,
+                                 "mounted_elsewhere": False, "supported": True}]}
         if action == "usb.mount":
-            Path(self.usb["path"]).mkdir(parents=True, exist_ok=True)
-            return {"path": self.usb["path"]}
+            self.usb_path.mkdir(parents=True, exist_ok=True)
+            self.usb_mounted = True
+            return {"mountpoint": str(self.usb_path)}
         if action == "usb.eject":
-            self.usb["present"] = False
-            return {}
+            self.usb_present = self.usb_mounted = False
+            return {"ejected": "/dev/sda"}
         if action == "usb.simulate_insert":
-            self.usb["present"] = True
+            self.usb_present = True
             return {}
         if action == "serial.list":
             return {"ports": [{"port": "/dev/ttyUSB0", "description": "Simulated CP2102 USB-UART", "chip": "ESP32-D0WD-V3"}]}

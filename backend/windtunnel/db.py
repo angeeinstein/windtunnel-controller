@@ -253,13 +253,15 @@ class SampleWriter(threading.Thread):
             du = shutil.disk_usage(self.path.parent)
             if (du.free + self.reusable_bytes(conn)) / du.total >= self.min_free:
                 break
-            row = conn.execute("SELECT MIN(t) FROM samples").fetchone()
+            protected = conn.execute("SELECT t0, COALESCE(t1, ?) FROM runs WHERE keep=1", (now_us(),)).fetchall()
+            not_kept = "".join(" AND NOT (t BETWEEN ? AND ?)" for _ in protected)
+            kept_args = [x for p in protected for x in p]
+            # The oldest sample that may be deleted: protected runs never block retention.
+            row = conn.execute("SELECT MIN(t) FROM samples WHERE 1=1" + not_kept, kept_args).fetchone()
             if not row or row[0] is None:
                 break
             cutoff = row[0] + 86400 * US
-            protected = conn.execute("SELECT t0, COALESCE(t1, ?) FROM runs WHERE keep=1", (now_us(),)).fetchall()
-            cur = conn.execute("DELETE FROM samples WHERE t < ?" + "".join(" AND NOT (t BETWEEN ? AND ?)" for _ in protected),
-                               (cutoff, *[x for p in protected for x in p]))
+            cur = conn.execute("DELETE FROM samples WHERE t < ?" + not_kept, (cutoff, *kept_args))
             deleted += cur.rowcount
             conn.execute("INSERT INTO events(t,kind,data) VALUES(?,?,?)",
                          (now_us(), "recorder.retention", json.dumps({"deleted": cur.rowcount, "before": cutoff})))

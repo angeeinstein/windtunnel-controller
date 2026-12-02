@@ -117,3 +117,25 @@ def test_config_hash_matches_firmware_reference():
                 if names[k]["type"] == "enum":
                     assert v in names[k]["values"], (comp["id"], k, v)
             assert set(comp.get("pins", {})) <= {p["name"] for p in d["pins"]}
+
+
+def test_usb_list_is_normalised_from_agent_shape(client):
+    """The simulated agent answers like the real one; the API offers the stick for export (Codex P1)."""
+    devs = client.get("/api/usb").json()["devices"]
+    assert devs and devs[0]["present"] is True and devs[0]["device"] == "/dev/sda1"
+    assert devs[0]["size"] == "28.8 GB" and devs[0]["label"] == "DEMO-STICK"
+
+
+def test_export_to_stick_uses_agent_mountpoint(client, tmp_path):
+    import time as _t
+    client.post("/api/runs", json={"name": "r"})
+    _t.sleep(0.3)
+    client.post("/api/runs/end")
+    job = client.post("/api/export", json={"everything": True, "device": "/dev/sda1"}).json()
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "done", j
+    assert client.get("/api/usb").json()["devices"][0]["mounted"] is True
