@@ -6,7 +6,7 @@ import type { AirspeedCalibration, CalibrationsResponse, ControllerSettings } fr
 import { cssVar, dateTime, fmt, vconv, vunit } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { onEvent, setLive, useLive } from '../store/live';
+import { noteStop, onEvent, setLive, stopsSoFar, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -444,7 +444,8 @@ function VoltageWizard({ close, onSaved, corrected }: { close: Close; onSaved: (
   const startedFan = useRef(false);
   useEffect(
     () => () => {
-      if (startedFan.current && useLive.getState().control?.mode === 'manual') fanAt(0);
+      // also when a start is still on its way: fanAt(0) counts as a STOP, which that start checks
+      if (startedFan.current) fanAt(0);
     },
     [],
   );
@@ -654,6 +655,8 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
 // ---------------------------------------------------------------- wizards
 function fanAt(u: number): void {
   const c = useLive.getState().control;
+  if (u === 0) noteStop();
+  const stopsBefore = stopsSoFar();
   void (async () => {
     try {
       if (u === 0) {
@@ -662,6 +665,8 @@ function fanAt(u: number): void {
       }
       if (!c || c.mode === 'stopped') {
         await api.put('/api/control/target', { body: { fan: u } });
+        // a STOP (or a wizard closing) while the target was stored wins: no start after it
+        if (stopsSoFar() !== stopsBefore) return;
         setLive({ control: await api.post('/api/control/start', { body: { mode: 'manual' } }) });
         return;
       }
