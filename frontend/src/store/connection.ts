@@ -111,6 +111,7 @@ class Connection {
           clockOffset: msg.server_time / 1000 - Date.now(),
           mode: msg.mode,
           simulated: msg.simulated,
+          pin: msg.pin,
           values: msg.values,
           control: msg.control,
           controller: msg.controller,
@@ -168,6 +169,8 @@ class Connection {
       this.channelTimer = window.setTimeout(() => void api.get('/api/channels').then(setChannels).catch(() => undefined), 200);
     } else if (kind === 'clock.changed') {
       seriesStore.clockChanged();
+    } else if (kind === 'pin.changed') {
+      setLive({ pin: data as never });
     } else if (kind === 'constants.changed') {
       setLive({ constants: data as never });
     } else if (kind === 'controller.changed') {

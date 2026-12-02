@@ -166,8 +166,76 @@ export async function lockAdmin(): Promise<void> {
   toast('Admin locked');
 }
 
+/** The PIN pad shared by unlocking and setting a PIN, like a phone's: dots, a status line,
+    digits, delete and one action key; a keyboard's digits, Backspace and Enter work too. With
+    a known `length` it shows that many dots and acts on the last digit by itself; without, the
+    PIN has 4 to 8 digits and the action key sends it. The digits stay a string, so a PIN may
+    start with 0. */
+function PinPad({ pin, setPin, length, status, okLabel, onOk, busy }: {
+  pin: string;
+  setPin: (p: string) => void;
+  length: number;
+  status: ReactNode;
+  okLabel: string;
+  onOk: (p: string) => void;
+  busy: boolean;
+}) {
+  const min = length || 4;
+  const press = (k: string) => {
+    if (busy) return;
+    if (k === '⌫') return setPin(pin.slice(0, -1));
+    if (k === 'ok') {
+      if (pin.length >= min) onOk(pin);
+      return;
+    }
+    if (pin.length >= (length || 8)) return;
+    const next = pin + k;
+    setPin(next);
+    if (length && next.length === length) onOk(next);
+  };
+  const ref = useRef(press);
+  ref.current = press;
+  useEffect(() => {
+    const kd = (e: KeyboardEvent) => {
+      if (/^[0-9]$/.test(e.key)) ref.current(e.key);
+      else if (e.key === 'Backspace') ref.current('⌫');
+      else if (e.key === 'Enter') ref.current('ok');
+    };
+    document.addEventListener('keydown', kd);
+    return () => document.removeEventListener('keydown', kd);
+  }, []);
+  const dots = length || Math.max(4, pin.length);
+  return (
+    <>
+      <div className="pin-dots" aria-label={`${pin.length} digits entered`}>
+        {Array.from({ length: dots }, (_, i) => (
+          <i key={i} className={i < pin.length ? 'f' : ''} />
+        ))}
+      </div>
+      <div className="muted" style={{ textAlign: 'center', minHeight: 20, fontSize: 14 }} role="status">
+        {status}
+      </div>
+      <div className="keys">
+        {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'ok'].map((k) => (
+          <button
+            key={k}
+            className={k === '⌫' || k === 'ok' ? 'fn' : ''}
+            onClick={() => press(k)}
+            disabled={busy || (k === 'ok' && pin.length < min)}
+            aria-label={k === '⌫' ? 'Delete' : k === 'ok' ? okLabel : undefined}
+          >
+            {k === 'ok' ? okLabel : k}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
 function PinDialog({ close, why, onOk }: { close: Close; why: string; onOk: () => void }) {
-  const simulated = useLive((s) => s.simulated);
+  const info = useLive((s) => s.pin);
+  // Before the first snapshot the length is unknown: then Unlock (or Enter) sends the PIN.
+  const length = info?.length ?? 0;
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -188,54 +256,89 @@ function PinDialog({ close, why, onOk }: { close: Close; why: string; onOk: () =
       setBusy(false);
     }
   };
-  const press = (k: string) => {
-    if (busy) return;
-    setErr('');
-    if (k === '⌫') return setPin((p) => p.slice(0, -1));
-    if (k === 'ok') {
-      if (pin.length >= 4) void submit(pin);
-      return;
-    }
-    const next = pin.length < 8 ? pin + k : pin;
-    setPin(next);
-  };
-  const ref = useRef(press);
-  ref.current = press;
-  useEffect(() => {
-    const kd = (e: KeyboardEvent) => {
-      if (/^[0-9]$/.test(e.key)) ref.current(e.key);
-      else if (e.key === 'Backspace') ref.current('⌫');
-      else if (e.key === 'Enter') ref.current('ok');
-    };
-    document.addEventListener('keydown', kd);
-    return () => document.removeEventListener('keydown', kd);
-  }, []);
-  const dots = Math.max(4, pin.length);
   return (
     <Modal title="Admin PIN" close={close}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p style={{ margin: 0 }}>{why} Ask the person responsible for the tunnel if you need it.</p>
-        <div className="pin-dots" aria-label={`${pin.length} digits entered`}>
-          {Array.from({ length: dots }, (_, i) => (
-            <i key={i} className={i < pin.length ? 'f' : ''} />
-          ))}
-        </div>
-        <div className="muted" style={{ textAlign: 'center', minHeight: 20, fontSize: 14 }} role="status">
-          {err ? <span className="err-text">{err}</span> : busy ? 'Checking…' : simulated ? 'Demo mode PIN: 1234' : '4 to 8 digits'}
-        </div>
-        <div className="keys">
-          {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'ok'].map((k) => (
-            <button
-              key={k}
-              className={k === '⌫' || k === 'ok' ? 'fn' : ''}
-              onClick={() => press(k)}
-              disabled={k === 'ok' && pin.length < 4}
-              aria-label={k === '⌫' ? 'Delete' : k === 'ok' ? 'Unlock' : undefined}
-            >
-              {k === 'ok' ? 'Unlock' : k}
-            </button>
-          ))}
-        </div>
+        <PinPad
+          pin={pin}
+          setPin={(p) => {
+            setErr('');
+            setPin(p);
+          }}
+          length={length}
+          okLabel="Unlock"
+          onOk={(p) => void submit(p)}
+          busy={busy}
+          status={err ? <span className="err-text">{err}</span> : busy ? 'Checking…' : info?.demo_pin ? `Demo PIN: ${info.demo_pin}` : length ? `${length} digits` : '4 to 8 digits'}
+        />
+      </div>
+    </Modal>
+  );
+}
+
+/** Set a new admin PIN: entered twice on the PIN pad, as on a phone (D46). */
+export function changePin(): void {
+  requireAdmin(() => openOverlay((close) => <ChangePinDialog close={close} />), 'Changing the PIN needs the admin PIN.');
+}
+
+function ChangePinDialog({ close }: { close: Close }) {
+  const [first, setFirst] = useState(''); // '' while the new PIN is entered, then the PIN to repeat
+  const [pin, setPin] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async (p: string) => {
+    if (p !== first) {
+      setFirst('');
+      setPin('');
+      setErr('The two entries differ. Enter the new PIN again.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.put('/api/auth/pin', { body: { pin: p } });
+      close();
+      toast('PIN changed. ./windtunnel info on the Pi shows it.');
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'admin_required') {
+        setLive({ adminUntil: 0 });
+        close();
+        toast('The admin unlock ran out. Unlock and change the PIN again.', 'err');
+      } else {
+        setErr(errorMessage(e));
+        setFirst('');
+        setPin('');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="New admin PIN" close={close}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <p style={{ margin: 0 }}>
+          {first ? 'Enter the new PIN again.' : 'Enter the new PIN: 4 to 8 digits. Tell it to the person responsible for the tunnel.'}
+        </p>
+        <PinPad
+          // a new pad for each step, so the dots and the keyboard start fresh
+          key={first ? 'repeat' : 'new'}
+          pin={pin}
+          setPin={(p) => {
+            setErr('');
+            setPin(p);
+          }}
+          length={first.length}
+          okLabel={first ? 'Save' : 'Next'}
+          onOk={(p) => {
+            if (first) void save(p);
+            else {
+              setFirst(p);
+              setPin('');
+            }
+          }}
+          busy={busy}
+          status={err ? <span className="err-text">{err}</span> : busy ? 'Saving…' : first ? `${first.length} digits` : '4 to 8 digits'}
+        />
       </div>
     </Modal>
   );

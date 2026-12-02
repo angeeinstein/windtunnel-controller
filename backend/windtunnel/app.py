@@ -76,9 +76,8 @@ class Core:
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.ui.event)
         self.recorder = Recorder(self.store, self.db, self.writer, self.control, self.runs, self.sequences)
         self.node_token = _secret(settings, self.db, "node_token", lambda: secrets.token_hex(16))
-        initial_pin = "1234" if settings.simulated else None
-        pin = _secret(settings, self.db, "admin_pin", lambda: initial_pin or f"{secrets.randbelow(10**6):06d}")
-        self.auth = Auth(self.db, pin)
+        # The first PIN: the demo PIN in a demo, otherwise 4 random digits (`./windtunnel info`).
+        self.auth = Auth(self.db, Auth.DEMO_PIN if settings.simulated else f"{secrets.randbelow(10**4):04d}")
         self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
         self.agent: Any = AgentClient(settings.agent_socket) if settings.agent_socket else SimulatedAgent(settings.data_dir)
         self.sim_nodes: list[SimNode] = []

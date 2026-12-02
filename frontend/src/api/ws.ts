@@ -8,6 +8,7 @@ import type {
   Job,
   LiveValue,
   NodeSummary,
+  PinInfo,
   Run,
   SequenceStatus,
   SystemFlags,
@@ -27,6 +28,7 @@ export interface SnapshotMsg {
   sequence: SequenceStatus | null;
   constants: Constants;
   admin_remaining: number;
+  pin: PinInfo;
   display: Display;
   system: SystemFlags;
   /** backend version and BUILD_INFO (commit): the page reloads when it changes */

@@ -223,7 +223,7 @@ immediately, so it never shows stale state.
 | `snapshot` | On connect | Everything the UI needs: control state, channels (metadata, latest value, 5 s statistics), nodes, active run, sequence, alarms, system flags (uplink, update available, demo mode), admin-unlock remaining, display settings |
 | `state` | 10 Hz | Changes since the last frame: control (mode, target, effective setpoint, output, controller state), latest values + statistics of all channels, node status deltas |
 | `samples` | ≤ 20 Hz | New samples of the channels this client subscribed to for live plots (batched per channel) |
-| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed`, `channels.changed` (a channel appeared, changed or was removed: reload `/api/channels`), `clock.changed` (the snapshot carries their state at connect) |
+| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed`, `channels.changed` (a channel appeared, changed or was removed: reload `/api/channels`), `clock.changed`, `pin.changed` (the PIN's length and demo hint) (the snapshot carries their state at connect) |
 
 | Message (client → server) | Purpose |
 |---|---|
@@ -260,7 +260,7 @@ otherwise.
 
 ## 12. Auth (D37)
 
-* There are no user accounts. One **admin PIN** (4–8 digits) is stored as an argon2 hash in `settings`. The first PIN is generated at install and shown by `./windtunnel info`.
+* There are no user accounts. One **admin PIN** (4–8 digits) is kept as it is in `settings` (D46). The backend makes the first one when it first starts: 4 random digits on the tunnel, `1234` in a demo. `./windtunnel info` shows the current PIN. The UI learns only its length (the dialog's dots) and, in a demo while it is still `1234`, the PIN itself as a hint; a change is announced as the UI event `pin.changed`.
 * `POST /api/auth/unlock` sets an HttpOnly session cookie that is valid for **10 minutes** (sliding).
 * Only endpoints marked 🔒 check it. Everything needed to run the tunnel is open.
 * Failed attempts are rate-limited (5 per minute).

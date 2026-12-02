@@ -145,7 +145,7 @@
     - {path: /etc/windtunnel/secrets, group: windtunnel, mode: "0750"}
 
 # Made once, at random, and never changed by apply (conventions: secrets). The backend
-# reads them (group windtunnel); ./windtunnel info shows the passphrase and the PIN.
+# reads them (group windtunnel); ./windtunnel info shows the passphrase.
 - name: Make the secrets once
   ansible.builtin.copy:
     dest: /etc/windtunnel/secrets/{{ item.name }}
@@ -157,8 +157,6 @@
   loop:
     # The token nodes present when they connect: 32 hex digits.
     - {name: node_token, length: 32, chars: "0123456789abcdef"}
-    # The first admin PIN (D37): 6 digits.
-    - {name: admin_pin, length: 6, chars: "0123456789"}
     # The access point's passphrase: 12 characters that are easy to read and type (no
     # 0/o, 1/l/i), so it can be typed on a phone.
     - {name: ap_psk, length: 12, chars: "abcdefghjkmnpqrstuvwxyz23456789"}
@@ -173,7 +171,7 @@
     owner: root
     group: windtunnel
     mode: "0640"
-  loop: [node_token, admin_pin, ap_psk]
+  loop: [node_token, ap_psk]
   when: not ansible_check_mode
 
 - name: Check for the Raspberry Pi boot configuration

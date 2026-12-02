@@ -45,6 +45,38 @@ def test_admin_pin_flow(client):
     assert client.put("/api/control/settings", json={"kp": 3}).status_code == 403
 
 
+def test_pin_is_kept_plain_and_the_dialog_learns_only_its_length(client):
+    # A demo starts with the demo PIN, which the dialog may show.
+    assert client.get("/api/state").json()["pin"] == {"length": 4, "demo_pin": "1234"}
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.put("/api/auth/pin", json={"pin": "0815"}).status_code == 200  # leading zero kept
+    client.post("/api/auth/lock")
+    core = client.app.state.core
+    assert core.db.get_setting("admin_pin") == "0815"  # what ./windtunnel info reads
+    assert client.get("/api/state").json()["pin"] == {"length": 4, "demo_pin": None}
+    assert client.post("/api/auth/unlock", json={"pin": "1234"}).status_code == 401
+    assert client.post("/api/auth/unlock", json={"pin": "0815"}).status_code == 200
+
+
+def test_first_pin_on_the_tunnel_is_four_random_digits_and_the_old_hash_goes(tmp_path):
+    import sqlite3
+
+    from windtunnel.app import Core
+    from windtunnel.db import SCHEMA
+
+    # A database from before D46: schema version 1 with a hashed PIN.
+    conn = sqlite3.connect(tmp_path / "windtunnel.db")
+    conn.executescript(SCHEMA[0] + "PRAGMA user_version=1;")
+    conn.execute("INSERT INTO settings VALUES ('pin_hash', '{\"salt\": \"00\", \"hash\": \"00\"}')")
+    conn.commit()
+    conn.close()
+    core = Core(Settings(mode="hardware", data_dir=tmp_path), start_sim=False)
+    pin = core.db.get_setting("admin_pin")
+    assert isinstance(pin, str) and len(pin) == 4 and pin.isdigit()
+    assert core.db.get_setting("pin_hash") is None
+    assert core.auth.info(simulated=False) == {"length": 4, "demo_pin": None}
+
+
 def test_runs_and_sequences(client):
     run = client.post("/api/runs", json={"name": "Test run"}).json()
     assert run["t1"] is None

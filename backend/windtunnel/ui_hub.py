@@ -94,6 +94,7 @@ class UiHub:
             "control": core.control.state_dict(), "controller": core.control.settings_dict(),
             "nodes": core.hub.summary(), "run": core.runs.open_run(), "sequence": core.sequences.status(),
             "constants": core.deriver.constants_dict(), "admin_remaining": core.auth.remaining(token),
+            "pin": core.auth.info(core.settings.simulated),
             "display": core.db.get_setting("display", {"theme": "auto", "vunit": "m/s", "decimal": "."}),
             "system": core.system_flags(), "version": core.version(),
             "jobs": [j.as_dict(20) for j in core.jobs.jobs.values()],

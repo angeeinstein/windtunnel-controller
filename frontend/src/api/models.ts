@@ -369,3 +369,11 @@ export interface FormulasResponse {
 }
 
 export type FormulaTestResult = { ok: true; value: number | null; names: string[] } | { ok: false; error: string };
+
+/** What the PIN dialog may know about the admin PIN (D46). */
+export interface PinInfo {
+  /** number of digits: the dialog shows as many dots and unlocks on the last one */
+  length: number;
+  /** the PIN itself, only in a demo while it is still the demo PIN */
+  demo_pin: string | null;
+}

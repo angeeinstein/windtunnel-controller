@@ -10,6 +10,7 @@ import type {
   Job,
   LiveValue,
   NodeSummary,
+  PinInfo,
   Run,
   SequenceStatus,
   SystemFlags,
@@ -40,6 +41,7 @@ export interface LiveState {
   system: SystemFlags | null;
   /** Browser time (ms) until which the admin unlock is valid. */
   adminUntil: number;
+  pin: PinInfo | null;
   jobs: Record<string, Job>;
   /** Bumped when runs change (events), so lists reload. */
   runsVersion: number;
@@ -66,6 +68,7 @@ export const useLive = create<LiveState>()(() => ({
   display: DEFAULT_DISPLAY,
   system: null,
   adminUntil: 0,
+  pin: null,
   jobs: {},
   runsVersion: 0,
 }));
