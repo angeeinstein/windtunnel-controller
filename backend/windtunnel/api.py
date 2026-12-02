@@ -412,6 +412,9 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
     if abs(den) < 1e-12:
         raise fail(400, "bad_points", "Use at least two different masses")
     k = (n * sxy - sx * sy) / den
+    if not math.isfinite(k) or abs(k) < 1.0:
+        raise fail(400, "bad_points", "The readings hardly change with the mass (less than 1 count per newton). "
+                   "Check that the weights hang on the selected cell, then capture again.")
     cal["cells"][body.cell]["k"] = k
     cal["method"] = f"{n}-point weights, {body.note}".strip(", ")
     cal["calibrated"] = _today()

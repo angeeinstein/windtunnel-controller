@@ -225,3 +225,13 @@ def test_constants_and_controller_changes_reach_other_screens(client):
                     break
     assert seen["constants.changed"]["chord"] == 0.2 and "area" in seen["constants.changed"]
     assert seen["controller.changed"]["kp"] == 2.5
+
+
+def test_balance_calibration_rejects_a_flat_cell(client):
+    """Same counts for two masses (unloaded cell) would save k = 0 (Codex P2)."""
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.post("/api/calibrations", json={"kind": "balance", "cell": "lift_front", "points": [[100, 0], [100, 1000]]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_points"
+    r = client.post("/api/calibrations", json={"kind": "balance", "cell": "lift_front",
+                                               "points": [[0, 0], [98066.5, 1000]]})
+    assert r.status_code == 200 and abs(r.json()["k"] - 10000) < 1e-6

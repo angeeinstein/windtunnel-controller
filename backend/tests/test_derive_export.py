@@ -169,3 +169,18 @@ def test_live_samples_continue_after_a_clock_step(tmp_path: Path, monkeypatch):
     core.store.add("airspeed", [(now_us() + 1000, 3.0, 0)])
     _time.sleep(0.01)
     assert core.ui._new_samples(c)["airspeed"][-1][1] == 3.0
+
+
+def test_broken_balance_calibration_does_not_stop_formulas(tmp_path: Path):
+    store, db = ChannelStore(), Database(tmp_path / "wt.db")
+    d = Deriver(store, db)
+    d.bal_cal.cells["lift_front"]["k"] = 0.0
+    now = now_us()
+    for key in d.sources["cells"].values():
+        store.define(Channel(key, key))
+        store.add(key, [(now, 1000.0, 0)])
+    store.add("q", [(now, 100.0, 0)])
+    d.save_formula("double_q", "2q", "Pa", "2 * q", 1)
+    d.frame()
+    assert store.latest["lift"][2] == St.NOT_COMPUTABLE
+    assert store.value("double_q") == 200

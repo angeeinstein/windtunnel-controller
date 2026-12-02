@@ -222,7 +222,12 @@ class Deriver:
             sim |= s[2] == St.SIMULATED
         st = int(St.SIMULATED if sim else St.OK)
         if raw and len(raw) == len(cells):
-            loads = self.bal_cal.loads(raw)
+            try:
+                loads = self.bal_cal.loads(raw)
+            except (ZeroDivisionError, KeyError, TypeError, ValueError):
+                # A broken balance calibration must not stop the formulas below.
+                loads = {"lift": None, "drag": None, "moment": None}
+                st = int(St.NOT_COMPUTABLE)
             for k in ("lift", "drag", "moment"):
                 self.store.add(k, [(now, loads[k], st)])
         elif any(k in self.store.latest for k in cells.values()):
