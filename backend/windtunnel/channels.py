@@ -166,9 +166,13 @@ class ChannelStore:
     def define(self, ch: Channel, capacity_s: int | None = None, rate_hz: int | None = None) -> Channel:
         existing = self.channels.get(ch.key)
         if existing:
+            before = existing.meta()
             existing.label, existing.unit, existing.digits = ch.label, ch.unit, ch.digits
             existing.kind, existing.group, existing.origin = ch.kind, ch.group, ch.origin
             existing.max_age_ms, existing.color, existing.description = ch.max_age_ms, ch.color, ch.description
+            if existing.meta() != before:  # e.g. a formula's unit was edited: the stored metadata follows
+                for fn in self._channel_listeners:
+                    fn(existing)
             return existing
         self.channels[ch.key] = ch
         cap = self._cap if rate_hz is None else max(1000, (capacity_s or 3600) * rate_hz)

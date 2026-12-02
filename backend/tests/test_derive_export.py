@@ -184,3 +184,15 @@ def test_broken_balance_calibration_does_not_stop_formulas(tmp_path: Path):
     d.frame()
     assert store.latest["lift"][2] == St.NOT_COMPUTABLE
     assert store.value("double_q") == 200
+
+
+def test_edited_formula_unit_reaches_the_export_header(tmp_path: Path):
+    """Redefining a channel refreshes its stored metadata (Codex P2)."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    core.deriver.save_formula("custom", "Force", "N", "2", 1)
+    core.deriver.save_formula("custom", "Force", "mN", "2000", 1)
+    row = core.db.query("SELECT label, unit FROM channels WHERE key='custom'")[0]
+    assert (row["label"], row["unit"]) == ("Force", "mN")
