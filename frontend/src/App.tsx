@@ -139,7 +139,7 @@ function Chips() {
       </span>
       <span className="chip" onClick={() => go('system')}>
         <i className={`dot ${uplink?.state === 'internet' ? 'ok' : ''}`} />
-        {uplink?.state === 'internet' ? `Internet via ${uplinkName(uplink)}` : 'Offline'}
+        {uplink?.state === 'internet' ? `Internet via ${uplinkName(uplink)}` : 'No internet'}
       </span>
       {simulated ? (
         <span className="chip demo" onClick={() => go('system')} title="Demo mode: the tunnel and the nodes are simulated">
