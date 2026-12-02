@@ -160,3 +160,26 @@ def test_writer_stops_even_with_a_full_queue(tmp_path: Path):
     w.stop()
     w.join(timeout=5)
     assert not w.is_alive()
+
+
+def test_flush_makes_queued_samples_visible(tmp_path: Path):
+    """An export right after a run must see its last samples (Codex P2)."""
+    path = tmp_path / "wt.db"
+    db = Database(path)
+    cid = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
+    w = SampleWriter(path)
+    w.start()
+    w.put(cid, 1_800_000_000 * US, 7.0, 0)
+    assert w.flush()
+    assert db.query("SELECT v FROM samples WHERE channel_id=?", (cid,))[0][0] == 7.0
+    w.stop()
+    w.join(timeout=5)
+    assert not w.flush()  # not running: answers at once
+
+
+def test_retention_deletes_use_the_index(tmp_path: Path):
+    db = Database(tmp_path / "wt.db")
+    plan = " ".join(r[-1] for r in db.query(
+        "EXPLAIN QUERY PLAN DELETE FROM samples WHERE channel_id=? AND t >= ? AND t < ? AND NOT (t BETWEEN ? AND ?)",
+        (1, 0, 10, 3, 4)))
+    assert "SCAN samples" not in plan

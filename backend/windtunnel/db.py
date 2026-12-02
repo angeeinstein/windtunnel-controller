@@ -207,7 +207,8 @@ class SampleWriter(threading.Thread):
     def __init__(self, path: Path, min_free: float = 0.10) -> None:
         super().__init__(name="sample-writer", daemon=True)
         self.path = path
-        self.q: queue.Queue[tuple[int, int, float | None, int] | None] = queue.Queue(maxsize=500_000)
+        # samples, a flush barrier (threading.Event) or the stop sentinel (None)
+        self.q: queue.Queue[tuple[int, int, float | None, int] | threading.Event | None] = queue.Queue(maxsize=500_000)
         self.idle = False
         self.compact: set[int] = set()
         self.min_free = min_free
@@ -253,6 +254,18 @@ class SampleWriter(threading.Thread):
         except queue.Full:
             self.dropped += 1
 
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait until everything queued so far is committed (before an export reads the range).
+        False if the writer did not get there in time or is not running."""
+        if not self.is_alive():
+            return False
+        done = threading.Event()
+        try:
+            self.q.put(done, timeout=timeout)
+        except queue.Full:
+            return False
+        return done.wait(timeout)
+
     def stop(self) -> None:
         self.closing = True  # also ends the loop if the queue is full and the sentinel does not fit
         with contextlib.suppress(queue.Full):
@@ -270,6 +283,12 @@ class SampleWriter(threading.Thread):
             if item is None:
                 self._flush(conn, batch)
                 break
+            if isinstance(item, threading.Event):  # flush barrier, see flush()
+                self._flush(conn, batch)
+                batch = []
+                last = time.monotonic()
+                item.set()
+                continue
             if item:
                 batch.append(item)
             if batch and (time.monotonic() - last > 0.5 or len(batch) > 20_000):
@@ -345,12 +364,15 @@ class SampleWriter(threading.Thread):
             if not row or row[0] is None:
                 break
             cutoff = row[0] + 86400 * US
-            # One day in 10-minute slices, each its own short transaction (a whole day of 100 Hz
-            # data in one DELETE holds the write lock for many seconds).
+            # One day, per channel and in 10-minute slices: each DELETE is an index range on
+            # (channel_id, t) and its own short transaction (a whole day of 100 Hz data in one
+            # DELETE holds the write lock for many seconds).
             n = 0
+            channel_ids = [r[0] for r in conn.execute("SELECT id FROM channels")]
             for start in range(row[0], cutoff, SLICE_US):
-                n += conn.execute("DELETE FROM samples WHERE t >= ? AND t < ?" + not_kept,
-                                  (start, min(start + SLICE_US, cutoff), *kept_args)).rowcount
+                for cid in channel_ids:
+                    n += conn.execute("DELETE FROM samples WHERE channel_id=? AND t >= ? AND t < ?" + not_kept,
+                                      (cid, start, min(start + SLICE_US, cutoff), *kept_args)).rowcount
             deleted += n
             conn.execute("INSERT INTO events(t,kind,data) VALUES(?,?,?)",
                          (now_us(), "recorder.retention", json.dumps({"deleted": n, "before": cutoff})))

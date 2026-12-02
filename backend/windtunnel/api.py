@@ -868,6 +868,7 @@ def _export_range(body: ExportBody, c: Core) -> tuple[int, int, str]:
 
 @router.post("/export/preview")
 def export_preview(body: ExportBody, c: Core = Depends(core)) -> dict:
+    c.writer.flush()  # include samples still on their way to the database (runs in the threadpool)
     t0, t1, name = _export_range(body, c)
     cols = export_channels(c.db, t0, t1, body.include_raw)
     fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
@@ -878,6 +879,8 @@ def export_preview(body: ExportBody, c: Core = Depends(core)) -> dict:
 
 @router.post("/export")
 async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
+    # A run that just ended may still have samples queued or in the writer's open batch.
+    await asyncio.to_thread(c.writer.flush)
     t0, t1, name = _export_range(body, c)
     cols = export_channels(c.db, t0, t1, body.include_raw)
     fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
