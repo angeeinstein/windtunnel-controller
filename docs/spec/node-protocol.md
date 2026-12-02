@@ -219,7 +219,7 @@ when a batch fills up:
 |---|---|
 | `seq` | Per-connection batch counter. Gaps mean dropped batches. |
 | `t0` | Batch base time, Unix µs (node clock) |
-| `dt` | Per-sample offset from `t0` in µs. Each sample is timestamped at acquisition, which handles drivers with irregular timing such as HX711 data-ready. |
+| `dt` | Per-sample offset from `t0` in µs. Each sample is timestamped at acquisition, which handles drivers with irregular timing such as HX711 data-ready; a value that averages over a time window is timestamped at the middle of that window. |
 | `v` | Values in the channel's unit. `null` = no valid value. |
 | `st` | Optional per-sample status: 0 = ok, 1 = simulated, 2 = timeout, 3 = sensor error, 4 = out of range, 5 = saturated. Omitted means all 0. |
 | `drops` | Samples the node had to discard since the last batch (buffer overflow) |

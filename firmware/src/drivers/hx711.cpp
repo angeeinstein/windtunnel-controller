@@ -151,7 +151,7 @@ class Hx711 : public Driver {
     int32_t raw = read_conversion();
     if (gpio_get_level(dout_) == 0) {
       reset_avg();
-      push(raw_, Sample::invalid(ts, kStSensorError));
+      emit(Sample::invalid(ts, kStSensorError));
       report_error("the HX711 data line stays low (check wiring and power)");
       return false;
     }
@@ -160,13 +160,19 @@ class Hx711 : public Driver {
       return true;
     }
     report_ok();
+    if (count_ == 0) first_ts_ = ts;
     sum_ += raw;
-    ts_sum_ += double(ts);
     saturated_ = saturated_ || hx711_saturated(raw);
     if (++count_ < avg_) return true;
+    // The HX711 converts continuously, so a conversion covers about one
+    // conversion period before its data-ready. A sample (the mean of avg
+    // conversions) is stamped at the middle of the time they cover: from one
+    // period before the first data-ready to the last one, but not before the
+    // previous sample (after a timeout), so the times keep increasing.
+    int64_t mid = (std::max(first_ts_ - period_us_, last_ts_) + ts) / 2;
     // Raw counts: tare and scale are calibration data on the server (one place, versioned).
     float v = static_cast<float>(sum_ / count_);
-    push(raw_, {static_cast<int64_t>(ts_sum_ / count_), v, saturated_ ? uint8_t(kStSaturated) : uint8_t(kStOk)});
+    emit({mid, v, saturated_ ? uint8_t(kStSaturated) : uint8_t(kStOk)});
     reset_avg();
     return true;
   }
@@ -174,8 +180,12 @@ class Hx711 : public Driver {
   void reset_avg() {
     count_ = 0;
     sum_ = 0;
-    ts_sum_ = 0;
     saturated_ = false;
+  }
+
+  void emit(const Sample& s) {
+    last_ts_ = s.ts_us;
+    push(raw_, s);
   }
 
   void run() {
@@ -208,7 +218,7 @@ class Hx711 : public Driver {
       if (stop_ || gpio_get_level(dout_) == 0) continue;
       if (clock::mono_us() < grace_until) continue;
       reset_avg();
-      push(raw_, Sample::invalid(clock::unix_us(), kStTimeout));
+      emit(Sample::invalid(clock::unix_us(), kStTimeout));
       report_error("no data-ready from the HX711 within %d ms (check wiring and power)", timeout_ms_);
     }
     esp_task_wdt_delete(nullptr);
@@ -227,7 +237,9 @@ class Hx711 : public Driver {
   // acquisition-task state
   bool discard_ = true, saturated_ = false;
   int count_ = 0;
-  double sum_ = 0, ts_sum_ = 0;
+  double sum_ = 0;
+  int64_t first_ts_ = 0;  // data-ready time of the first conversion of the current average
+  int64_t last_ts_ = 0;   // time of the last sample pushed
 };
 
 }  // namespace

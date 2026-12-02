@@ -434,8 +434,13 @@ Shape as in the spec, plus:
 * Messages are ≤ 16 KiB; a larger batch is split into several messages with
   consecutive `seq`; `drops` is in the first of them.
 * `drops`: samples lost to full buffers since the previous batch.
-* Averaged samples (`avg` > 1) are timestamped at the mean of their
-  conversion times.
+* A sample is timestamped at the middle of the time it measured, so channels
+  from different sensors line up: an `sdp8xx` reading with averaging at the
+  middle of the time since the previous reading (the sensor averages over
+  it), an `hx711` sample at the middle of its `avg` conversions (each covers
+  one conversion period, 1/`rate_hz`, before its data-ready), an `adc`
+  sample at the middle of its `avg` back-to-back conversions. Other samples
+  are timestamped when they are read.
 
 ### set
 
