@@ -44,5 +44,7 @@ decided.
   before the first install.
 * Firmware 1.0.3 on a real node: a stuck I²C bus while setpoints keep flowing, the task
   watchdog, and a real brownout (see the firmware README's "Not tested").
+* The HX711 delay: a load step seen by both a load cell and a fast sensor (or a GPIO input)
+  shows whether "2 conversion periods before data-ready" lines the force up with the pressure.
 * Whether the Pi's Chromium reports the touchscreen as `pointer: coarse` (then small buttons
   are a little taller on the kiosk too).

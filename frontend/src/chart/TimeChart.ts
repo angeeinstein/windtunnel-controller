@@ -76,7 +76,9 @@ export class TimeChart {
   private panning = false;
   private panT1 = 0;
   /** The view before the gesture, put back when the browser takes a touch over to scroll the page. */
-  private before: { live: boolean; t1: number | null } = { live: true, t1: null };
+  private before: { live: boolean; t1: number | null; span: number } = { live: true, t1: null, span: 0 };
+  /** The gesture moved or zoomed the view (a pan or a pinch). */
+  private moved = false;
   private pinch0: { dist: number; span: number; tMid: number } | null = null;
   private dirty = true;
   private dead = false;
@@ -249,7 +251,10 @@ export class TimeChart {
     const cv = this.cv;
     cv.addEventListener('pointerdown', (e) => {
       cv.setPointerCapture(e.pointerId);
-      if (this.ptr.size === 0) this.before = { live: this.live, t1: this.t1 };
+      if (this.ptr.size === 0) {
+        this.before = { live: this.live, t1: this.t1, span: this.span };
+        this.moved = false;
+      }
       this.ptr.set(e.pointerId, { x: e.offsetX, x0: e.offsetX, y0: e.offsetY, t: performance.now(), touch: e.pointerType === 'touch' });
       this.panT1 = this.end();
       this.pinch0 = null;
@@ -273,6 +278,7 @@ export class TimeChart {
           if (p.touch && Math.abs(dx) < Math.abs(e.offsetY - p.y0)) return;
         }
         this.panning = true;
+        this.moved = true;
         this.live = false;
         this.cursor = null;
         this.t1 = this.panT1 - (dx / (this.w - this.L - this.R)) * this.span;
@@ -287,6 +293,7 @@ export class TimeChart {
         }
         const ns = clamp(this.pinch0.span * (this.pinch0.dist / dist), MIN_SPAN, MAX_SPAN);
         this.live = false;
+        this.moved = true;
         const frac = (mid - this.L) / (this.w - this.L - this.R);
         this.span = ns;
         this.t1 = this.pinch0.tMid + (1 - frac) * ns;
@@ -297,11 +304,13 @@ export class TimeChart {
       const p = this.ptr.get(e.pointerId);
       this.ptr.delete(e.pointerId);
       if (e.type === 'pointercancel') {
-        // The browser took the touch over (the page scrolls): no tap, and a pan that had
-        // started goes back to where it was.
-        if (this.ptr.size === 0 && this.panning) {
+        // The browser took the touch over (the page scrolls): no tap, and a pan or pinch that
+        // had started goes back to where it was, zoom included.
+        if (this.ptr.size === 0 && this.moved) {
           this.live = this.before.live;
           this.t1 = this.before.t1;
+          this.span = this.before.span;
+          this.moved = false;
           this.changed();
         }
       } else if (p && !this.panning && this.ptr.size === 0 && performance.now() - p.t < 300 && e.pointerType !== 'mouse') {

@@ -267,8 +267,8 @@ function FanPanel() {
         ) : (
           <span className="muted">Loading…</span>
         )}
-        {fan?.measured && fan.linearisation_measured && fan.linearisation_measured > fan.measured ? (
-          <div className="note warn">The output voltage was corrected after the fan curve was measured, so the curve is out of date. Measure the fan curve again.</div>
+        {fan?.measured && fan.linearisation_changed && fan.linearisation_changed > fan.measured ? (
+          <div className="note warn">The output voltage correction was changed after the fan curve was measured, so the curve is out of date. Measure the fan curve again.</div>
         ) : null}
         <div className="muted" style={{ fontSize: 14 }}>
           Done once on the tunnel, and again after a change to the fan or the drive. The airspeed controller uses the fan curve to know roughly
@@ -537,7 +537,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
           points are enough; four over the range are better. The fan runs while you measure.
         </p>
         {curveMeasured ? (
-          <div className="note warn">A new correction changes which fan power gives which airspeed: measure the fan curve again after saving it.</div>
+          <div className="note warn">Saving or removing a correction changes which fan power gives which airspeed: measure the fan curve again afterwards.</div>
         ) : null}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 40, 60, 80].map((u) => (

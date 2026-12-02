@@ -260,6 +260,12 @@ def test_fan_curve_and_linearisation(tmp_path):
     assert c.fan.lin == [tuple(p) for p in lin] or c.fan.lin == lin
     with pytest.raises(ValueError):
         c.set_linearisation([(50, 5.0), (90, 4.0)])
+    # removing the correction is a change too: a fan curve measured before it is out of date
+    changed = c.fan_info()["linearisation_changed"]
+    c.set_linearisation(None)
+    info = c.fan_info()
+    assert info["linearisation"] == [] and info["linearisation_measured"] is None
+    assert info["linearisation_changed"] >= changed
 
 
 def test_overspeed_stops_and_a_low_airspeed_only_warns(tmp_path):

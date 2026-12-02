@@ -400,4 +400,6 @@ export interface FanInfo {
   /** [% of 10 V, PWM duty %]; empty: duty = fan power */
   linearisation: [number, number][];
   linearisation_measured: number | null;
+  /** Last change of the correction, a removal included (µs). */
+  linearisation_changed: number | null;
 }

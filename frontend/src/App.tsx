@@ -158,18 +158,25 @@ function Nav({ cur }: { cur: string }) {
   // scrolling sideways. The rail on larger screens shows them all.
   const split = NAV.indexOf('sep');
   const extra = NAV.slice(split + 1).filter((n): n is Exclude<NavItem, 'sep'> => n !== 'sep');
-  // the menu belongs to the screen it was opened on: going to another screen closes it
-  const [moreOn, setMoreOn] = useState<string | null>(null);
-  const more = moreOn === cur;
-  const setMore = (open: boolean) => setMoreOn(open ? cur : null);
+  // Any change of screen closes the menu, also Back and a link from elsewhere.
+  const [more, setMore] = useState(false);
+  const [menuScreen, setMenuScreen] = useState(cur);
+  if (menuScreen !== cur) {
+    setMenuScreen(cur);
+    setMore(false);
+  }
   const ref = useRef<HTMLElement>(null);
+  const moreBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!more) return;
     const down = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setMoreOn(null);
+      if (!ref.current?.contains(e.target as Node)) setMore(false);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreOn(null);
+      // A dialog above the menu takes Escape for itself.
+      if (e.key !== 'Escape' || document.querySelector('.scrim')) return;
+      setMore(false);
+      moreBtn.current?.focus(); // keyboard focus stays in the navigation
     };
     document.addEventListener('pointerdown', down);
     document.addEventListener('keydown', key);
@@ -193,6 +200,7 @@ function Nav({ cur }: { cur: string }) {
     <nav className="nav" aria-label="Screens" ref={ref}>
       {NAV.map((n, i) => (n === 'sep' ? <div key={i} className="sep" /> : link(n, i > split ? 'extra' : '')))}
       <button
+        ref={moreBtn}
         className={`more ${extra.some((n) => n[0] === cur) ? 'on' : ''}`}
         aria-expanded={more}
         onClick={() => setMore(!more)}

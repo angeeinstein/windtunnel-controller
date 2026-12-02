@@ -437,8 +437,10 @@ Shape as in the spec, plus:
 * A sample is timestamped at the middle of the time it measured, so channels
   from different sensors line up: an `sdp8xx` reading with averaging at the
   middle of the time since the previous reading (the sensor averages over
-  it), an `hx711` sample at the middle of its `avg` conversions (each covers
-  one conversion period, 1/`rate_hz`, before its data-ready), an `adc`
+  it), an `hx711` sample at the middle of its `avg` conversions, 2 conversion
+  periods (2/`rate_hz`) before their data-ready: its filter settles in 4
+  periods, so it weighs the input around 2 periods back (not yet checked
+  with a step test on the bench), an `adc`
   sample at the middle of its `avg` back-to-back conversions. Other samples
   are timestamped when they are read.
 

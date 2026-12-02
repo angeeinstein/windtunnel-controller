@@ -164,12 +164,15 @@ class Hx711 : public Driver {
     sum_ += raw;
     saturated_ = saturated_ || hx711_saturated(raw);
     if (++count_ < avg_) return true;
-    // The HX711 converts continuously, so a conversion covers about one
-    // conversion period before its data-ready. A sample (the mean of avg
-    // conversions) is stamped at the middle of the time they cover: from one
-    // period before the first data-ready to the last one, but not before the
-    // previous sample (after a timeout), so the times keep increasing.
-    int64_t mid = (std::max(first_ts_ - period_us_, last_ts_) + ts) / 2;
+    // The HX711's digital filter settles in 4 conversion periods (datasheet:
+    // 400 ms at 10 SPS, 50 ms at 80 SPS), so a conversion weighs the input
+    // around 2 periods before its data-ready (the group delay of a symmetric
+    // filter is half its length). A sample (the mean of avg conversions) is
+    // stamped there: the middle of its data-ready times, 2 periods earlier.
+    // Times keep increasing, except when the clock was stepped back (then the
+    // previous sample is on the old timeline and is not a limit).
+    int64_t mid = (first_ts_ + ts) / 2 - 2 * period_us_;
+    if (last_ts_ <= ts && mid <= last_ts_) mid = last_ts_ + 1;
     // Raw counts: tare and scale are calibration data on the server (one place, versioned).
     float v = static_cast<float>(sum_ / count_);
     emit({mid, v, saturated_ ? uint8_t(kStSaturated) : uint8_t(kStOk)});

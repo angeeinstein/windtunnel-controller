@@ -51,12 +51,12 @@ export function DataView() {
           <h2>Recorded history</h2>
           <span className="sp" />
           <span className="muted num" style={{ fontSize: 14 }}>
-            {first ? `${v1 - v0 > 86400 ? dateTime(v0) : time(v0, v1 - v0 < 3600)} – ${view.kind === 'range' ? time(v1, v1 - v0 < 3600) : 'now'}` : ''}
+            {first ? `${rangeStart(v0, v1)} – ${view.kind === 'range' ? rangeEnd(v0, v1) : 'now'}` : ''}
           </span>
         </div>
         <div className="pb">
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
-            <div className="seg sm" role="group" aria-label="Time shown">
+            <div className="seg sm" role="group" aria-label="Time shown" style={{ flexWrap: 'wrap' }}>
               {PRESETS.map(([label, v]) => (
                 <button key={label} className={sameView(view, v) ? 'on' : ''} onClick={() => setView(v)}>
                   {label}
@@ -70,7 +70,7 @@ export function DataView() {
                 value=""
                 onChange={(e) => {
                   const r = runs.find((x) => String(x.id) === e.target.value);
-                  if (r) setView(around(r.t0 / 1e6, runEnd(r)));
+                  if (r) setView(showRun(r));
                 }}
               >
                 <option value="">Show a run…</option>
@@ -432,13 +432,28 @@ function around(t0: number, t1: number): View {
   return { kind: 'range', t0: t0 - pad, t1: t1 + pad };
 }
 
+const sameDay = (a: number, b: number) => new Date(a * 1000).toDateString() === new Date(b * 1000).toDateString();
+const rangeStart = (v0: number, v1: number) => (sameDay(v0, v1) && v1 - v0 <= 86400 ? time(v0, v1 - v0 < 3600) : dateTime(v0));
+const rangeEnd = (v0: number, v1: number) => (sameDay(v0, v1) && v1 - v0 <= 86400 ? time(v1, v1 - v0 < 3600) : dateTime(v1));
+
+/** Three times wider, never narrower than now: a view that ends now keeps following the clock,
+    and it never reaches before the first data. */
 function zoomOut(t0: number, t1: number, first: number | null): View {
   const now = serverNow();
-  const c = (t0 + t1) / 2;
-  const half = (t1 - t0) * 1.5;
-  if (first !== null && c - half <= first && c + half >= now) return { kind: 'all' };
-  const b = Math.min(now, c + half);
-  return { kind: 'range', t0: b - 2 * half, t1: b };
+  const lo = Math.min(first ?? now - 3600, now - MIN_SPAN);
+  const span = (t1 - t0) * 3;
+  if (span >= now - lo) return { kind: 'all' };
+  if (t1 >= now - 1) return { kind: 'last', s: span };
+  let b = Math.min(now, (t0 + t1) / 2 + span / 2);
+  if (b - span < lo) b = lo + span;
+  return { kind: 'range', t0: b - span, t1: b };
+}
+
+/** A run that is still open follows the clock, so its airspeed keeps growing. */
+function showRun(r: Run): View {
+  if (r.t1 !== null) return around(r.t0 / 1e6, r.t1 / 1e6);
+  const s = serverNow() - r.t0 / 1e6;
+  return { kind: 'last', s: s + Math.max(2, s * 0.08) };
 }
 
 function Timeline({
@@ -588,37 +603,45 @@ function Timeline({
     ro.observe(b);
     const S = st.current;
     const tOf = (x: number) => S.t0 + (x / S.w) * (S.t1 - S.t0);
+    // One finger or the mouse draws the selection; other pointers (a second finger) are ignored.
     let before: [number, number] | null = null;
+    let pid: number | null = null;
+    let downX = 0;
     const down = (e: PointerEvent) => {
+      if (pid !== null) return;
+      pid = e.pointerId;
       c.setPointerCapture(e.pointerId);
       before = S.sel;
+      downX = e.offsetX;
       S.drag = tOf(e.offsetX);
       S.sel = [S.drag, S.drag];
       drawRef.current();
     };
     const move = (e: PointerEvent) => {
-      if (S.drag === null) return;
+      if (e.pointerId !== pid || S.drag === null) return;
       S.sel = [S.drag, tOf(e.offsetX)];
       drawRef.current();
     };
-    const up = () => {
-      if (S.drag === null) return;
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== pid || S.drag === null) return;
+      pid = null;
       S.drag = null;
-      if (S.sel && Math.abs(S.sel[1] - S.sel[0]) < 3) S.sel = null;
+      if (Math.abs(e.offsetX - downX) < 4) S.sel = null; // a tap, not a drag (in pixels: at any zoom)
       drawRef.current();
       onSel.current(S.sel ? [Math.min(...S.sel), Math.max(...S.sel)] : null);
     };
     // Mouse wheel: zoom around the pointer (pinch on a touchpad sends the same); sideways
-    // scrolling or Shift + wheel moves along the time.
+    // scrolling or Shift + wheel moves along the time. The new range is used at once, so fast
+    // wheel steps add up before React has drawn the last one.
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const now = serverNow();
       const lo = Math.min(firstRef.current ?? now - 3600, now - MIN_SPAN);
       const span = S.t1 - S.t0;
       let t0: number, t1: number;
-      const sideways = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
-      if (sideways) {
-        const dt = ((e.shiftKey ? e.deltaY : e.deltaX) / S.w) * span;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        const dt = (d / S.w) * span;
         t0 = S.t0 + dt;
         t1 = S.t1 + dt;
       } else {
@@ -630,14 +653,18 @@ function Timeline({
       }
       if (t1 > now) [t0, t1] = [t0 - (t1 - now), now];
       if (t0 < lo) [t0, t1] = [lo, Math.min(now, t1 + (lo - t0))];
-      onViewRef.current(t0 <= lo && t1 >= now - 1 ? { kind: 'all' } : { kind: 'range', t0, t1 });
+      const v: View = t0 <= lo && t1 >= now - 1 ? { kind: 'all' } : { kind: 'range', t0, t1 };
+      viewRef.current = v;
+      drawRef.current();
+      onViewRef.current(v);
     };
     c.addEventListener('pointerdown', down);
     c.addEventListener('pointermove', move);
     c.addEventListener('pointerup', up);
     // The browser took the touch over to scroll the page (a vertical swipe): no selection.
-    const cancel = () => {
-      if (S.drag === null) return;
+    const cancel = (e: PointerEvent) => {
+      if (e.pointerId !== pid || S.drag === null) return;
+      pid = null;
       S.drag = null;
       S.sel = before;
       drawRef.current();
