@@ -664,7 +664,7 @@ async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] =
                     values.append(v)
             mean = sum(values) / len(values)
             points.append((float(u), mean))
-            report((i + 1) / len(steps), f"Fan {u} %: {mean:.2f} m/s")
+            report((i + 1) / len(steps), f"Fan {u} %: measured")  # the values are in the result (shown in the display unit)
             if mean >= limit:  # the next step could pass the maximum airspeed: the curve ends here
                 report(1.0, f"Stopped at {u} %: the next step could exceed the maximum airspeed.")
                 break

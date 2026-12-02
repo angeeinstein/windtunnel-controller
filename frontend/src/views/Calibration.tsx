@@ -275,7 +275,10 @@ function FanPanel() {
           <button
             className="btn"
             onClick={() =>
-              requireAdmin(() => openOverlay((close) => <VoltageWizard close={close} onSaved={reload} />), 'Measuring the output voltage needs the admin PIN.')
+              requireAdmin(
+                () => openOverlay((close) => <VoltageWizard close={close} onSaved={reload} corrected={!!fan?.linearisation.length} />),
+                'Measuring the output voltage needs the admin PIN.',
+              )
             }
           >
             <Icon name="lock" />
@@ -312,18 +315,44 @@ function FanPanel() {
 
 /** Measures the fan curve as a job on the tunnel computer: the fan steps from 10 to 90 % and the
     settled airspeed of each step is recorded. Nothing changes until "Use this curve". */
+/** Measurements whose curve was used or discarded: not offered again when the dialog reopens. */
+const settledMeasurements = new Set<string>();
+
 function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => void }) {
   const jobs = useLive((s) => s.jobs);
-  const [jobId, setJobId] = useState<string | null>(null);
+  // A measurement started earlier (the dialog was closed, or the page reloaded) is picked up again.
+  const [jobId, setJobId] = useState<string | null>(() => {
+    const last = Object.values(useLive.getState().jobs)
+      .filter((j) => j.kind === 'fan_measure')
+      .pop();
+    return last && last.state !== 'failed' && !settledMeasurements.has(last.id) ? last.id : null;
+  });
   const [saved, setSaved] = useState(false);
   const job = jobId ? jobs[jobId] : null;
+  const running = job?.state === 'running';
   const points = job?.state === 'done' ? ((job.result as { points: [number, number][] }).points ?? []) : [];
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  // Closing the dialog while the fan is being stepped stops the measurement (and the fan).
+  const jobRef = useRef(jobId);
+  jobRef.current = jobId;
+  const pointsRef = useRef(points.length);
+  pointsRef.current = points.length;
+  useEffect(
+    () => () => {
+      if (runningRef.current) void api.post('/api/control/stop').then((c) => setLive({ control: c }), () => undefined);
+      // a finished result closed with Discard (or after Use) is not offered again
+      else if (jobRef.current && pointsRef.current) settledMeasurements.add(jobRef.current);
+    },
+    [],
+  );
   const start = () =>
     adminAction(async () => {
       const j = await api.post('/api/control/fan/measure');
       useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
       setJobId(j.id);
     }, 'Measuring the fan needs the admin PIN.');
+  const stopNow = () => void api.post('/api/control/stop').then((c) => setLive({ control: c }), fail);
   const use = () =>
     adminAction(async () => {
       await api.put('/api/control/fan', { body: { points } });
@@ -337,18 +366,23 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
     <Modal
       title="Measure the fan curve"
       close={close}
-      unsaved={points.length && !saved ? 'Discard the measured fan curve?' : null}
+      unsaved={running ? 'The measurement is still running. Stop it and close?' : points.length && !saved ? 'Discard the measured fan curve?' : null}
       footer={
         <>
           <button className="btn" onClick={dismiss}>
             {points.length ? 'Discard' : 'Close'}
           </button>
-          {points.length ? (
+          {running ? (
+            <button className="btn danger" onClick={stopNow}>
+              <Icon name="stop" />
+              Stop measurement
+            </button>
+          ) : points.length ? (
             <button className="btn pri" onClick={use}>
               Use this curve
             </button>
           ) : (
-            <button className="btn pri" onClick={start} disabled={job?.state === 'running'}>
+            <button className="btn pri" onClick={start}>
               <Icon name="play" />
               {job ? 'Measure again' : 'Start'}
             </button>
@@ -358,12 +392,14 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p style={{ margin: 0 }}>
-          The fan runs at 10, 20 … 90 % in turn. At each step the tunnel computer waits until the airspeed has settled and averages it for 3 s. This takes
-          about 2–4 minutes. The test section must be empty or hold a model that may see full speed; STOP ends the measurement at any time.
+          The fan runs at 10, 20 … 90 % in turn (it stops earlier where the next step could pass the maximum airspeed). At each step the tunnel computer
+          waits until the airspeed has settled and averages it for 3 s. This takes about 2–4 minutes. The test section must be empty or hold a model that
+          may see full speed; STOP ends the measurement at any time. Where the airspeed stops rising (the tunnel's limit), the points are kept for
+          reference but not used by the controller.
         </p>
         {job ? (
           <div>
-            <div className={`bar ${job.state === 'running' && !job.progress ? 'ind' : ''}`}>
+            <div className={`bar ${running && !job.progress ? 'ind' : ''}`}>
               <i style={{ width: `${Math.round((job.progress ?? 0) * 100)}%` }} />
             </div>
             <div className="muted" style={{ fontSize: 14, marginTop: 6 }} role="status">
@@ -383,7 +419,7 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
               {points.map(([u, v]) => (
                 <tr key={u}>
                   <td className="r num">{fmt(u, 0)} %</td>
-                  <td className="r num">{speed(v, 2)}</td>
+                  <td className="r num">{speed(v, 1)}</td>
                 </tr>
               ))}
             </tbody>
@@ -396,11 +432,22 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
 
 /** The output voltage at the drive's setpoint input (the BNC socket), measured with a multimeter
     at a few fan powers: from it the PWM is corrected so that x % gives x % of 10 V. */
-function VoltageWizard({ close, onSaved }: { close: Close; onSaved: () => void }) {
+function VoltageWizard({ close, onSaved, corrected }: { close: Close; onSaved: () => void; corrected: boolean }) {
   const [pts, setPts] = useState<[number, number][]>([]);
   const output = useLive((s) => s.control?.output ?? 0);
+  const manual = useLive((s) => s.control?.manual ?? 0);
   const mode = useLive((s) => s.control?.mode ?? 'stopped');
   const program = useLive((s) => s.sequence?.name ?? null);
+  // The reading belongs to the power the fan has reached, not to one it is still ramping to.
+  const reached = mode === 'manual' && output >= 1 && Math.abs(output - manual) < 0.5;
+  // The wizard started the fan: closing it stops the fan again.
+  const startedFan = useRef(false);
+  useEffect(
+    () => () => {
+      if (startedFan.current && useLive.getState().control?.mode === 'manual') fanAt(0);
+    },
+    [],
+  );
   const save = (points: [number, number][] | null) =>
     adminAction(async () => {
       // stopped first: the backend refuses a new correction while the fan runs (its duty would jump)
@@ -432,9 +479,11 @@ function VoltageWizard({ close, onSaved }: { close: Close; onSaved: () => void }
           <button className="btn" onClick={dismiss}>
             Cancel
           </button>
-          <button className="btn" onClick={() => confirmDialog('Remove the correction?', 'Fan power then drives the PWM duty directly again.', 'Remove', () => save(null))}>
-            Remove correction
-          </button>
+          {corrected ? (
+            <button className="btn" onClick={() => confirmDialog('Remove the correction?', 'Fan power then drives the PWM duty directly again.', 'Remove', () => save(null))}>
+              Remove correction
+            </button>
+          ) : null}
           <button className="btn pri" disabled={pts.length < 2} onClick={() => save(pts)}>
             Save correction
           </button>
@@ -448,7 +497,15 @@ function VoltageWizard({ close, onSaved }: { close: Close; onSaved: () => void }
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 40, 60, 80].map((u) => (
-            <button key={u} className={`btn sm ${mode === 'manual' && Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => fanAt(u)}>
+            <button
+              key={u}
+              className={`btn sm ${mode === 'manual' && Math.abs(output - u) < 0.5 ? 'pri' : ''}`}
+              disabled={!!program}
+              onClick={() => {
+                startedFan.current = true;
+                fanAt(u);
+              }}
+            >
               Fan {u} %
             </button>
           ))}
@@ -459,9 +516,9 @@ function VoltageWizard({ close, onSaved }: { close: Close; onSaved: () => void }
             now {fmt(output, 0)} %
           </span>
         </div>
-        <button className="btn pri" disabled={mode !== 'manual' || output < 1} onClick={() => add(Math.round(output))}>
+        <button className="btn pri" disabled={!reached} onClick={() => add(Math.round(manual))}>
           <Icon name="plus" />
-          Enter the voltage at {fmt(output, 0)} %
+          {reached || mode !== 'manual' ? `Enter the voltage at ${fmt(manual, 0)} %` : `Wait: the fan is reaching ${fmt(manual, 0)} %…`}
         </button>
         {pts.length ? (
           <table className="t">

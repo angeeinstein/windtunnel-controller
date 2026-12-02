@@ -85,7 +85,7 @@ main{grid-area:main;min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
   .nav .sep{display:none}
   main{overflow:visible}
   /* stays under the sticky header while the page scrolls */
-  .banner{position:sticky;top:var(--top-h,0px);z-index:54;margin-bottom:10px;font-size:15px}
+  .banner{position:sticky;top:var(--top-h,0px);z-index:45;margin-bottom:10px;font-size:15px}  /* under a dialog's backdrop (50), so it never covers a dialog */
 }
 
 /* ---------- generic pieces ---------- */

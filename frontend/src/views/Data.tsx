@@ -41,7 +41,7 @@ export function DataView() {
         <span className="sp" />
         <button className="btn pri lg" onClick={() => openExport({ range: selection })}>
           <Icon name="export" />
-          Export to USB
+          Export
         </button>
       </div>
       <section className="panel">
