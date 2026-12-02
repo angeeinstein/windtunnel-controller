@@ -259,6 +259,9 @@ class Core:
                                   "finished": last.get("finished"),
                                   "error": None if last.get("state") == "done" else f"exit code {last.get('exit')}",
                                   "agent_job": last.get("job")}
+        # Nothing runs any more: the fan is free before the (possibly slow) check below.
+        if self.control.hold == STARTUP_HOLD:
+            self.control.hold = None
         # An update that ended just before this restart: check again, as when it is followed to
         # the end (not after every boot: only within the hour after an update).
         if kind == "update.install" and last.get("state") == "done" and time.time() - (last.get("finished") or 0) < 3600:

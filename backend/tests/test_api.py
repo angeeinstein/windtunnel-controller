@@ -702,6 +702,16 @@ def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
         # a later restart finds it finished: only how it ended is kept
         core2 = Core(Settings(mode="dev", data_dir=tmp_path / "b", port=8765), start_sim=False)
         core2.agent = core.agent
+        core.agent.simulated = False
+        core2.hold_until_resumed()
+        check = core.agent.call
+
+        async def slow_check(action: str, args: dict | None = None, timeout: float = 30.0):
+            if action == "update.check":  # the fan is free while the (slow) check runs
+                assert core2.control.hold is None
+            return await check(action, args, timeout)
+
+        core.agent.call = slow_check
         await core2.resume_system_job()
         assert not core2.jobs.jobs and core2.flags["last_job"]["state"] == "done"
         assert core2.flags["last_job"]["agent_job"] == jid  # the same id: a dismissal on a screen still applies
