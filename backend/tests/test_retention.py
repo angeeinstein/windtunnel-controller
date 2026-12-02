@@ -87,8 +87,8 @@ def test_idle_compaction_keeps_each_seconds_own_status(tmp_path: Path):
     w.put(1, 10 * US + 500_000, 44.0, 1)  # one simulated sample: the mean is simulated
     w.put(1, 11 * US, None, 2)            # timeout in the next second
     w.put(1, 12 * US, 7.0, 0)
-    assert w.q.get_nowait() == (1, 10 * US + US // 2, 43.0, 1)
-    assert w.q.get_nowait() == (1, 11 * US + US // 2, None, 2)
+    assert w.q.get_nowait() == (1, 10 * US + 250_000, 43.0, 1)  # between its samples (10 s and 10.5 s)
+    assert w.q.get_nowait() == (1, 11 * US, None, 2)
     assert w.q.empty()
 
 
@@ -183,3 +183,20 @@ def test_retention_deletes_use_the_index(tmp_path: Path):
         "EXPLAIN QUERY PLAN DELETE FROM samples WHERE channel_id=? AND t >= ? AND t < ? AND NOT (t BETWEEN ? AND ?)",
         (1, 0, 10, 3, 4)))
     assert "SCAN samples" not in plan
+
+
+def test_open_window_is_written_when_recording_becomes_active(tmp_path: Path):
+    """The idle mean must not land later inside a run and replace a real sample (Codex P2)."""
+    path = tmp_path / "wt.db"
+    Database(path)
+    w = SampleWriter(path)
+    w.idle, w.compact = True, {1}
+    w.put(1, 10 * US, 0.0, 0)
+    w.put(1, 10 * US + 100_000, 0.0, 0)
+    w.idle = False  # a run starts in the same second
+    assert w.q.get_nowait() == (1, 10 * US + 50_000, 0.0, 0)
+    w.put(1, 10 * US + 500_000, 5.0, 0)
+    assert w.q.get_nowait() == (1, 10 * US + 500_000, 5.0, 0)
+    w.idle = True
+    w.put(1, 20 * US, 1.0, 0)
+    assert w.q.empty()  # nothing old left over to emit

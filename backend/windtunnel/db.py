@@ -191,6 +191,8 @@ class _Window:
     n: int = 0
     simulated: bool = False
     bad: int | None = None  # status of the last invalid sample
+    t_first: int = 0  # first and last sample time: the mean is stored between them, never later
+    t_last: int = 0
 
 
 SLICE_US = 600 * US  # retention deletes in 10-minute slices
@@ -209,7 +211,7 @@ class SampleWriter(threading.Thread):
         self.path = path
         # samples, a flush barrier (threading.Event) or the stop sentinel (None)
         self.q: queue.Queue[tuple[int, int, float | None, int] | threading.Event | None] = queue.Queue(maxsize=500_000)
-        self.idle = False
+        self._idle = False
         self.compact: set[int] = set()
         self.min_free = min_free
         self.dropped = 0
@@ -224,9 +226,10 @@ class SampleWriter(threading.Thread):
             sec = t // US
             prev = self._acc_sec.get(cid)
             if prev is not None and prev != sec:
-                self._emit_window(cid, prev)
+                self._emit_window(cid)
             self._acc_sec[cid] = sec
-            w = self._acc.setdefault(cid, _Window())
+            w = self._acc.setdefault(cid, _Window(t_first=t))
+            w.t_last = t
             if v is not None and st in (0, 1):  # ok or simulated: part of the mean
                 w.total += v
                 w.n += 1
@@ -236,13 +239,28 @@ class SampleWriter(threading.Thread):
             return
         self._enqueue((cid, t, v, st))
 
-    def _emit_window(self, cid: int, sec: int) -> None:
+    @property
+    def idle(self) -> bool:
+        return self._idle
+
+    @idle.setter
+    def idle(self, value: bool) -> None:
+        """Idle compaction on or off. Going active, the open one-second windows are written at
+        once: later they could land inside the new run and replace real samples."""
+        if self._idle and not value:
+            for cid in list(self._acc):
+                self._emit_window(cid)
+            self._acc_sec.clear()
+        self._idle = value
+
+    def _emit_window(self, cid: int) -> None:
         """One second of a compacted channel: the mean of its valid samples, with their status
-        (simulated if any was); without a valid sample, no value with the window's own status."""
+        (simulated if any was); without a valid sample, no value with the window's own status.
+        Stored at the middle of its samples, so never after the last of them."""
         w = self._acc.pop(cid, None)
         if w is None:
             return
-        t = sec * US + US // 2
+        t = (w.t_first + w.t_last) // 2
         if w.n:
             self._enqueue((cid, t, w.total / w.n, 1 if w.simulated else 0))
         elif w.bad is not None:
