@@ -121,6 +121,9 @@ export interface NodeSummary {
   ota?: { percent: number | null; state: string } | null;
   /** the node rejected its stored config (it keeps running the previous one) */
   config_error?: string | null;
+  /** the node crashed `crashes` times in a row after starting and started without its config;
+      `reason` is the last one (e.g. "panic") */
+  safe_mode?: { reason: string; crashes: number } | null;
   drops?: number;
 }
 

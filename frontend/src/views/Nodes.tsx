@@ -98,6 +98,10 @@ function configProblems(comps: EditComp[], cat: (d: string) => DriverDesc | unde
   return out;
 }
 
+/** "Safe mode: 3 crashes in a row (panic)." */
+const safeModeText = (sm: NonNullable<NodeSummary['safe_mode']>) =>
+  `Safe mode: ${sm.crashes === 1 ? '1 crash' : `${sm.crashes} crashes in a row`}${sm.reason ? ` (${sm.reason})` : ''}.`;
+
 export function NodesView() {
   const nodes = useLive((s) => s.nodes);
   const [info, reload] = useLoad(() => api.get('/api/nodes'));
@@ -174,6 +178,7 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
         <span className="mono muted">{n.device_id}</span>
         <span className={`pill ${n.online ? 'ok' : 'crit'}`}>{n.online ? 'online' : 'offline'}</span>
         {!n.adopted ? <span className="pill warn">new: not adopted</span> : null}
+        {n.safe_mode ? <span className="pill crit">safe mode</span> : null}
         {n.simulated ? <span className="pill">simulated</span> : null}
         <span className="sp" />
         <button className="btn sm" disabled={!n.online} onClick={identify}>
@@ -227,74 +232,86 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
           <dt>Clock</dt>
           <dd>{!n.online ? '—' : n.time_synced ? 'synced to Pi' : <span className="err-text">not synced</span>}</dd>
         </dl>
-        {n.config_error ? (
-          <div className="note warn">
-            The node did not accept its configuration and keeps running the previous one: <span className="mono">{n.config_error}</span>. Edit the
-            configuration to fix it.
-          </div>
-        ) : null}
-        <div className="tw">
-          {n.components.length ? (
-            <table className="t">
-              <thead>
-                <tr>
-                  <th>Component</th>
-                  <th>Driver</th>
-                  <th>Pins</th>
-                  <th>Settings</th>
-                  <th>Channels</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {n.components.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      <b className="mono">{c.id}</b>
-                      {c.status !== 'ok' && n.online ? <div style={{ color: 'var(--warn)', fontSize: 13 }}>{c.status}</div> : null}
-                    </td>
-                    <td className="mono">{c.driver}</td>
-                    <td className="num">{pinsText(c)}</td>
-                    <td>
-                      {paramsText(c)}
-                      {strapNote(c) ? <div style={{ color: 'var(--warn)', fontSize: 13 }}>{strapNote(c)}</div> : null}
-                    </td>
-                    <td className="muted" style={{ fontSize: 14 }}>
-                      {c.channels.map((ch) => {
-                        const u = n.alias ? channels[`${n.alias}.${ch}`]?.unit : '';
-                        return (
-                          <div key={ch}>
-                            {ch}
-                            {u ? ` (${u})` : ''}
-                          </div>
-                        );
-                      })}
-                    </td>
-                    <td className="r">
-                      {c.actions.map((a) => (
-                        <button
-                          key={a}
-                          className="btn sm"
-                          disabled={!n.online}
-                          onClick={() =>
-                            void api
-                              .post('/api/nodes/{device_id}/action', { path: { device_id: n.device_id }, body: { component: c.id, action: a, args: {} } })
-                              .then(() => toast(`${n.name}: ${a} ${c.id} done`), fail)
-                          }
-                        >
-                          {a.charAt(0).toUpperCase() + a.slice(1)}
-                        </button>
-                      ))}
-                    </td>
+        {/* the notes go with the component table, in the second column */}
+        <div className="nodemain">
+          {n.safe_mode ? (
+            <div className="note crit">
+              <b>{safeModeText(n.safe_mode)}</b> Its configuration was not applied — check it and send it again.{' '}
+              <button className="btn sm" onClick={configure}>
+                <Icon name="lock" />
+                Check configuration
+              </button>
+            </div>
+          ) : null}
+          {n.config_error ? (
+            <div className="note warn">
+              The node did not accept its configuration and keeps running the previous one: <span className="mono">{n.config_error}</span>. Edit the
+              configuration to fix it.
+            </div>
+          ) : null}
+          <div className="tw">
+            {n.components.length ? (
+              <table className="t">
+                <thead>
+                  <tr>
+                    <th>Component</th>
+                    <th>Driver</th>
+                    <th>Pins</th>
+                    <th>Settings</th>
+                    <th>Channels</th>
+                    <th></th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <p className="muted" style={{ margin: 0 }}>
-              {n.adopted ? 'No components configured. Tap Configure to add some.' : 'Adopt this node to give it a name and a configuration.'}
-            </p>
-          )}
+                </thead>
+                <tbody>
+                  {n.components.map((c) => (
+                    <tr key={c.id}>
+                      <td>
+                        <b className="mono">{c.id}</b>
+                        {c.status !== 'ok' && n.online ? <div style={{ color: 'var(--warn)', fontSize: 13 }}>{c.status}</div> : null}
+                      </td>
+                      <td className="mono">{c.driver}</td>
+                      <td className="num">{pinsText(c)}</td>
+                      <td>
+                        {paramsText(c)}
+                        {strapNote(c) ? <div style={{ color: 'var(--warn)', fontSize: 13 }}>{strapNote(c)}</div> : null}
+                      </td>
+                      <td className="muted" style={{ fontSize: 14 }}>
+                        {c.channels.map((ch) => {
+                          const u = n.alias ? channels[`${n.alias}.${ch}`]?.unit : '';
+                          return (
+                            <div key={ch}>
+                              {ch}
+                              {u ? ` (${u})` : ''}
+                            </div>
+                          );
+                        })}
+                      </td>
+                      <td className="r">
+                        {c.actions.map((a) => (
+                          <button
+                            key={a}
+                            className="btn sm"
+                            disabled={!n.online}
+                            onClick={() =>
+                              void api
+                                .post('/api/nodes/{device_id}/action', { path: { device_id: n.device_id }, body: { component: c.id, action: a, args: {} } })
+                                .then(() => toast(`${n.name}: ${a} ${c.id} done`), fail)
+                            }
+                          >
+                            {a.charAt(0).toUpperCase() + a.slice(1)}
+                          </button>
+                        ))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="muted" style={{ margin: 0 }}>
+                {n.adopted ? 'No components configured. Tap Configure to add some.' : 'Adopt this node to give it a name and a configuration.'}
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </section>
@@ -472,6 +489,11 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {n.safe_mode ? (
+          <div className="note crit">
+            {safeModeText(n.safe_mode)} The node started without this configuration. Check it, for example the pins and the wiring, before sending it again.
+          </div>
+        ) : null}
         <p style={{ margin: 0 }}>Components run on this node. Forms come from the driver descriptions the node reports, so new drivers need no UI changes.</p>
         <div className="field">
           <label className="label" htmlFor="node-name">

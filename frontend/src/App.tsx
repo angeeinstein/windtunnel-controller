@@ -128,9 +128,9 @@ function Chips() {
       </span>
       {nodes.map((n) => (
         <span key={n.device_id} className="chip" onClick={() => go('nodes')}>
-          <i className={`dot ${!n.adopted ? 'warn' : n.online ? 'ok' : 'crit'}`} />
+          <i className={`dot ${!n.adopted ? 'warn' : n.online && !n.safe_mode ? 'ok' : 'crit'}`} />
           {n.name}
-          {!n.adopted ? ' · not adopted' : n.online ? '' : ' · offline'}
+          {!n.adopted ? ' · not adopted' : !n.online ? ' · offline' : n.safe_mode ? ' · safe mode' : ''}
         </span>
       ))}
       <span className="chip" onClick={() => go('data')} title={writerError ? `Samples are not being stored: ${writerError}` : undefined}>
