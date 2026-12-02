@@ -1,6 +1,7 @@
 // Digital input, polled with debouncing. Sends each debounced change at once
 // and repeats the current state every report_ms.
 #include <algorithm>
+#include <atomic>
 
 #include "clock.hpp"
 #include "driver/gpio.h"
@@ -81,7 +82,8 @@ class GpioIn : public Driver {
 
   gpio_num_t pin_ = GPIO_NUM_NC;
   bool invert_ = false, configured_ = false, first_ = true;
-  bool stable_ = false, candidate_ = false;
+  std::atomic<bool> stable_{false};  // add_status() reads it while poll() may run
+  bool candidate_ = false;
   int64_t debounce_us_ = 0, report_us_ = 1000000, period_us_ = 10000, since_ = 0, last_emit_ = 0;
   SampleRing* ring_ = nullptr;
 };

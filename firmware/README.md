@@ -145,8 +145,11 @@ Tasks: WiFi/lwIP/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
 events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
 (polled drivers) and `actuate` (100 Hz) on core 1. All long-running tasks are
 watched by the task watchdog (10 s, reboot on hang). Every hardware wait has
-a timeout. A config that keeps crashing the node is stopped by the boot-loop
-guard ([Safe mode](#safe-mode)).
+a timeout. `acq_poll` polls without the lock that `actuate` and setpoints
+take (it has its own, which a config change also takes before it stops a
+driver), so a stuck sensor delays only the other polled sensors. A config
+that keeps crashing the node is stopped by the boot-loop guard
+([Safe mode](#safe-mode)).
 
 ## Protocol notes for the backend
 

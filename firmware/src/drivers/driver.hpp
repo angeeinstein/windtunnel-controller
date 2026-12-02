@@ -50,7 +50,9 @@ class Driver {
   virtual void stop() {}
 
   // Polled drivers return their period; poll() then runs on the shared
-  // acq_poll task (core 1). 0 = not polled.
+  // acq_poll task (core 1). 0 = not polled. poll() runs outside the layer
+  // lock, so it may overlap add_status() and health(): state they share must
+  // be atomic. It never overlaps configure(), start() or stop().
   virtual int64_t poll_period_us() const { return 0; }
   virtual void poll(int64_t now_us) { (void)now_us; }
 
