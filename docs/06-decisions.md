@@ -75,6 +75,14 @@ their reasons, so they don't get re-litigated later. Newest entries come last.
 | D35 | **The Pi is provisioned and updated the way the Outpost project does it.** The repository describes the whole system and is applied locally with **Ansible**; install = update = repair. A one-line installer and a `./windtunnel` CLI drive it. A small **root agent with a fixed list of actions** lets the web UI run updates and repairs as **transient systemd jobs**. Details in [spec/deployment.md](spec/deployment.md). | It has proven reliable on the Outpost (angeeinstein/outpost). A fresh SSD becomes a complete wind tunnel controller with one command. |
 | D36 | **No Docker.** The backend runs natively as a systemd service. | One application with direct hardware access (PWM, USB serial for flashing nodes). Docker would add complexity without benefit. |
 
+## 2026-12-02 (8): Access and operator controls (supersedes parts of D7)
+
+| # | Decision | Reason / notes |
+|---|---|---|
+| D37 | **One admin PIN, no user accounts.**<br>• Everything for running the tunnel is open without the PIN: airspeed and manual fan power, runs, export, sequences, zero/tare, model constants (AoA by hand, chord, span), display settings, and viewing every screen.<br>• The PIN guards: software and node firmware updates, node configuration and adoption, network and time changes, new calibrations, controller tuning, formula-channel definitions, PIN change, restart and shutdown.<br>• Unlocking lasts 10 minutes. A lecture mode is not needed for now. | Small, trusted user group. The PIN mainly says "don't change this" rather than enforcing security. |
+| D38 | **Airspeed input: slider + step buttons + numeric keypad.** The slider is for coarse setting, the ±0.1 / ±1 m/s buttons for fine steps, and tapping the value opens a keypad for an exact number. **Manual fan power** has the same controls and needs no PIN. | Both coarse and precise input on a touchscreen. |
+| D39 | **A clickable UI mockup** is the reference for the frontend. It lives in [mockup/](mockup/) and runs on a simulated tunnel. | Try the workflow before building it. |
+
 ## Facts established
 
 * **Fan drive:** INVENT A 1207 SM, a thyristor DC motor controller from 1987, with external setpoint 0–10 V on BNC and tacho input at 10 V/1000 rpm. Full summary: [hardware/drive-controller.md](hardware/drive-controller.md).
