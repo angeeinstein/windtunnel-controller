@@ -33,7 +33,7 @@ overridden by the `WT_MODE` environment variable.
 ## 3. Process layout
 
 ```
-uvicorn (1 worker) ── FastAPI app ── lifespan starts:
+uvicorn (1 process, 1 worker, D42) ── FastAPI app ── lifespan starts:
   NodeHub          node WebSocket sessions, adoption, commands, OTA       (asyncio)
   SourceManager    backend source adapters (sim nodes, future instruments) (asyncio)
   ChannelStore     latest values, live ring buffers, 5 s statistics        (in memory)
@@ -297,8 +297,7 @@ otherwise.
 * **Export:** golden-file comparison of a small recorded dataset.
 * **CI** runs everything in demo mode, so no hardware is needed.
 
-## 16. Open points
+## 16. Resolved points
 
-1. **Idle compaction threshold and the 1 s mean.** Is it acceptable that a powered but idle tunnel keeps only 1 s means of raw node data?
-2. **Operator timeout default:** stop the fan 60 s after the last UI client disconnects?
-3. **Export row model:** is a 10 Hz frame per row plus optional raw rows right, or should every sample time be its own row (the legacy wide format from a 5 Hz loop had exactly one row per tick)?
+Idle compaction, the operator timeout and the export row model are agreed as written above (D43).
+The web server is Uvicorn (D42).
