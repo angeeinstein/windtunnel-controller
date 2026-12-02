@@ -33,7 +33,10 @@ def main() -> None:
         settings.firmware_dir = settings.data_dir / "firmware"
     app = create_app(settings)
     uvicorn.run(app, host=settings.host, port=settings.port, workers=1, log_level=args.log_level,
-                ws_ping_interval=5, ws_ping_timeout=15, proxy_headers=False)
+                ws_ping_interval=5, ws_ping_timeout=15, proxy_headers=False,
+                # Node messages are at most 16 KiB (node protocol), the UI's are small: a larger
+                # message is refused before it is read into memory (the default allows 16 MiB).
+                ws_max_size=64 * 1024)
 
 
 if __name__ == "__main__":

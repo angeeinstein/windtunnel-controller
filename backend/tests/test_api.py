@@ -327,10 +327,11 @@ def test_provisioning_image_is_private(tmp_path: Path):
     from windtunnel.app import Core
 
     core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
-    assert core.settings.firmware_dir not in core.prov_path.parents
-    make_provisioning_image(core.prov_path, ssid="windtunnel", psk="secretpass", server="10.42.0.1", token="t" * 32)
-    assert core.prov_path.stat().st_mode & 0o777 == 0o600
-    assert core.prov_path.parent.stat().st_mode & 0o777 == 0o700
+    prov = core.prov_path("job1")
+    assert core.settings.firmware_dir not in prov.parents and prov != core.prov_path("job2")
+    make_provisioning_image(prov, ssid="windtunnel", psk="secretpass", server="10.42.0.1", token="t" * 32)
+    assert prov.stat().st_mode & 0o777 == 0o600
+    assert prov.parent.stat().st_mode & 0o777 == 0o700
 
 
 def test_job_following_survives_an_agent_restart(monkeypatch):

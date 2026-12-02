@@ -129,17 +129,17 @@ class Core:
         self._fw_cache = (time.monotonic(), best)
         return best
 
-    @property
-    def prov_path(self) -> Path:
-        return self.settings.data_dir / "provisioning" / "provisioning.bin"
+    def prov_path(self, job_id: str) -> Path:
+        """The provisioning image of one flash job (one file per job: two flashes at once must not
+        overwrite or delete each other's)."""
+        return self.settings.data_dir / "provisioning" / f"provisioning-{job_id}.bin"
 
-    def flash_images(self, fw: dict, name: str) -> list[dict]:
+    def flash_images(self, fw: dict, name: str, prov_path: Path) -> list[dict]:
         """Images for a first flash, including a freshly generated provisioning NVS partition."""
         if fw.get("simulated") or not fw.get("dir"):
             return []
         from .provision import make_provisioning_image
         # Not under firmware_dir: that folder is served at /firmware without a login.
-        prov_path = self.prov_path
         ssid, psk = self.ap_credentials()
         make_provisioning_image(prov_path, ssid=ssid, psk=psk, server=AP_ADDRESS, token=self.node_token, name=name)
         images = []

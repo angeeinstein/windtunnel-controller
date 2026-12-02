@@ -21,6 +21,15 @@ log = logging.getLogger("windtunnel.control")
 
 
 # ---------------------------------------------------------------- fan output
+
+def _finite(value: Any) -> float:
+    """A setpoint as a float. NaN and infinity are refused: min(limit, nan) is the limit, so a
+    NaN would become full power."""
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError("The value must be a finite number")
+    return v
+
 class FanOutput(Protocol):
     simulated: bool
 
@@ -319,10 +328,10 @@ class ControlService:
             fn(reason)
 
     def set_target(self, value: float) -> None:
-        self.target = max(0.0, min(self.cfg.max_airspeed, float(value)))
+        self.target = max(0.0, min(self.cfg.max_airspeed, _finite(value)))
 
     def set_manual(self, value: float) -> None:
-        self.manual = max(0.0, min(100.0, float(value)))
+        self.manual = max(0.0, min(100.0, _finite(value)))
 
     def raise_alarm(self, code: str, message: str) -> None:
         self.alarm = {"code": code, "message": message, "t": now_us()}

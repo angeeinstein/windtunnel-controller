@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +22,17 @@ log = logging.getLogger("windtunnel.ui")
 MAX_SUBSCRIPTIONS = 32
 
 
+
+def _json_safe(o: Any) -> Any:
+    """o with every non-finite float replaced by None (JSON has no NaN or infinity)."""
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {str(k): _json_safe(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_json_safe(v) for v in o]
+    return o
+
 @dataclass(eq=False)
 class Client:
     ws: WebSocket
@@ -30,8 +42,12 @@ class Client:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def send(self, msg: dict) -> None:
+        # A NaN anywhere (a node's state, an event) becomes null rather than failing the send.
+        await self.send_text(json.dumps(_json_safe(msg), separators=(",", ":"), allow_nan=False))
+
+    async def send_text(self, text: str) -> None:
         async with self.lock:
-            await self.ws.send_text(json.dumps(msg, separators=(",", ":"), allow_nan=False))
+            await self.ws.send_text(text)
 
 
 SEND_TIMEOUT_S = 1.0  # one live frame to one screen
@@ -46,19 +62,33 @@ class UiHub:
         self.loop: asyncio.AbstractEventLoop | None = None
 
     def event(self, kind: str, data: dict) -> None:
-        """Broadcast an event; safe to call from the event loop or from worker threads."""
-        msg = {"t": "event", "kind": kind, "data": data}
+        """Broadcast an event; safe to call from the event loop or from worker threads. It is
+        serialized once, here: a value JSON cannot carry (NaN, e.g. from a node's event) becomes
+        null instead of failing the send to every screen."""
+        try:
+            text = json.dumps(_json_safe({"t": "event", "kind": kind, "data": data}), separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            log.warning("UI event %s dropped: not serializable", kind)
+            return
         loop = self.loop
         if loop is None or loop.is_closed():
             return
         for c in list(self.clients):
-            loop.call_soon_threadsafe(lambda c=c: loop.create_task(self._safe_send(c, msg)))
+            loop.call_soon_threadsafe(lambda c=c: loop.create_task(self._safe_send(c, text)))
 
-    async def _safe_send(self, c: Client, msg: dict) -> None:
+    async def _safe_send(self, c: Client, text: str) -> None:
         try:
-            await c.send(msg)
+            await c.send_text(text)
         except Exception:  # noqa: BLE001 - client went away
-            self.clients.discard(c)
+            await self._drop(c)
+
+    async def _drop(self, c: Client) -> None:
+        """Forget a client and close its socket, so its page notices and reconnects (a page left
+        open without frames would show frozen values as if they were live)."""
+        self.clients.discard(c)
+        self.core.control.ui_clients = len(self.clients)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(c.ws.close(code=1011), 0.5)
 
     def values(self, with_stats: bool) -> dict[str, Any]:
         store = self.core.store
@@ -109,7 +139,8 @@ class UiHub:
             await c.send(self.snapshot(c.token))
             while True:
                 msg = json.loads(await ws.receive_text())
-                await self._on_message(c, msg)
+                if isinstance(msg, dict):
+                    await self._on_message(c, msg)
         except (WebSocketDisconnect, RuntimeError):
             pass
         except ValueError:
@@ -131,10 +162,14 @@ class UiHub:
         elif t == "stop":
             ctl.stop("user")
         elif t == "target":
+            value = msg.get("value")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                log.warning("UI client sent an invalid target: %r", value)
+                return
             if msg.get("axis") == "fan":
-                ctl.set_manual(float(msg.get("value", 0)))
+                ctl.set_manual(value)
             else:
-                ctl.set_target(float(msg.get("value", 0)))
+                ctl.set_target(value)
         elif t == "ping":
             await c.send({"t": "pong", "server_time": now_us()})
 
@@ -171,9 +206,7 @@ class UiHub:
                 if c.subs:
                     await c.send({"t": "samples", "ch": self._new_samples(c)})
         except Exception:  # noqa: BLE001 - gone or too slow: drop it, its page reconnects by itself
-            self.clients.discard(c)
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(c.ws.close(code=1013), 0.5)
+            await self._drop(c)
 
     def _new_samples(self, c: Client) -> dict[str, list]:
         out: dict[str, list] = {}
