@@ -349,7 +349,9 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
       queueMicrotask(() => {
         if (!closedRef.current) return;
         const id = jobRef.current;
-        if (startingRef.current || (id && useLive.getState().jobs[id]?.state === 'running')) stopMeasurement();
+        const state = id ? useLive.getState().jobs[id]?.state : undefined;
+        // fail safe: unless the measurement is known to be over, STOP
+        if (startingRef.current || (id && state !== 'done' && state !== 'failed')) stopMeasurement();
         // a finished result closed with Discard (or after Use) is not offered again
         else if (id && pointsRef.current) settledMeasurements.add(id);
       });
