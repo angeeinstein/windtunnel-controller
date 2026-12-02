@@ -317,3 +317,12 @@ a{color:var(--accent)}
 /* a form field the node would refuse (Nodes: configProblems) */
 .field .hint{font-size:13px;line-height:1.3}
 .field.bad select,.field.bad input{border-color:var(--crit);box-shadow:0 0 0 1px var(--crit)}
+/* Touch screens (the tunnel screen too): the small buttons get a fingertip's height (~40 px). */
+@media (pointer:coarse){
+  .btn.sm{min-height:40px}
+  .seg.sm button{min-height:40px}
+  .iconbtn{width:42px;height:42px}
+  /* the LIVE badge keeps its look; its tap area reaches to the height of the buttons beside it */
+  .live-badge{position:relative}
+  .live-badge::after{content:"";position:absolute;inset:-9px -4px}
+}
