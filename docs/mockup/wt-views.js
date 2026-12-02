@@ -105,11 +105,13 @@
       sl.classList.toggle('fan', !air);
       const vmax = WT.vconv(C.maxV);
       if (air) { sl.min = 0; sl.max = vmax; sl.step = WT.vunit() === 'km/h' ? 0.5 : 0.1; } else { sl.min = 0; sl.max = 100; sl.step = 1; }
-      q('[data-scale]').innerHTML = air ? [0, .25, .5, .75, 1].map((f) => `<span>${fmt(vmax * f, 0)}</span>`).join('') : [0, 25, 50, 75, 100].map((x) => `<span>${x} %</span>`).join('');
+      const tks = []; if (air) { const st = WT.vunit() === 'km/h' ? 20 : 5; for (let v = 0; v <= vmax + 1e-9; v += st) tks.push([v, fmt(v, 0)]); } else [0, 25, 50, 75, 100].forEach((x) => tks.push([x, x + ' %']));
+      const smax = air ? vmax : 100;
+      q('[data-scale]').innerHTML = tks.map(([v, l]) => `<span style="left:calc(20px + (100% - 40px) * ${v / smax})">${l}</span>`).join('');
       const st = air ? (WT.vunit() === 'km/h' ? [-5, -0.5, 0.5, 5] : [-1, -0.1, 0.1, 1]) : [-5, -1, 1, 5];
       q('[data-steps]').innerHTML = st.map((d) => `<button class="btn" data-d="${d}">${d > 0 ? '+' : '−'}${fmt(Math.abs(d), Math.abs(d) < 1 ? 1 : 0)}</button>`).join('');
       el.querySelectorAll('[data-d]').forEach((b) => (b.onclick = () => setVal(cur() + +b.dataset.d)));
-      q('[data-hint]').textContent = air ? `Practical maximum about ${fmt(WT.vconv(C.maxV), 0)} ${WT.vunit()}: above ~85 % fan power the speed does not increase. The setpoint is ramped at ${fmt(WT.vconv(C.ramp), 1)} ${WT.vunit()}/s.` : 'Fan power drives the cabinet input directly, without the airspeed controller. Use it to explore the fan; for measurements prefer airspeed control.';
+      q('[data-hint]').textContent = air ? `The setpoint is ramped at ${fmt(WT.vconv(C.ramp), 1)} ${WT.vunit()}/s. So far the tunnel has not gone faster than about ${fmt(WT.vconv(20), 0)} ${WT.vunit()}: above ~85 % fan power the speed stopped increasing (0–10 V module or drive current limit, still to be checked).` : 'Fan power drives the cabinet input directly, without the airspeed controller. Use it to explore the fan; for measurements prefer airspeed control.';
       syncVal();
     }
     const cur = () => (C.mode === 'airspeed' ? WT.vconv(C.target) : C.manual);
@@ -188,7 +190,7 @@
       ctx.clearRect(0, 0, w, hh); const B = 20, ph = hh - B;
       for (const r of WT.runs) { const a = xOf(r.t0), b = xOf(r.t1 ?? t1()); ctx.fillStyle = css('--accent-soft'); ctx.fillRect(a, 0, Math.max(2, b - a), ph); }
       ctx.strokeStyle = css('--accent'); ctx.lineWidth = 1.2; ctx.beginPath();
-      const cols = Math.floor(w); for (let x = 0; x < cols; x++) { const s = S.stats('airspeed', (t1() - t0()) / cols, tOf(x + 1)); const v = isNaN(s.max) ? 0 : s.max; const y = ph - (v / 22) * (ph - 6); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      const cols = Math.floor(w); for (let x = 0; x < cols; x++) { const s = S.stats('airspeed', (t1() - t0()) / cols, tOf(x + 1)); const v = isNaN(s.max) ? 0 : s.max; const y = ph - (v / 30) * (ph - 6); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
       ctx.stroke();
       ctx.fillStyle = css('--muted'); ctx.font = '12px Barlow, system-ui'; ctx.textBaseline = 'top';
       const step = (t1() - t0()) > 3600 ? 900 : 300;

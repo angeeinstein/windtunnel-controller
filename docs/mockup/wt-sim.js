@@ -109,7 +109,7 @@
 
   // ---------- controller (runs on the Pi) ----------
   const C = (WT.ctl = { mode: 'airspeed', running: false, target: 10.0, manual: 30, spEff: 0, I: 0, u: 0, state: 'Stopped', steadyFor: 0, settleT: null,
-    kp: 3.0, ki: 1.2, ff: true, ramp: 2.0, maxV: 20.0, alarm: null, tStart: null });
+    kp: 3.0, ki: 1.2, ff: true, ramp: 2.0, maxV: 30.0, alarm: null, tStart: null });
   WT.ffInv = ffInv;
 
   // ---------- plant ----------
@@ -179,7 +179,7 @@
     if (!((uRaw >= 100 && e > 0) || (uRaw <= 0 && e < 0))) C.I = clamp(C.I + C.ki * e * dt, -40, 40);
     C.u = clamp(ff + C.kp * e + C.I, 0, 100);
     const err = Math.abs(tgt - v);
-    if (tgt > C.maxV - 0.05 && P.drive > 84 && tgt - v > 0.3) { C.state = 'At fan limit'; C.steadyFor = 0; }
+    if (P.drive > 84 && C.u > 95 && tgt - v > 0.3) { C.state = 'At fan limit'; C.steadyFor = 0; }
     else if (Math.abs(d) > 1e-3) { C.state = 'Ramping'; C.steadyFor = 0; C.settleT = null; }
     else if (err < 0.2) { C.steadyFor += dt; C.state = C.steadyFor > 3 ? 'Steady' : 'Settling'; }
     else { C.steadyFor = 0; C.state = 'Settling'; }

@@ -52,9 +52,9 @@
       prof = canvasIn(box, (ctx, w, hh) => {
         ctx.clearRect(0, 0, w, hh); const L = 36, B = 20, pw = w - L - 6, ph = hh - B - 6, tot = seqDur(s) || 1;
         ctx.strokeStyle = css('--line-2'); ctx.fillStyle = css('--muted'); ctx.font = '12px Barlow, system-ui'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-        for (let v = 0; v <= 20; v += 5) { const y = 6 + ph - (v / 20) * ph; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.fillText(String(v), L - 6, y); }
+        for (let v = 0; v <= 30; v += 5) { const y = 6 + ph - (v / 30) * ph; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke(); ctx.fillText(String(v), L - 6, y); }
         ctx.strokeStyle = css('--set'); ctx.lineWidth = 2.5; ctx.beginPath(); let t = 0;
-        const X = (t) => L + (t / tot) * pw, Y = (v) => 6 + ph - (Math.min(v, 20) / 20) * ph;
+        const X = (t) => L + (t / tot) * pw, Y = (v) => 6 + ph - (Math.min(v, 30) / 30) * ph;
         s.steps.forEach((st, i) => { const a = st.type === 'hold' ? st.v : st.from, b = st.type === 'hold' ? st.v : st.to; i ? ctx.lineTo(X(t), Y(a)) : ctx.moveTo(X(t), Y(a)); t += st.dur; ctx.lineTo(X(t), Y(b)); });
         ctx.stroke();
         if (act) { let tt = 0; for (let i = 0; i < Q.idx; i++) tt += s.steps[i].dur; tt += Q.tIn; ctx.strokeStyle = css('--fg'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(X(tt), 6); ctx.lineTo(X(tt), 6 + ph); ctx.stroke(); }
@@ -182,7 +182,7 @@
     function ctl() { q('[data-ctl]').innerHTML = `<dl class="kv"><dt>Structure</dt><dd>PI + feedforward from the fan map, anti-windup</dd><dt>Gains</dt><dd class="num">Kp ${fmt(C.kp, 2)} %/(m/s) · Ki ${fmt(C.ki, 2)} %/(m·s⁻¹·s)</dd><dt>Feedforward</dt><dd>${C.ff ? 'on' : 'off'}</dd><dt>Setpoint ramp</dt><dd class="num">${fmt(C.ramp, 1)} m/s per s</dd><dt>Max airspeed</dt><dd class="num">${fmt(C.maxV, 1)} m/s</dd></dl>`; }
     ctl();
     q('[data-tune]').onclick = () => WT.requireAdmin(() => {
-      const f = [['kp', 'Kp', '%/(m/s)', 0, 20, 2], ['ki', 'Ki', '', 0, 10, 2], ['ramp', 'Setpoint ramp', 'm/s per s', 0.2, 10, 1], ['maxV', 'Max airspeed', 'm/s', 5, 30, 1]];
+      const f = [['kp', 'Kp', '%/(m/s)', 0, 20, 2], ['ki', 'Ki', '', 0, 10, 2], ['ramp', 'Setpoint ramp', 'm/s per s', 0.2, 10, 1], ['maxV', 'Max airspeed', 'm/s', 5, 35, 1]];
       const body = h(`<div style="display:flex;flex-direction:column;gap:10px">${f.map(([k, n, u]) => `<div style="display:flex;align-items:center;gap:10px"><span style="flex:1">${n} <span class="muted">${u}</span></span><button class="btn num" data-k="${k}">${fmt(C[k], 2)}</button></div>`).join('')}
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="tune-ff" ${C.ff ? 'checked' : ''} style="width:20px;height:20px"> Feedforward from fan map</label>
         <div class="note" style="font-size:14px">Tip: change one gain at a time and watch the airspeed plot after a setpoint step. Changes apply immediately.</div></div>`);
