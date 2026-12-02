@@ -52,7 +52,9 @@ export interface ChartOptions {
 interface Ptr {
   x: number;
   x0: number;
+  y0: number;
   t: number;
+  touch: boolean;
 }
 
 export class TimeChart {
@@ -73,6 +75,8 @@ export class TimeChart {
   private ptr = new Map<number, Ptr>();
   private panning = false;
   private panT1 = 0;
+  /** The view before the gesture, put back when the browser takes a touch over to scroll the page. */
+  private before: { live: boolean; t1: number | null } = { live: true, t1: null };
   private pinch0: { dist: number; span: number; tMid: number } | null = null;
   private dirty = true;
   private dead = false;
@@ -238,10 +242,15 @@ export class TimeChart {
   }
 
   private bind(): void {
+    // Touch: the canvas has touch-action pan-y (styles: .plot canvas). A vertical swipe scrolls
+    // the page, as on any page; a horizontal drag moves through time; two fingers zoom and
+    // move, as in maps embedded in a page. Time only runs sideways, so a vertical swipe means
+    // nothing to the chart, also on the tunnel screen. Mouse: drag, wheel, double-click.
     const cv = this.cv;
     cv.addEventListener('pointerdown', (e) => {
       cv.setPointerCapture(e.pointerId);
-      this.ptr.set(e.pointerId, { x: e.offsetX, x0: e.offsetX, t: performance.now() });
+      if (this.ptr.size === 0) this.before = { live: this.live, t1: this.t1 };
+      this.ptr.set(e.pointerId, { x: e.offsetX, x0: e.offsetX, y0: e.offsetY, t: performance.now(), touch: e.pointerType === 'touch' });
       this.panT1 = this.end();
       this.pinch0 = null;
     });
@@ -257,7 +266,12 @@ export class TimeChart {
       p.x = e.offsetX;
       if (this.ptr.size === 1) {
         const dx = p.x - p.x0;
-        if (Math.abs(dx) < 4 && !this.panning) return;
+        if (!this.panning) {
+          // a finger moves the chart only once the drag is clearly sideways: until then the
+          // browser may still take it over to scroll the page (pointercancel)
+          if (Math.abs(dx) < (p.touch ? 8 : 4)) return;
+          if (p.touch && Math.abs(dx) < Math.abs(e.offsetY - p.y0)) return;
+        }
         this.panning = true;
         this.live = false;
         this.cursor = null;
@@ -282,7 +296,15 @@ export class TimeChart {
     const up = (e: PointerEvent) => {
       const p = this.ptr.get(e.pointerId);
       this.ptr.delete(e.pointerId);
-      if (p && !this.panning && this.ptr.size === 0 && performance.now() - p.t < 300 && e.pointerType !== 'mouse') {
+      if (e.type === 'pointercancel') {
+        // The browser took the touch over (the page scrolls): no tap, and a pan that had
+        // started goes back to where it was.
+        if (this.ptr.size === 0 && this.panning) {
+          this.live = this.before.live;
+          this.t1 = this.before.t1;
+          this.changed();
+        }
+      } else if (p && !this.panning && this.ptr.size === 0 && performance.now() - p.t < 300 && e.pointerType !== 'mouse') {
         const now = performance.now();
         if (now - this.lastTap < 350) {
           this.cursor = null;
@@ -296,6 +318,13 @@ export class TimeChart {
       if (this.ptr.size === 0) {
         this.panning = false;
         this.pinch0 = null;
+      } else if (this.ptr.size === 1) {
+        // one finger of a pinch lifted: the other one goes on moving the chart from here
+        const rest = [...this.ptr.values()][0];
+        rest.x0 = rest.x;
+        this.panT1 = this.end();
+        this.pinch0 = null;
+        this.panning = true;
       }
     };
     cv.addEventListener('pointerup', up);
