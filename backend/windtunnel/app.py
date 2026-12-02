@@ -207,10 +207,14 @@ class Core:
                 if self.control.hold == hold:
                     self.control.hold = None
             ok = code == 0
+            finished = time.time()
+            with contextlib.suppress(TimeoutError, AgentError, OSError):  # when it really ended (it may be a while ago)
+                finished = float((await self.agent.call("job.status", {"job": jid})).get("finished") or finished)
             self.flags["last_job"] = {"kind": kind, "title": title, "state": "done" if ok else "failed",
-                                      "finished": time.time(), "error": None if ok else f"exit code {code}",
+                                      "finished": finished, "error": None if ok else f"exit code {code}",
                                       "agent_job": jid}
-            if ok and kind == "update.install":  # in the background: the job is done now, however slow GitHub is
+            if ok and kind == "update.install" and time.time() - finished < 3600:
+                # in the background: the job is done now, however slow GitHub is
                 self.tasks.append(asyncio.get_running_loop().create_task(self.check_for_updates()))
             if not ok:
                 raise RuntimeError(f"{title} failed (exit code {code})")
@@ -256,21 +260,17 @@ class Core:
             return
         last = mine[-1]
         kind, title = SYSTEM_JOBS[last["kind"]]
-        if last.get("state") == "running":
-            if self.control.hold in (None, STARTUP_HOLD) and self.control.mode == "stopped":
-                self.follow_system_job(kind, title, agent_job=last["job"])  # replaces the startup hold
+        # Still running, or ended in the last 6 hours (the time the panel shows a result): followed
+        # like a running one, so its whole log comes back, also when it failed during the restart.
+        recent = last.get("state") == "running" or time.time() - (last.get("finished") or 0) < 6 * 3600
+        if recent and self.control.hold in (None, STARTUP_HOLD) and self.control.mode == "stopped":
+            self.follow_system_job(kind, title, agent_job=last["job"])  # replaces the startup hold
             return
-        self.flags["last_job"] = {"kind": kind, "title": title, "state": last.get("state"),
-                                  "finished": last.get("finished"),
-                                  "error": None if last.get("state") == "done" else f"exit code {last.get('exit')}",
-                                  "agent_job": last.get("job")}
-        # Nothing runs any more: the fan is free before the (possibly slow) check below.
-        if self.control.hold == STARTUP_HOLD:
-            self.control.hold = None
-        # An update that ended just before this restart: check again, as when it is followed to
-        # the end (not after every boot: only within the hour after an update).
-        if kind == "update.install" and last.get("state") == "done" and time.time() - (last.get("finished") or 0) < 3600:
-            await self.check_for_updates()
+        if last.get("state") != "running":
+            self.flags["last_job"] = {"kind": kind, "title": title, "state": last.get("state"),
+                                      "finished": last.get("finished"),
+                                      "error": None if last.get("state") == "done" else f"exit code {last.get('exit')}",
+                                      "agent_job": last.get("job")}
 
     # --- access point change: the nodes follow it, and are given the old network back in time ---
     async def nodes_wifi(self, ssid: str, psk: str) -> None:
