@@ -34,7 +34,45 @@ export function useUsb(): { devices: UsbDevice[]; refresh: () => void } {
     setSeenFlags(flags);
     if (flags) setDevices(flags);
   }
-  return { devices: (devices ?? flags ?? []).filter((d) => d.present), refresh };
+  return { devices: devices ?? flags ?? [], refresh };
+}
+
+const FS_NAMES: Record<string, string> = {
+  apfs: 'APFS (Mac)',
+  hfsplus: 'Mac OS Extended (HFS+)',
+  ext2: 'ext2 (Linux)',
+  ext3: 'ext3 (Linux)',
+  ext4: 'ext4 (Linux)',
+  btrfs: 'Btrfs (Linux)',
+  xfs: 'XFS (Linux)',
+  iso9660: 'a disc image (ISO 9660)',
+  udf: 'UDF',
+};
+
+/** Why a stick cannot be used for export, in plain words, or null when it can. */
+export function usbProblem(d: UsbDevice): string | null {
+  if (!d.supported) {
+    const fs = d.fstype ? (FS_NAMES[d.fstype] ?? d.fstype) : 'a file system the Pi cannot write';
+    return `This stick is formatted as ${fs}. Use a stick formatted as FAT32, exFAT or NTFS.`;
+  }
+  if (d.mounted_elsewhere) return 'The Pi has already opened this stick somewhere else, so the export cannot use it. Unplug it and plug it in again.';
+  if (!d.present) return 'This stick cannot be used. Unplug it and plug it in again.';
+  return null;
+}
+
+/** The sticks that cannot be used, each with the reason. */
+export function UsbProblems({ devices }: { devices: UsbDevice[] }) {
+  if (!devices.length) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {devices.map((d) => (
+        <div key={d.device} className="note warn" data-testid="usb-problem">
+          <b>{d.label}</b>
+          {d.size && d.size !== '—' ? ` (${d.size})` : ''}: {usbProblem(d)}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function ExportDialog({ close, range, run }: { close: Close; range: [number, number] | null; run: Run | null }) {
@@ -51,7 +89,8 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
   const [prevErr, setPrevErr] = useState('');
   const [jobId, setJobId] = useState<string | null>(null);
   const { devices, refresh } = useUsb();
-  const dev = devices[0];
+  const dev = devices.find((d) => d.present);
+  const unusable = devices.filter((d) => !d.present);
 
   useEffect(() => {
     api
@@ -108,7 +147,7 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
 
   const start = async () => {
     if (!dev) {
-      toast('Plug in a USB stick first');
+      toast(unusable.length ? 'No USB stick that can be used: the note in this window says why' : 'Plug in a USB stick first');
       return;
     }
     try {
@@ -224,6 +263,8 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
               Saves <b className="mono">{prev?.file ?? '…'}</b> to the USB stick <b>{dev.label}</b> ({dev.free} free).
               {simulated ? ' Demo mode: the file is offered as a download.' : ''}
             </div>
+          ) : unusable.length ? (
+            <UsbProblems devices={unusable} />
           ) : (
             <div className="note warn">
               No USB stick found. Plug one into the touchscreen&apos;s USB port.

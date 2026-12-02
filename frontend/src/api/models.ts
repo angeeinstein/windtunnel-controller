@@ -166,10 +166,17 @@ export interface SequenceStatus {
   total: number;
 }
 
+/** A USB stick as backend/windtunnel/system.py normalize_usb shows it. `present` means it can
+    be used for export: its file system is supported and it is not mounted somewhere else. */
 export interface UsbDevice {
   present: boolean;
   device: string;
+  disk: string | null;
   label: string;
+  model: string;
+  fstype: string;
+  supported: boolean;
+  mounted_elsewhere: boolean;
   size: string;
   free: string;
   mounted: boolean;
