@@ -77,8 +77,9 @@ class Deriver:
                                 (kind, now_us(), json.dumps(asdict(default))))
 
     def save_calibration(self, kind: str, data: dict) -> None:
-        self.db.execute("UPDATE calibrations SET active=0 WHERE kind=?", (kind,))
-        self.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))
+        # One transaction: a power cut in between must not leave no active calibration.
+        self.db.atomic([("UPDATE calibrations SET active=0 WHERE kind=?", (kind,)),
+                        ("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))])
         self.db.event("calibration.changed", {"kind": kind})
         self._load_calibrations()
 
@@ -159,11 +160,17 @@ class Deriver:
 
     def save_formula(self, key: str, label: str, unit: str, expression: str, digits: int) -> None:
         self.check_formula(key, expression)
-        old = self.db.query("SELECT unit FROM formulas WHERE key=?", (key,))
-        if old and old[0]["unit"] != unit and self.db.has_samples(key):
-            # A channel has one unit for all its stored values: relabelling them would be wrong.
-            raise FormulaError(f"'{key}' already has recorded values in {old[0]['unit'] or 'no unit'}. "
-                               "For another unit, create a new formula with its own key.")
+        # Stored values keep the meaning they were recorded with. The channels table labels them
+        # (also after their formula was deleted), so the checks look there.
+        known = self.db.query("SELECT unit FROM channels WHERE key=?", (key,))
+        if known and self.db.has_samples(key):
+            if key not in self.formulas:
+                raise FormulaError(f"'{key}' was used by a deleted formula and still has recorded values under "
+                                   "that name. Choose another key.")
+            if known[0]["unit"] != unit:
+                # A channel has one unit for all its stored values: relabelling them would be wrong.
+                raise FormulaError(f"'{key}' already has recorded values in {known[0]['unit'] or 'no unit'}. "
+                                   "For another unit, create a new formula with its own key.")
         self.db.execute("INSERT INTO formulas(key,label,unit,expression,digits) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE "
                         "SET label=excluded.label, unit=excluded.unit, expression=excluded.expression, digits=excluded.digits",
                         (key, label, unit, expression, digits))

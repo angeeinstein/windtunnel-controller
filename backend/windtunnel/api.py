@@ -141,7 +141,7 @@ async def put_controller_settings(body: ControllerBody, c: Core = Depends(core))
 
 # ---------------------------------------------------------------- data
 @router.get("/channels")
-def channels(c: Core = Depends(core)) -> list[dict]:
+async def channels(c: Core = Depends(core)) -> list[dict]:  # in the event loop: no channel changes meanwhile
     return [ch.meta() for ch in c.store.channels.values()]
 
 
@@ -154,7 +154,7 @@ def history(ch: str, t0: Micros, t1: Micros, points: int = Query(1500, ge=10, le
     for key in [k for k in ch.split(",") if k][:MAX_HISTORY_CHANNELS]:
         start = c.store.buffer_start(key)
         if start is not None and t0 >= start:
-            out[key] = _bucket(c.store.range(key, t0, t1), t0, t1, points)
+            out[key] = _bucket(c.store.range(key, t0, t1, from_thread=True), t0, t1, points)  # runs in the threadpool
         else:
             out[key] = [list(r) for r in c.db.history(key, t0, t1, points)]
     return {"t0": t0, "t1": t1, "series": out}

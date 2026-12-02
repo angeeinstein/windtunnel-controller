@@ -109,9 +109,10 @@ class RunService:
                               (name, notes, t0, t1, json.dumps({"constants": self.constants()})))
         return self.get(cur.lastrowid)  # type: ignore[return-value]
 
-    def end(self) -> dict | None:
+    def end(self, run_id: int | None = None) -> dict | None:
+        """End the open run; with run_id only if that is the open one."""
         r = self.open_run()
-        if r:
+        if r and (run_id is None or r["id"] == run_id):
             self.db.execute("UPDATE runs SET t1=? WHERE id=?", (now_us(), r["id"]))
             self.db.event("run.ended", {"id": r["id"]})
         return r
@@ -176,6 +177,7 @@ class SequenceRunner:
         self.idx = 0
         self.t_in = 0.0
         self.paused = False
+        self.run_id: int | None = None  # the run the program started (the operator may start another)
         if not db.query("SELECT 1 FROM sequences LIMIT 1") and not db.get_setting("sequences_seeded"):
             for s in DEFAULT_SEQUENCES:
                 db.execute("INSERT INTO sequences(name,definition) VALUES(?,?)", (s["name"], json.dumps(s)))
@@ -233,6 +235,7 @@ class SequenceRunner:
         self.active, self.idx, self.t_in, self.paused = seq, 0, 0.0, False
         self.control.sequence_owner = seq["name"]
         run = self.runs.start(f"Program · {seq['name']}", meta={"sequence": seq["name"]})
+        self.run_id = run["id"]
         self.events("run.started", {"id": run["id"], "name": run["name"]})
         self._step_event()
 
@@ -249,7 +252,8 @@ class SequenceRunner:
             self.active = None
             self.control.sequence_owner = None
             if end_run:
-                self.runs.end()
+                self.runs.end(self.run_id)  # its own run only, not one the operator started meanwhile
+            self.run_id = None
 
     def _on_stop(self, reason: str) -> None:
         self.stop()
@@ -383,12 +387,14 @@ class Jobs:
         self.jobs: dict[str, Job] = {}
         self.events = events
         self.loop: asyncio.AbstractEventLoop | None = None
+        self._tasks: set[asyncio.Task] = set()
 
     def start(self, kind: str, title: str, fn: Callable[[Job], Awaitable[Any]]) -> Job:
         job = Job(id=secrets.token_hex(4), kind=kind, title=title)
         self.jobs[job.id] = job
-        while len(self.jobs) > 50:
-            self.jobs.pop(next(iter(self.jobs)))
+        # Keep the last 50; a job still running is never forgotten (its page follows it).
+        for old in [j for j in self.jobs.values() if j.state != "running"][: max(0, len(self.jobs) - 50)]:
+            self.jobs.pop(old.id)
 
         async def runner() -> None:
             try:
@@ -401,7 +407,8 @@ class Jobs:
             self.events("job.update", job.as_dict(20))
 
         loop = self.loop or asyncio.get_running_loop()
-        loop.call_soon_threadsafe(lambda: loop.create_task(runner()))
+        # A reference to each task, or the event loop may garbage-collect it while it runs.
+        loop.call_soon_threadsafe(lambda: self._tasks.add(t := loop.create_task(runner())) or t.add_done_callback(self._tasks.discard))
         self.events("job.update", job.as_dict(20))
         return job
 

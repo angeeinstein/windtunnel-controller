@@ -59,8 +59,17 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+class SchemaTooNew(RuntimeError):
+    pass
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > len(SCHEMA):
+        # e.g. after a rollback over a database change: this code does not know the newer tables
+        # and would write into them blindly. Nothing is changed; the newer version reads it again.
+        raise SchemaTooNew(f"The database was written by a newer version (database version {version}, this "
+                           f"version knows up to {len(SCHEMA)}). Go back to the newer version: ./windtunnel update")
     if version and conn.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
         # A database made without incremental auto-vacuum is converted once. VACUUM can only
         # change the setting outside WAL mode.
@@ -86,6 +95,18 @@ class Database:
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self.lock:
             return self.conn.execute(sql, tuple(params))
+
+    def atomic(self, statements: list[tuple[str, Iterable[Any]]]) -> None:
+        """Several statements as one transaction: all of them or none (e.g. on a power cut)."""
+        with self.lock:
+            self.conn.execute("BEGIN")
+            try:
+                for sql, params in statements:
+                    self.conn.execute(sql, tuple(params))
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+            self.conn.execute("COMMIT")
 
     def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
         with self.lock:

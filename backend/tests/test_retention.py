@@ -231,3 +231,44 @@ def test_history_does_not_take_the_shared_lock(tmp_path: Path):
         th.start()
         th.join(timeout=5)
     assert result and result[0][0][0][2] == 1.0 and result[0][1] == (5, 5)
+
+
+def test_ring_snapshot_is_consistent_while_samples_arrive():
+    """History reads the live buffer from a worker thread while the event loop pushes."""
+    import threading
+
+    from windtunnel.channels import Ring
+
+    r = Ring(2000)
+    stop = threading.Event()
+
+    def pusher() -> None:
+        t = 0
+        while not stop.is_set():
+            t += 1
+            r.push(t, float(t), 0)
+
+    th = threading.Thread(target=pusher)
+    th.start()
+    try:
+        for _ in range(100):
+            ts = [x[0] for x in r.snapshot().iter_range(0, 1 << 60)]
+            assert all(b == a + 1 for a, b in zip(ts, ts[1:], strict=False))
+    finally:
+        stop.set()
+        th.join()
+
+
+def test_older_code_refuses_a_newer_database(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from windtunnel.db import SCHEMA, Database, SchemaTooNew
+
+    Database(tmp_path / "w.db").conn.close()
+    conn = sqlite3.connect(tmp_path / "w.db")
+    conn.execute(f"PRAGMA user_version={len(SCHEMA) + 1}")
+    conn.close()
+    with pytest.raises(SchemaTooNew, match="newer version"):
+        Database(tmp_path / "w.db")

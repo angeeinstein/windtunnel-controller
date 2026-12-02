@@ -133,6 +133,13 @@ class _Parser:
         raise FormulaError(f"Unexpected '{val}'")
 
 
+MAX_DEPTH = 40  # nesting of the parsed formula; far more than any real formula needs
+
+
+def _depth(n: Node) -> int:
+    return 1 + max((_depth(a) for a in n.args), default=0)
+
+
 class Formula:
     def __init__(self, src: str) -> None:
         self.src = src
@@ -140,9 +147,14 @@ class Formula:
         if not toks:
             raise FormulaError("The formula is empty")
         p = _Parser(toks)
-        self.tree = p.expr()
+        try:
+            self.tree = p.expr()
+        except RecursionError as e:
+            raise FormulaError("The formula is nested too deeply") from e
         if p.peek() is not None:
             raise FormulaError(f"Unexpected '{p.peek()[1]}'")
+        if _depth(self.tree) > MAX_DEPTH:
+            raise FormulaError("The formula is nested too deeply")
         self.names = sorted(self._names(self.tree) - set(CONSTANTS))
 
     def _names(self, n: Node) -> set[str]:
