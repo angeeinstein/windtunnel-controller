@@ -347,6 +347,8 @@ export class Series {
 }
 
 const MAX_SUBSCRIPTIONS = 32;
+/** Channels per GET /api/history request (the backend's MAX_HISTORY_CHANNELS). */
+const HISTORY_BATCH = 32;
 
 class SeriesStore {
   private map = new Map<string, Series>();
@@ -453,22 +455,31 @@ class SeriesStore {
     lo = Math.max(this.dataFirst ?? -Infinity, lo - pad);
     hi = Math.min(now, hi + pad);
     const points = Math.max(10, Math.min(10000, Math.ceil((hi - lo) / res)));
+    for (let i = 0; i < need.length; i += HISTORY_BATCH) this.loadHistory(need.slice(i, i + HISTORY_BATCH), lo, hi, points);
+  }
+
+  private loadHistory(batch: Series[], lo: number, hi: number, points: number): void {
     const bres = (hi - lo) / points;
     const iv = { a: lo, b: hi, res: bres };
-    for (const s of need) s.pending.push(iv);
-    const drop = () => need.forEach((s) => (s.pending = s.pending.filter((p) => p !== iv)));
+    for (const s of batch) s.pending.push(iv);
+    const drop = () => batch.forEach((s) => (s.pending = s.pending.filter((p) => p !== iv)));
     api
       .get('/api/history', {
-        query: { ch: need.map((s) => s.key).join(','), t0: Math.floor(lo * 1e6), t1: Math.ceil(hi * 1e6), points },
+        query: { ch: batch.map((s) => s.key).join(','), t0: Math.floor(lo * 1e6), t1: Math.ceil(hi * 1e6), points },
       })
       .then((r) => {
         drop();
-        for (const s of need) s.insertHist(lo, hi, bres, r.series[s.key] ?? []);
+        for (const s of batch) {
+          const rows = r.series[s.key];
+          // A channel missing from the answer is not loaded: try again later rather than show a gap.
+          if (rows) s.insertHist(lo, hi, bres, rows);
+          else s.retryAfter = Date.now() + 5000;
+        }
         this.version++;
       })
       .catch(() => {
         drop();
-        for (const s of need) s.retryAfter = Date.now() + 5000;
+        for (const s of batch) s.retryAfter = Date.now() + 5000;
       });
   }
 }

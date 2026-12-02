@@ -130,10 +130,13 @@ def channels(c: Core = Depends(core)) -> list[dict]:
     return [ch.meta() for ch in c.store.channels.values()]
 
 
+MAX_HISTORY_CHANNELS = 32  # as many as a client may subscribe to live (ui_hub.MAX_SUBSCRIPTIONS)
+
+
 @router.get("/history")
 def history(ch: str, t0: int, t1: int, points: int = Query(1500, ge=10, le=10000), c: Core = Depends(core)) -> dict:
     out: dict[str, list] = {}
-    for key in [k for k in ch.split(",") if k][:24]:
+    for key in [k for k in ch.split(",") if k][:MAX_HISTORY_CHANNELS]:
         start = c.store.buffer_start(key)
         if start is not None and t0 >= start:
             out[key] = _bucket(c.store.range(key, t0, t1), t0, t1, points)
@@ -312,7 +315,7 @@ def _require_still(c: Core) -> None:
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "Stop the fan first and wait for still air.")
     v = c.store.value("airspeed")
-    if v is not None and v > 1.5:
+    if v is not None and abs(v) > 1.5:  # reversed tubing reads flow as negative airspeed
         raise fail(409, "flow", "There is still flow in the tunnel. Wait until the air is still.")
 
 

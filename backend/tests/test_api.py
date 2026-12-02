@@ -264,3 +264,25 @@ def test_formula_changes_reach_other_screens(client):
                 if len(keys) >= 2:
                     break
     assert keys == ["custom", "custom"]
+
+
+def test_zero_is_refused_with_reverse_flow(client):
+    """With reversed tubing, -10 m/s is flow too (Codex P2)."""
+    from windtunnel.clock import now_us
+
+    c = client.app.state.core
+    c.store.add("airspeed", [(now_us(), -10.0, 0)])
+    r = client.post("/api/calibration/zero-airspeed")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "flow"
+
+
+def test_history_serves_as_many_channels_as_live_subscriptions(client):
+    from windtunnel.channels import Channel
+    from windtunnel.ui_hub import MAX_SUBSCRIPTIONS
+
+    keys = [f"x{i}" for i in range(40)]
+    c = client.app.state.core
+    for k in keys:
+        c.store.define(Channel(k, k))
+    r = client.get("/api/history", params={"ch": ",".join(keys), "t0": 0, "t1": 10, "points": 10}).json()
+    assert len(r["series"]) == MAX_SUBSCRIPTIONS
