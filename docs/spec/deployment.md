@@ -22,6 +22,8 @@ reduced to what the wind tunnel needs.
    The installer clones the repo to `~/windtunnel-controller` (or pulls if it is already there). It runs `./windtunnel setup`, which installs the Ansible toolchain into `.venv` and asks once for the WiFi country (`AT`) and the timezone (`Europe/Vienna`). Then it runs `./windtunnel apply`.
 3. Reboot if asked. The touchscreen opens the UI. The AP `windtunnel` is up at `10.42.0.1`.
 
+**Demo profile:** `… | bash -s -- --profile demo` installs the same software on any Debian 13 machine (for example an unprivileged Proxmox LXC) with simulated hardware and nodes, without the `network` and `kiosk` roles. See [backend §2 and §13](backend.md#2-run-modes).
+
 The environment variable `WT_BRANCH` (or `wt_branch` in `config/local.yml`)
 selects the branch to track. This lets a development branch be tested on the
 tunnel before it is merged.

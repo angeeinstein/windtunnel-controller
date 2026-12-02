@@ -1,0 +1,304 @@
+# Spec: backend
+
+Status: **draft for review**. It builds on [node-protocol](node-protocol.md),
+[network-and-time](network-and-time.md), [deployment](deployment.md),
+the decisions log ([06-decisions](../06-decisions.md)) and the
+[UI mockup](../mockup/README.md).
+
+## 1. Principles
+
+1. **One process owns the tunnel.** One Python process owns the fan output, the node links, the controller, the recorder and the API. There are no other writers of the fan output and no second worker.
+2. **One concurrency model: asyncio.** Every long-running part is an asyncio task started in the application's *lifespan*; nothing starts at import time. Blocking work (SQLite writes, file export, PWM sysfs writes, subprocesses) runs in a small thread pool or a dedicated writer thread and never blocks the event loop.
+3. **Honest data.** Every value carries a timestamp and a status. Missing, stale or invalid data is `null` with a status, never 0. Derived values whose inputs are too old are not computed.
+4. **Hardware behind interfaces.** The fan output, the node transport, the clock and system actions are interfaces with a real and a simulated implementation. The full stack therefore runs on any Linux machine (§2).
+5. **The server is the source of truth.** The UI renders a state object pushed by the server, and every command is validated server-side (modes, limits, PIN). The UI holds no state that matters.
+6. **Small, typed, tested modules**: Python 3.13, type hints throughout, pydantic models at all boundaries, pytest.
+
+## 2. Run modes
+
+`mode` is set in `/etc/windtunnel/config.toml` (written by Ansible) and can be
+overridden by the `WT_MODE` environment variable.
+
+| Mode | Where | Fan output | Nodes | System actions (agent) |
+|---|---|---|---|---|
+| `hardware` | The tunnel Pi | Hardware PWM on GPIO12 (sysfs) | Real ESP32 nodes over the AP | Real agent |
+| `demo` | **Any Linux machine: Debian 13 LXC on Proxmox, VM, laptop** | Simulated, driving a **plant model** of the tunnel | **Simulated nodes**, i.e. in-process tasks that connect to the node WebSocket and speak the real protocol | Simulated (updates, network, USB, power answer plausibly and do nothing). Real software updates can be enabled. |
+| `dev` | A developer's machine | as `demo` | as `demo` (real nodes may join too) | Simulated |
+
+* **Demo mode replaces the legacy LXC setup.** It is meant for showing the UI, teaching, testing and development, and is installed with the same installer and the profile `demo` (see §13).
+* **Simulated nodes go through the real node protocol** and the real WebSocket endpoint. Demo mode therefore also exercises the protocol code. They can also run as a separate program (`python -m windtunnel.sim.nodes --server ws://host/api/nodes/ws`), for example to feed a real backend from a laptop during bench tests.
+* **Mixing is allowed**, for example `hardware` with a simulated node (no load cells connected), or `demo` with one real node on the bench. Every simulated source is flagged as simulated (sample status `1`), and the UI shows a permanent "Simulated data" badge.
+* The plant model (fan map, lag, turbulence, balance forces) is the one from the mockup, and is tuned against recordings from the real tunnel once they exist.
+
+## 3. Process layout
+
+```
+uvicorn (1 worker) ── FastAPI app ── lifespan starts:
+  NodeHub          node WebSocket sessions, adoption, commands, OTA       (asyncio)
+  SourceManager    backend source adapters (sim nodes, future instruments) (asyncio)
+  ChannelStore     latest values, live ring buffers, 5 s statistics        (in memory)
+  Deriver          built-in derivations + formula channels                 (on data, and a 10 Hz frame)
+  Controller       20 Hz loop: modes, PI + feedforward, ramps, watchdogs    (asyncio, monotonic clock)
+  FanOutput        PWM sysfs / simulated plant                             (thread-safe, tiny)
+  SequenceRunner   optional programs → controller targets                  (asyncio)
+  Recorder         queue → writer thread → SQLite (WAL), retention         (thread)
+  UiHub            UI WebSocket sessions, state broadcast at 10 Hz          (asyncio)
+  Jobs             exports, firmware updates, agent jobs with progress      (asyncio + threads)
+  AgentClient      Unix-socket client to the root agent (or simulated agent)
+```
+
+**systemd integration** (`hardware` mode):
+* `Type=notify` with `WatchdogSec=2`. The controller loop sends `WATCHDOG=1` each cycle, so a stalled loop gets the process killed and restarted.
+* `ExecStopPost` runs a tiny script that sets the PWM duty to 0 and disables the channel. **A sysfs PWM keeps running when the process dies**, so this step is mandatory.
+* On startup the fan output is always initialised at 0.
+
+## 4. Package structure
+
+```
+backend/
+  pyproject.toml, uv.lock            # uv-managed, pinned
+  windtunnel/
+    app.py                           # FastAPI factory, lifespan, mode wiring
+    config.py                        # config.toml + env → typed Settings
+    clock.py                         # wall clock (µs) + monotonic; fake clock in tests
+    channels/   store.py model.py stats.py
+    nodes/      protocol.py hub.py session.py adoption.py ota.py templates/*.yaml
+    sources/    base.py sim_nodes.py           # adapter interface; future: lda.py …
+    derive/     airspeed.py balance.py formula.py constants.py engine.py
+    control/    fan_output.py controller.py modes.py watchdog.py axes.py
+    sequences/  model.py runner.py
+    recorder/   db.py writer.py migrations/*.sql retention.py
+    runs/       service.py
+    export/     csv_writer.py usb.py
+    calibration/ service.py fit.py
+    system/     agent_client.py agent_sim.py updates.py network.py time.py
+    auth/       pin.py session.py
+    api/        ui_ws.py rest_*.py errors.py schemas.py
+    sim/        plant.py nodes.py              # plant model + simulated nodes
+  tests/
+```
+
+## 5. Channels and live data
+
+**Channel** = the unit for everything measured, computed or commanded (D30).
+
+| Field | Notes |
+|---|---|
+| `key` | Stable string ID, e.g. `airspeed`, `pitot.dp`, `balance.lift_front.raw`, `fan.output`, `cl` |
+| `label`, `unit`, `digits` | Unit is SI; display conversion happens in the UI only (m/s ↔ km/h). |
+| `kind` | `node` (raw from a node driver), `source` (backend adapter), `derived` (built-in), `formula` (user-defined), `system` (fan output, setpoint, controller state) |
+| `origin` | e.g. `{node: "wt-246f28a1b2c3", component: "pitot", channel: "dp"}` |
+| `max_age_ms` | How long the latest value counts as current (default 3× nominal period, at least 300 ms) |
+
+**Sample** = `(t_us: int, value: float | None, status: int)`, with the status
+codes from the node protocol (0 ok, 1 simulated, 2 timeout, 3 sensor error,
+4 out of range, 5 saturated). The backend adds 6 = input stale and
+7 = not computable (e.g. q below 3 Pa for coefficients).
+
+**ChannelStore** keeps, per channel:
+* the latest sample;
+* an in-memory ring buffer of the last 60 min at full rate (for fast plots and 5 s statistics);
+* running 5 s statistics: mean, standard deviation, sample rate.
+
+It publishes new samples to subscribers (Deriver, Recorder, UiHub, Controller).
+
+**Timing and alignment.**
+* Node samples keep their **node timestamps** (synchronised via SNTP). The receive time is kept for diagnostics.
+* **Single-node derivations** (calibrated Δp, airspeed and ρ from the pitot node's Δp and temperature) are computed **per input sample**, at the node rate.
+* **Cross-node derivations** (C_L from balance lift and pitot q; L/D) are computed on a **10 Hz frame** from the latest values. Any input older than its `max_age_ms` makes the result `null` with status 6. This is sample-and-hold, it is documented, and it is visible in the export.
+
+## 6. Derivations
+
+* **Airspeed** (`derive/airspeed.py`, tested):
+  ```
+  Δp_cal = a·s + b·s² (+ c·s³ …)      with s = pitot.dp − zero_offset   (active airspeed calibration)
+  ρ = p_amb / (287.05 · (T + 273.15))  with T = pitot.temp, p_amb = constant (hPa) or a pressure channel if present
+  v = sign(Δp_cal) · √(2·|Δp_cal| / ρ)
+  ```
+  This produces the channels `dp` (calibrated Pa), `q` (= Δp_cal), `rho` and `airspeed`. Below 3 m/s, samples carry a *low-confidence* flag in the metadata; the value itself stays valid.
+* **Balance** (`derive/balance.py`): per cell, `F_i = (raw_i − tare_i) / k_i`. Lift, drag and moment come from a **geometry definition** stored with the balance calibration: which cell measures what, and the lever arms. The current balance is lift = front + rear, drag = drag cell, moment = (front − rear)·d/2. The geometry is data, so a future balance needs only a new definition.
+* **Formula channels** (`derive/formula.py`):
+  * Expressions over channel keys and **named constants** (`area`, `chord`, `span`, `aoa`, `p_amb`, …).
+  * Parsed once into an AST with a strict whitelist: numbers, names, `+ - * / ^`, parentheses, and the functions `sqrt abs min max sin cos tan exp log pi`. **No `eval`.**
+  * A cycle check runs at definition time.
+  * The presets C_L = `lift / (q * area)`, C_D = `drag / (q * area)` and L/D = `lift / drag` ship as defaults.
+* **Constants** (model name, AoA by hand, chord, span, p_amb) can be edited without the PIN (D37). Every change is logged as an event and snapshotted into the active run.
+
+## 7. Storage
+
+SQLite at `/var/lib/windtunnel/windtunnel.db`.
+* WAL mode with `synchronous=NORMAL`.
+* **A single writer thread** commits batches every 500 ms.
+* Readers use separate connections.
+* Schema migrations are numbered SQL files, applied at startup. Old data may be dropped instead of migrated (Outpost rule), but recorded measurements are always kept.
+
+| Table | Content |
+|---|---|
+| `channels` | `id INTEGER PK`, `key UNIQUE`, label, unit, kind, origin JSON, created, retired |
+| `samples` | `channel_id, t (INTEGER µs), v REAL NULL, st INTEGER`. `PRIMARY KEY (channel_id, t) WITHOUT ROWID`. |
+| `runs` | id, name, notes, t0, t1 (NULL while open), `meta` JSON (model constants, AoA, sequence), `keep` flag |
+| `events` | t, kind (`control.mode`, `control.stop`, `alarm`, `sequence.step`, `node.online`, `calibration.changed`, `constant.changed` …), data JSON |
+| `calibrations` | id, kind (`airspeed`, `balance`), created, active flag, data JSON (coefficients, points, residuals, geometry, reference, notes) |
+| `nodes` | device_id, name, adopted_at, config JSON, config_hash, catalog_hash, last_seen, fw |
+| `catalogs` | catalog_hash → driver catalogue JSON |
+| `formulas` | key, label, unit, expression, digits |
+| `settings` | key → JSON (controller gains, display defaults, retention, PIN hash …) |
+| `sequences` | id, name, definition JSON |
+
+**Volume and retention (D9, D31).**
+* Expected volume is about 300–500 samples/s while nodes stream, which is roughly **40 MB per hour**.
+* **Idle compaction:** while the fan is off, no run is open and no sequence is active, for more than 10 min, the raw node channels are stored as **1 s means** instead of full rate (event `recorder.idle_compaction`). Full rate resumes immediately on any start. This keeps a forgotten, powered tunnel from filling the SSD, and nothing is lost while the tunnel is in use.
+* **Retention:** the oldest samples are deleted when free space drops below 10 %. Runs marked `keep` are deleted last.
+* The Data screen shows the disk usage.
+
+## 8. Fan output and controller
+
+**FanOutput** interface: `set(percent)`, `get()` and `safe_off()`.
+
+* **`PwmSysfs`** (hardware):
+  * `/sys/class/pwm/pwmchip*/pwm*` on GPIO12 (`dtoverlay=pwm,pin=12,func=4`), period 500 µs (2 kHz).
+  * An optional **duty → voltage linearisation table**, measured once with a multimeter at the BNC input, so that "%" means "% of 10 V".
+  * Output slew limit of 20 %/s up, unlimited down.
+* **`SimulatedFan`**: feeds the plant model in demo mode.
+
+**Modes and ownership** (one owner at a time, enforced in `control/modes.py`):
+
+| Mode | Owner of the fan output | Entered by |
+|---|---|---|
+| `stopped` | Nobody; output 0 | STOP, startup, watchdog, sequence end (if configured) |
+| `manual` | The operator's fan % | Start in fan-power mode |
+| `airspeed` | The airspeed controller | Start in airspeed mode, or a sequence |
+
+* Switching mode while running is **bumpless**:
+  * manual → airspeed: the target is set to the current airspeed and the integrator is preloaded.
+  * airspeed → manual: the manual % is set to the current output.
+* **STOP** is a single server command (REST and UI WebSocket). It sets mode `stopped`, ends any sequence, sets the output to 0 immediately and logs an event. It is idempotent and has no preconditions.
+
+**Airspeed controller** (`control/controller.py`, 20 Hz, monotonic clock):
+* **Setpoint ramp:** the target is limited to 0…`max_airspeed` (default 30 m/s, D40), and the effective setpoint follows the target at `ramp` m/s per second (default 2).
+* **Control law:** `u = FF(sp) + Kp·e + I`.
+  * FF is the static fan map (feedforward, optional). It starts from the legacy table and is **re-identified on site** (D19).
+  * Anti-windup is conditional integration plus an integrator clamp.
+  * The output is clamped to 0–100 %.
+* **States** (shown in the UI):
+  * `ramping`;
+  * `settling`;
+  * `steady` (|e| < tolerance for 3 s);
+  * `at fan limit` (output ≥ 95 % and e > 0.3 m/s for 2 s; this also freezes the integrator);
+  * `signal lost`.
+* **Settings** (admin): Kp, Ki, feedforward on/off, ramp, max airspeed, steady tolerance. All are live-changeable.
+
+**Watchdogs** (`control/watchdog.py`):
+
+| Condition | Action |
+|---|---|
+| Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | Output ramps down at 10 %/s to 0, mode → `stopped`, alarm *Airspeed signal lost* |
+| No UI client connected for `operator_timeout` (default 60 s, 0 = off) while running | Ramp down to 0, alarm. The kiosk normally stays connected, so this catches a crashed browser or a lost laptop. |
+| Controller loop stalls | systemd watchdog → restart → `ExecStopPost` sets 0 |
+| Node actuator without fresh setpoints | Node-side failsafe (node protocol) |
+
+**Axes** (`control/axes.py`, D30): `airspeed` is axis 0, backed by FanOutput. A
+future `aoa` axis is backed by a node actuator channel (`set` messages with
+lease keepalive). Sequences and the API address axes by name, so adding AoA
+needs no new control paths.
+
+## 9. Nodes integration
+
+* **`NodeHub`** implements [node-protocol](node-protocol.md):
+  * the WebSocket endpoint `/api/nodes/ws`, the `hello`/`welcome` handshake and the token check;
+  * adoption, config push by hash, the catalogue cache, command request/replies with timeouts, and data intake into the ChannelStore.
+* **Templates** live in the repo as YAML (pitot node, force-balance node, AoA servo node) and are applied at adoption.
+* **OTA:** firmware images come from `/var/lib/windtunnel/firmware/` and are served at `/firmware/`. The hub orchestrates the updates (one node at a time by default) and reports progress as jobs.
+* **Flashing over USB** is done by the agent (`serial.flash`): the backend generates the provisioning NVS image and the agent runs esptool.
+* Node and component status (online, RSSI, firmware, errors) is part of the live state.
+
+## 10. Live UI WebSocket (`/api/ui/ws`)
+
+The server pushes one coherent picture. A client that reconnects resyncs
+immediately, so it never shows stale state.
+
+| Message (server → client) | When | Content |
+|---|---|---|
+| `snapshot` | On connect | Everything the UI needs: control state, channels (metadata, latest value, 5 s statistics), nodes, active run, sequence, alarms, system flags (uplink, update available, demo mode), admin-unlock remaining, display settings |
+| `state` | 10 Hz | Changes since the last frame: control (mode, target, effective setpoint, output, controller state), latest values + statistics of all channels, node status deltas |
+| `samples` | ≤ 20 Hz | New samples of the channels this client subscribed to for live plots (batched per channel) |
+| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …) |
+
+| Message (client → server) | Purpose |
+|---|---|
+| `subscribe {channels}` | Live plot channels for this client |
+| `stop` | STOP over the open socket (lowest latency). The REST STOP works too. |
+| `target {axis, value}` | Live target while dragging the slider (rate-limited client-side to 20 Hz; the server ramps anyway) |
+| `ping` | Keepalive; counts for the operator watchdog |
+
+**History** for plots and the Data timeline comes from REST
+`GET /api/history?ch=airspeed,lift&t0=…&t1=…&points=1500`. It returns min/max/mean
+per time bucket, from the in-memory buffer when possible and from SQLite
+otherwise.
+
+## 11. REST API
+
+* JSON with one error envelope: `{"error": {"code": "…", "message": "…"}}` plus a matching HTTP status.
+* Commands are `POST`.
+* **The OpenAPI schema is the contract.** The frontend's TypeScript types are generated from it (`openapi-typescript`).
+* 🔒 = admin PIN required.
+
+| Area | Endpoints |
+|---|---|
+| Control | `POST /api/control/start {mode}` · `POST /api/control/stop` · `PUT /api/control/target {airspeed \| fan}` · `PUT /api/control/mode {mode}` · 🔒 `GET/PUT /api/control/settings` |
+| Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/{id}/end` · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
+| Data | `GET /api/history` · `GET /api/channels` · `GET /api/storage` |
+| Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, channels, raw, iso_time, decimal}` → job · `GET /api/export/preview` |
+| Constants & formulas | `GET/PATCH /api/constants` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
+| Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` · 🔒 `POST /api/calibrations` (from captured points) · `POST /api/calibration/capture {kind}` |
+| Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
+| Nodes | `GET /api/nodes` · `POST /api/nodes/{id}/identify` · `POST /api/nodes/{id}/action {component, action}` · 🔒 `POST /api/nodes/{id}/adopt` · 🔒 `PUT /api/nodes/{id}/config` · 🔒 `POST /api/nodes/{id}/reboot` · 🔒 `POST /api/nodes/ota {ids}` · 🔒 `GET /api/serial-ports` · 🔒 `POST /api/nodes/flash {port}` |
+| System | `GET /api/system` · 🔒 `POST /api/system/update/check` · 🔒 `POST /api/system/update/install` · 🔒 `POST /api/system/rollback` · 🔒 `POST /api/system/repair` · 🔒 `GET/PUT /api/system/network` · 🔒 `PUT /api/system/time` · 🔒 `POST /api/system/power {restart \| shutdown}` · `GET/PUT /api/display` |
+| Auth | `POST /api/auth/unlock {pin}` · `POST /api/auth/lock` · 🔒 `PUT /api/auth/pin` |
+| Jobs | `GET /api/jobs` · `GET /api/jobs/{id}` (progress and log also arrive as WebSocket events) |
+
+## 12. Auth (D37)
+
+* There are no user accounts. One **admin PIN** (4–8 digits) is stored as an argon2 hash in `settings`. The first PIN is generated at install and shown by `./windtunnel info`.
+* `POST /api/auth/unlock` sets an HttpOnly session cookie that is valid for **10 minutes** (sliding).
+* Only endpoints marked 🔒 check it. Everything needed to run the tunnel is open.
+* Failed attempts are rate-limited (5 per minute).
+* This is a "please don't change this" barrier, not hardening. The tunnel network is closed and physically restricted.
+
+## 13. Demo profile (LXC, VM, laptop)
+
+* **Install** with the same installer: `curl …/install.sh | bash -s -- --profile demo`, or `wt_profile: demo` in `config/local.yml`.
+* **Target:** Debian 13 (an unprivileged Proxmox LXC is fine), amd64 or arm64.
+* **Ansible roles applied:**
+  * `base` (subset: no `config.txt`, no RTC);
+  * `app` with `mode = demo`;
+  * `agent` with the simulated action backend, plus real **software update** if wanted.
+* **Not applied:** `network` (no AP) and `kiosk`.
+* The UI is on port 80 of the container. A **"Simulated data" badge** and the demo state are always visible.
+* `./windtunnel demo-reset` clears the recorded data and restores the example runs, sequences and calibration.
+* For development without any installation: `uv run windtunnel --mode dev` for the backend, and `npm run dev` for the frontend (Vite proxies `/api` to the backend).
+
+## 14. Export
+
+* **The CSV layout is the legacy one (D10):** `Timestamp`, optional readable `Time`, `Run`, `Sequence`, `Step`, then one column per channel with the unit in the header.
+* **Rows:** one per 10 Hz frame. Raw node channels at their native rate can be added as extra rows with empty cells elsewhere (option "full-rate raw").
+* **Process:** streamed from SQLite in chunks by the writer pool, with progress events. It writes to the mounted stick and then runs `sync`.
+* **USB sticks:** detection, mounting (as the `windtunnel` user) and eject go through the agent (`usb.list / mount / eject`). In demo mode the export goes to a downloadable file instead.
+
+## 15. Testing
+
+* **Unit tests:**
+  * derivations (airspeed formula against the calibration data points, balance geometry);
+  * formula parser (whitelist, fuzzing);
+  * controller against the plant model (step response, saturation, signal loss);
+  * watchdogs, with a fake clock.
+* **Protocol tests:** simulated nodes ↔ NodeHub, covering handshake, adoption, config validation errors, reconnect, OTA flow and actuator lease expiry.
+* **API tests:** FastAPI TestClient for the REST endpoints and the UI WebSocket snapshot/state.
+* **Export:** golden-file comparison of a small recorded dataset.
+* **CI** runs everything in demo mode, so no hardware is needed.
+
+## 16. Open points
+
+1. **Idle compaction threshold and the 1 s mean.** Is it acceptable that a powered but idle tunnel keeps only 1 s means of raw node data?
+2. **Operator timeout default:** stop the fan 60 s after the last UI client disconnects?
+3. **Export row model:** is a 10 Hz frame per row plus optional raw rows right, or should every sample time be its own row (the legacy wide format from a 5 Hz loop had exactly one row per tick)?
