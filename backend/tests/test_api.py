@@ -612,8 +612,8 @@ def test_export_download_streams_frames_and_every_sample(client):
     assert len(frames.text.strip().splitlines()) == 1 + 10  # header + ten 100 ms frames
     samples = client.get("/api/export/download", params={**q, "layout": "samples"})
     lines = samples.text.strip().splitlines()
-    assert lines[0].split(",")[-4:] == ["Channel", "Unit", "Value", "Status"]
-    assert len(lines) == 1 + 500 and lines[1].endswith("Pitot Δp,Pa,0,ok")
+    assert lines[0].split(",")[-5:] == ["Channel", "Key", "Unit", "Value", "Status"]
+    assert len(lines) == 1 + 500 and lines[1].endswith("Pitot Δp,pitot.sdp.dp,Pa,0,ok")
     assert "_samples.csv" in samples.headers["content-disposition"]
     prev = client.post("/api/export/preview", json={**q, "layout": "samples"}).json()
     assert prev["rows"] == 500 and prev["more"] is False

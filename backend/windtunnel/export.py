@@ -91,7 +91,10 @@ class FrameWriter(_Writer):
     layout = "frames"
 
     def header(self) -> list[str]:
-        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", *(header_for(c) for c in self.columns)]
+        names = [header_for(c) for c in self.columns]
+        # two channels with the same label and unit get their key added, so each column is still unique
+        names = [f"{n} ({c['key']})" if names.count(n) > 1 else n for n, c in zip(names, self.columns, strict=True)]
+        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", *names]
 
     def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
         seq_at = self._sequence(t0, t1)
@@ -136,8 +139,8 @@ class SampleWriter(_Writer):
     layout = "samples"
 
     def header(self) -> list[str]:
-        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", "Channel", "Unit", "Value",
-                "Status"]
+        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", "Channel", "Key", "Unit",
+                "Value", "Status"]
 
     def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
         seq_at = self._sequence(t0, t1)
@@ -147,7 +150,7 @@ class SampleWriter(_Writer):
             seq = seq_at(t)
             col = cols[key]
             yield [*self._stamp(t, 6), self.run, seq.get("sequence") or "", str(seq.get("step") or ""),
-                   col.get("label") or key, col.get("unit") or "", _fmt(v, self.decimal), STATUS.get(st, str(st))]
+                   col.get("label") or key, key, col.get("unit") or "", _fmt(v, self.decimal), STATUS.get(st, str(st))]
             if progress and n % 2000 == 0:
                 progress(min(1.0, (t - t0) / span))
 
