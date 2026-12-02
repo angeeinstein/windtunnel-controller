@@ -112,6 +112,53 @@ def test_node_handshake_and_adoption(client):
             ws.receive_text()
 
 
+def test_nan_targets_are_refused(client):
+    """min(limit, nan) is the limit: a NaN target must never reach the controller."""
+    with client.websocket_connect("/api/ui/ws") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text('{"t":"target","axis":"fan","value":NaN}')
+        ws.send_text('{"t":"target","axis":"airspeed","value":"nan"}')
+        ws.send_text('{"t":"target","axis":"fan","value":null}')
+        ws.send_text('{"t":"target","axis":"fan","value":12}')  # the socket is still served
+        for _ in range(30):
+            if json.loads(ws.receive_text()).get("control", {}).get("manual") == 12:
+                break
+    control = client.get("/api/state").json()["control"]
+    assert control["manual"] == 12 and control["target"] < 30
+    r = client.put("/api/control/target", content='{"fan": NaN}', headers={"content-type": "application/json"})
+    assert r.status_code == 422
+    r = client.patch("/api/constants", content='{"aoa": Infinity}', headers={"content-type": "application/json"})
+    assert r.status_code == 422
+
+
+def test_malformed_node_messages_do_not_break_the_api(client):
+    core = client.app.state.core
+    token = core.node_token
+    known = "sha256:" + "a" * 64
+    core.hub.catalog_cache[known] = [{"driver": "sim", "channels": [{"name": "value"}]}]
+    with client.websocket_connect("/api/nodes/ws") as ws:
+        # no fw, a wrong type for the hashes, then junk, a hostile catalogue and a NaN event
+        ws.send_text(json.dumps({"t": "hello", "device_id": "wt-00000000000a", "token": token, "catalog_hash": known,
+                                 "config_hash": 5}))
+        assert json.loads(ws.receive_text())["t"] == "welcome"
+        ws.send_text("[1, 2]")
+        ws.send_text(json.dumps({"t": "event", "kind": "catalog", "data": {"drivers": [{"title": "x"}]}}))
+        ws.send_text('{"t":"event","kind":"component.error","data":{"v":NaN,"device_id":"wt-ffffffffffff"}}')
+        ws.send_text(json.dumps({"t": "event", "kind": "config.applied", "data": "x"}))
+        assert client.get("/api/nodes").status_code == 200
+        assert client.get("/api/state").status_code == 200
+        with client.websocket_connect("/api/ui/ws") as ui:
+            assert json.loads(ui.receive_text())["t"] == "snapshot"
+    assert core.hub.catalog_cache[known] == [{"driver": "sim", "channels": [{"name": "value"}]}]
+    # a new node is listed only while it is connected
+    assert all(n["device_id"] != "wt-00000000000a" for n in client.get("/api/nodes").json()["nodes"])
+
+
+def test_huge_ids_and_times_are_refused(client):
+    assert client.get("/api/history", params={"ch": "airspeed", "t0": 0, "t1": 10**20}).status_code == 422
+    assert client.patch(f"/api/runs/{10**20}", json={"name": "x"}).status_code == 422
+
+
 def test_ui_ws_snapshot_and_stop(client):
     client.post("/api/control/start", json={"mode": "manual"})
     with client.websocket_connect("/api/ui/ws") as ws:
