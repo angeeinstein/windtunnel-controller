@@ -220,6 +220,15 @@ export class Series {
     if (nb.n) out.push(nb);
     out.sort((x, y) => (x.n ? x.first : Infinity) - (y.n ? y.first : Infinity));
     this.blocks = out;
+    // Finer history in [a, b] was replaced by this coarser block: it is no longer loaded there, so a
+    // later zoom-in fetches the detail again. (Raw blocks are never replaced: res 0 stays.)
+    this.cover = this.cover.flatMap((c) => {
+      if (c.res === 0 || c.res >= res || c.b < a || c.a > b) return [c];
+      const parts: Interval[] = [];
+      if (c.a < a) parts.push({ a: c.a, b: a, res: c.res });
+      if (c.b > b) parts.push({ a: b, b: c.b, res: c.res });
+      return parts;
+    });
     this.cover.push({ a, b, res });
     if (this.cover.length > 300) this.cover.splice(0, this.cover.length - 300);
     this.evict();
