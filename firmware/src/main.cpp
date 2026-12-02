@@ -33,7 +33,7 @@ extern "C" void app_main(void) {
            device::fw_version(), device::build_time().c_str(), device::running_partition(), device::reset_reason());
   ota::boot_check();
   registry::self_check();
-  safe_mode::init();  // counts this reset; after 3 crashes in a row the stored config is not applied
+  safe_mode::init();  // counts this reset; after 3 crashes or 5 brownouts in a row the stored config is not applied
 
   link::init();
   sampler::init();

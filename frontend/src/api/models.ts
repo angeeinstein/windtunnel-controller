@@ -121,9 +121,11 @@ export interface NodeSummary {
   ota?: { percent: number | null; state: string } | null;
   /** the node rejected its stored config (it keeps running the previous one) */
   config_error?: string | null;
-  /** the node crashed `crashes` times in a row after starting and started without its config;
-      `reason` is the last one (e.g. "panic") */
-  safe_mode?: { reason: string; crashes: number } | null;
+  /** the node crashed (3 times) or lost power (brownout, 5 times) in a row soon after starting
+      and started without its config; `reason` is the firmware's sentence, e.g. "3 crashes in a
+      row (panic)" or "the node lost power 5 times in a row soon after starting (brownout)";
+      `brownouts` is missing from firmware before 1.0.3 */
+  safe_mode?: { reason: string; crashes: number; brownouts?: number } | null;
   drops?: number;
 }
 

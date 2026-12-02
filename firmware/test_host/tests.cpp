@@ -656,7 +656,7 @@ static void test_boot_guard() {
   Record r;
   std::memset(&r, 0xA5, sizeof r);
   CHECK_EQ(crashes(r), 0u);
-  CHECK(!crash_loop(r));
+  CHECK(!boot_loop(r));
   on_boot(&r, K::Panic);  // garbage, then a crash: counts from 0
   CHECK_EQ(crashes(r), 1u);
 
@@ -669,29 +669,29 @@ static void test_boot_guard() {
   // Three crashes in a row: safe mode.
   on_boot(&r, K::Panic);
   CHECK_EQ(crashes(r), 1u);
-  CHECK(!crash_loop(r));
+  CHECK(!boot_loop(r));
   on_boot(&r, K::Panic);
-  CHECK(!crash_loop(r));
+  CHECK(!boot_loop(r));
   on_boot(&r, K::Panic);
   CHECK_EQ(crashes(r), 3u);
-  CHECK(crash_loop(r));
+  CHECK(boot_loop(r));
   CHECK_EQ(reason(r), std::string("3 crashes in a row (panic)"));
   // A crash in safe mode keeps counting; safe mode stays.
   on_boot(&r, K::TaskWdt);
   CHECK_EQ(crashes(r), 4u);
-  CHECK(crash_loop(r));
+  CHECK(boot_loop(r));
   CHECK_EQ(reason(r), std::string("4 crashes in a row (panic, task watchdog)"));
 
-  // A brownout neither counts nor clears.
+  // An unknown reset cause neither counts nor clears.
   clear(&r);
   on_boot(&r, K::IntWdt);
   on_boot(&r, K::Neutral);
   on_boot(&r, K::OtherWdt);
   CHECK_EQ(crashes(r), 2u);
   on_boot(&r, K::Neutral);
-  CHECK(!crash_loop(r));
+  CHECK(!boot_loop(r));
   on_boot(&r, K::TaskWdt);
-  CHECK(crash_loop(r));
+  CHECK(boot_loop(r));
   CHECK_EQ(reason(r), std::string("3 crashes in a row (task watchdog, interrupt watchdog, watchdog)"));
 
   // node.reboot / OTA / power-on in between: counting starts again.
@@ -716,12 +716,86 @@ static void test_boot_guard() {
   on_boot(&r, K::Panic);
   r.crashes ^= 4;
   CHECK_EQ(crashes(r), 0u);
-  CHECK(!crash_loop(r));
+  CHECK(!boot_loop(r));
 
   // The count stops at kMaxCount.
   clear(&r);
   for (uint32_t i = 0; i < kMaxCount + 5; ++i) on_boot(&r, K::Panic);
   CHECK_EQ(crashes(r), kMaxCount);
+
+  // Brownouts have their own count: safe mode after 5 in a row.
+  CHECK_EQ(kSafeModeAfterBrownouts, 5u);
+  on_boot(&r, K::Fresh);
+  on_boot(&r, K::Brownout);
+  CHECK_EQ(brownouts(r), 1u);
+  CHECK_EQ(crashes(r), 0u);
+  CHECK_EQ(reason(r), std::string("the node lost power once soon after starting (brownout)"));
+  on_boot(&r, K::Brownout);
+  on_boot(&r, K::Brownout);
+  on_boot(&r, K::Brownout);
+  CHECK_EQ(brownouts(r), 4u);
+  CHECK(!boot_loop(r));
+  on_boot(&r, K::Brownout);
+  CHECK_EQ(brownouts(r), 5u);
+  CHECK_EQ(crashes(r), 0u);
+  CHECK(boot_loop(r));
+  CHECK_EQ(reason(r), std::string("the node lost power 5 times in a row soon after starting (brownout)"));
+  // A brownout in safe mode keeps counting; safe mode stays.
+  on_boot(&r, K::Brownout);
+  CHECK_EQ(brownouts(r), 6u);
+  CHECK(boot_loop(r));
+  // A power cycle (or reset button, node.reboot, OTA) starts from 0.
+  on_boot(&r, K::Fresh);
+  CHECK_EQ(brownouts(r), 0u);
+  CHECK(!boot_loop(r));
+  // So does a clean run or a new config.
+  for (int i = 0; i < 4; ++i) on_boot(&r, K::Brownout);
+  clear(&r);
+  CHECK_EQ(brownouts(r), 0u);
+  on_boot(&r, K::Brownout);
+  CHECK_EQ(brownouts(r), 1u);
+  CHECK(!boot_loop(r));
+  // An unknown cause leaves the brownout count as it is.
+  on_boot(&r, K::Neutral);
+  CHECK_EQ(brownouts(r), 1u);
+
+  // Crashes and brownouts count apart; neither clears the other, and the
+  // reason names both.
+  on_boot(&r, K::Fresh);
+  on_boot(&r, K::Panic);
+  on_boot(&r, K::Brownout);
+  on_boot(&r, K::Panic);
+  on_boot(&r, K::Brownout);
+  CHECK_EQ(crashes(r), 2u);
+  CHECK_EQ(brownouts(r), 2u);
+  CHECK(!boot_loop(r));
+  CHECK_EQ(reason(r), std::string("2 crashes in a row (panic); the node lost power 2 times in a row soon after "
+                                  "starting (brownout)"));
+  on_boot(&r, K::TaskWdt);
+  CHECK(boot_loop(r));  // 3 crashes, although only 2 brownouts
+  on_boot(&r, K::Fresh);
+  for (int i = 0; i < 2; ++i) on_boot(&r, K::Panic);
+  for (int i = 0; i < 5; ++i) on_boot(&r, K::Brownout);
+  CHECK_EQ(crashes(r), 2u);
+  CHECK(boot_loop(r));  // 5 brownouts, although only 2 crashes
+
+  // Garbage, then a brownout: counts from 0. A corrupted brownout count
+  // makes the record garbage.
+  std::memset(&r, 0x5A, sizeof r);
+  CHECK_EQ(brownouts(r), 0u);
+  on_boot(&r, K::Brownout);
+  CHECK_EQ(brownouts(r), 1u);
+  CHECK_EQ(crashes(r), 0u);
+  on_boot(&r, K::Brownout);
+  r.brownouts ^= 8;
+  CHECK_EQ(brownouts(r), 0u);
+  CHECK(!boot_loop(r));
+
+  // The brownout count stops at kMaxCount too.
+  clear(&r);
+  for (uint32_t i = 0; i < kMaxCount + 5; ++i) on_boot(&r, K::Brownout);
+  CHECK_EQ(brownouts(r), kMaxCount);
+  CHECK_EQ(crashes(r), 0u);
 
   // Stable: 60 s with a session of 30 s, or 10 min without a server.
   const int64_t s = 1000000;

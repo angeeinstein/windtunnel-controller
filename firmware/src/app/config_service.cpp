@@ -157,7 +157,7 @@ void boot() {
   // In safe mode the stored config is reported (hash, config.get) as the
   // node's config but not applied: the server then does not push the same
   // config straight back, and the operator can fix it (README "Safe mode").
-  bool safe = safe_mode::crash_loop();
+  bool safe = safe_mode::boot_loop();
   if (safe)
     safe_mode::enter();
   else
