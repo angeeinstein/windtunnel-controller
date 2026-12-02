@@ -1,0 +1,149 @@
+# Spec: node firmware
+
+Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decisions.md)).
+
+## Goals
+
+* **One generic firmware image** for all nodes. What a node does is defined by its runtime config ([node-protocol](node-protocol.md#configuration-model)), not by compile-time options. This is ESPHome's idea of "flash once, configure later", but configured at runtime.
+* Measurement **and** actuation (AoA servo today; steppers and other actuators later).
+* Over-the-air updates with rollback. USB is only needed for the first flash.
+* Honest data, robust timing, and no blocking of the network stack by sensors, or the other way round.
+
+## Platform
+
+| Item | Choice |
+|---|---|
+| Framework | **ESP-IDF v5.x**, built with PlatformIO (`framework = espidf`) or the plain `idf.py` CMake build; CI uses the same toolchain. |
+| Language | **C++17** (driver classes and registry). C APIs from IDF are used directly. |
+| Target hardware | ESP32 (ESP-WROOM-32 DevKitC, 4 MB flash) first. Board pin capability tables keep ESP32-S3/C3/C6 support possible. |
+| Libraries | IDF components only, plus managed components from the Espressif registry: `esp_websocket_client`, `mdns`, `cbor`. Drivers are our own code; small and testable. |
+
+## Architecture
+
+```
+┌─────────────────────────────── node firmware ───────────────────────────────┐
+│ app_main: init NVS → provisioning → net → link → config → components         │
+│                                                                              │
+│  net       WiFi STA, reconnect, server discovery (prov host → DHCP gw → mDNS) │
+│  timesync  SNTP against the server, sync status                               │
+│  link      WebSocket client, envelope, req/reply dispatch, encoder JSON/CBOR  │
+│  config    NVS store, hash, validation (pins, buses, params), apply/rollback  │
+│  registry  driver catalogue + factory: driver name → class                    │
+│  drivers/  hx711 · sdp8xx · i2c_bus · servo_pwm · gpio_in · gpio_out · adc ·  │
+│            sim · (stepper later)                                              │
+│  sampler   per-channel lock-free ring buffers → batcher task → link           │
+│  actuate   setpoint intake, limits, rate limits, failsafe timers              │
+│  ota       esp_https_ota, verify, pending-verify confirm on welcome           │
+│  status    LED patterns, state snapshot, logs → link (rate-limited)           │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Tasks and timing
+
+| Task | Core | Priority | Notes |
+|---|---|---|---|
+| WiFi / lwIP / WebSocket client | 0 | IDF default | Network stack stays on core 0 |
+| `link_tx` (batcher + sender) | 0 | medium | Drains the ring buffers every `batch_ms` |
+| `acq_<component>` per sampling driver | 1 | high | E.g. HX711: woken by the DOUT-low (data-ready) interrupt, clocks out 24 bits with short critical sections, then timestamps and pushes the sample |
+| `acq_poll` | 1 | high | Shared task for polled drivers such as I²C sensors, on a periodic timer |
+| `actuate` | 1 | high | Applies setpoints and rate limits at a fixed rate (100 Hz), runs failsafe timers |
+| `status` | 0 | low | LED and periodic `state` |
+
+* **Driver failures are contained.** A failing driver marks its samples invalid and reports `component.error`. It never blocks other tasks: every hardware wait has a timeout.
+* **Watchdog.** The task watchdog is enabled for all long-running tasks.
+
+### Driver interface (sketch)
+
+```cpp
+class Driver {
+ public:
+  virtual ~Driver() = default;
+  virtual Result configure(const ComponentConfig& cfg, Resources& res) = 0;  // claim pins/buses, validate
+  virtual Result start() = 0;
+  virtual void stop() = 0;
+  virtual Result action(std::string_view name, const Args& args) { return Result::unsupported(); }
+  virtual void set(std::string_view channel, float value) {}                 // outputs only
+  virtual ComponentStatus status() const = 0;
+};
+// Registered once: REGISTER_DRIVER("hx711", Hx711Driver, hx711_catalog_entry);
+```
+
+`Resources` hands out pins and buses and detects conflicts. The catalogue
+entry is static data, and it is what the node reports to the server.
+
+### Initial drivers
+
+| Driver | Channels | Notes |
+|---|---|---|
+| `i2c_bus` | – | `i2c_master` bus: SDA/SCL, frequency. Other components reference it. |
+| `sdp8xx` | `dp` (Pa), `temp` (°C) | Sensirion SDP8xx/3x, continuous mode with averaging. Address 0x25/0x26. Raw Δp only; the pitot calibration is applied on the Pi. Action `zero` stores a zero-flow offset. |
+| `hx711` | `raw` (counts) | Data-ready interrupt, gain 128/64/32, optional averaging. A missing DOUT edge gives a timeout status, not a hang. Action `tare` stores an offset in NVS; the Pi may also tare. |
+| `servo_pwm` | out `angle`, in `angle_cmd` | LEDC 50 Hz, µs↔deg mapping, limits, rate limit, failsafe |
+| `gpio_in` / `gpio_out` | `state` | Pull-ups, debounce; outputs with failsafe |
+| `adc` | `raw`, `mv` | Oneshot ADC with calibration (`adc_cali`) |
+| `sim` | configurable | Sine/step/noise generator. Every sample is flagged `st=1`. For tests only. |
+| `stepper` (later) | out `position`, in `position_cmd` | RMT/MCPWM step/dir, limit/home switch input, for an AoA stepper |
+| `uart_lines` (later) | configurable | Generic serial-instrument reader: a line regex or a delimited-field mapping → channels. Bridges simple instruments without writing a new driver. |
+
+New drivers are added by implementing the interface above and registering a
+catalogue entry. The backend and UI need no changes to configure them (see
+the modularity principle in [spec/README.md](README.md)). Instruments that
+are not attached to a node use backend source adapters instead.
+
+### Config templates for the existing hardware
+
+These ship with the backend and are applied at adoption. Pins are taken from
+the legacy firmware.
+
+* **Pitot node:**
+  * `i2c_bus` (SDA 16, SCL 5, 400 kHz);
+  * `sdp8xx` at address 0x26 on that bus.
+
+  Note: GPIO5 is a strapping pin. It works here, but new wiring should avoid it.
+* **Force-balance node:** three `hx711` components (lift front, lift rear and drag; the mapping of pins 16/4, 17/5, 18/19 to cells is to be confirmed on the balance). An AoA servo can be added later on the same node with a separate servo power supply, because servo current spikes disturb the HX711.
+
+## Flash layout (ESP32, 4 MB, indicative)
+
+| Partition | Type | Offset | Size | Purpose |
+|---|---|---|---|---|
+| `nvs` | data/nvs | 0x9000 | 24 KiB | Config, tare offsets, runtime state |
+| `otadata` | data/ota | 0xF000 | 8 KiB | Active slot selection |
+| `phy_init` | data/phy | 0x11000 | 4 KiB | RF calibration |
+| `ota_0` | app | 0x20000 | 1.75 MiB | Firmware slot A |
+| `ota_1` | app | 0x1E0000 | 1.75 MiB | Firmware slot B |
+| `prov` | data/nvs | 0x3A0000 | 24 KiB | **Provisioning**: SSID, PSK, server host, node token. Written at first flash, survives factory reset. |
+| `coredump` | data/coredump | 0x3B0000 | 64 KiB | Crash dumps, retrievable for diagnostics |
+
+The bootloader is built with `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, and OTA
+over plain HTTP is allowed (`CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP`, local AP only).
+
+## Onboarding a new node
+
+1. In the UI, **Nodes → Add node**.
+2. **Flash.** Either path writes the bootloader, partition table, app image and a **provisioning NVS image**. The backend generates that image with `esp-idf-nvs-partition-gen`; it holds the AP credentials, server host and node token.
+   * **ESP32 plugged into the Pi** (the primary path): the backend lists the serial ports, detects the chip and flashes it with `esptool`. This works from any browser, including the touchscreen.
+   * **ESP32 plugged into a laptop**: the browser flashes it through Web Serial (`esptool-js`). It needs a Chromium-based browser and a secure context (`localhost`/HTTPS). This is a secondary path.
+3. The node boots, joins the AP, connects and sends `hello`. It appears as a **new node**.
+4. The admin adopts it: they give it a name and choose a template (pitot, force balance, empty), or build a config in the generic form editor that is generated from the catalogue.
+5. From now on, firmware updates and config changes go over the air.
+
+**Recovery.** A node that cannot join the network keeps retrying. To
+re-provision it, plug it into the Pi and use "Re-flash / re-provision".
+A fallback setup AP on the node is a possible later addition, not part of v1.
+
+## Status LED
+
+| Pattern | Meaning |
+|---|---|
+| Fast blink | Connecting to WiFi |
+| Double blink | WiFi OK, server not connected |
+| Slow pulse | Connected, adopted, running |
+| Solid | Not adopted (new node) |
+| Rapid flash | `node.identify` |
+| Short-long | Error (component failure or failsafe active) |
+
+## Testing
+
+* Driver logic (scaling, validation, ring buffers, failsafe timers) is written in plain C++ and **unit-tested on the host**.
+* Hardware-in-the-loop smoke tests run with the `sim` driver.
+* A **simulated node in Python** speaks the same protocol, so the backend and UI can be developed and tested without any ESP32.

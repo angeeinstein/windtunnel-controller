@@ -57,6 +57,13 @@ their reasons, so they don't get re-litigated later. Newest entries come last.
 | D28 | **Simple onboarding of new nodes from the web UI.**<br>• *ESP plugged into the Pi's USB:* the backend flashes it with esptool and writes the provisioning data (AP credentials, server address, device name). This works from any client, including the touchscreen.<br>• *ESP plugged into a laptop:* Web Serial (esptool-js) in the browser. It needs a Chromium-based browser and a secure context (`localhost` or HTTPS), so it is a secondary path.<br>After the first flash, everything is over the air. | Onboarding a node needs no toolchain. |
 | D29 | **Time.** Fit the Pi 5's **RTC backup battery** (official rechargeable ML-2020 cell; enable charging with `dtparam=rtc_bbat_vchg` only for a rechargeable cell). Sync over NTP whenever the update uplink has internet. The Pi serves time to the nodes (SNTP via chrony, or a time-sync exchange in the protocol), and nodes timestamp their samples. | All data has a plausible date and time, and samples from different nodes can be aligned. |
 
+## 2026-12-02 (6): Modularity, and the node specs written down
+
+| # | Decision | Reason / notes |
+|---|---|---|
+| D30 | **Modularity as a design principle, where it is cheap.**<br>• Everything measured or commanded is a *channel*, and channel sources are pluggable: node drivers, backend source adapters (e.g. a laser Doppler anemometer over USB/Ethernet), derived channels.<br>• Controllable quantities are *setpoint axes* (airspeed, AoA, future actuators).<br>• Calibrations are versioned data.<br>Details in [spec/README.md](spec/README.md). | New sensors, actuators or instruments should fit without redesign. It is not a goal to support everything. |
+| – | The node-side decisions D18 and D21–D29 are specified in [spec/network-and-time.md](spec/network-and-time.md), [spec/node-protocol.md](spec/node-protocol.md) and [spec/node-firmware.md](spec/node-firmware.md). | |
+
 ## Facts established
 
 * **Fan drive:** INVENT A 1207 SM, a thyristor DC motor controller from 1987, with external setpoint 0–10 V on BNC and tacho input at 10 V/1000 rpm. Full summary: [hardware/drive-controller.md](hardware/drive-controller.md).

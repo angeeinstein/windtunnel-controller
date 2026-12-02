@@ -18,6 +18,7 @@ from a complete review of:
 | [03 — Known issues](03-known-issues.md) | What is wrong with it: safety, measurement, bugs, security, maintainability. |
 | [04 — History and decisions](04-history-and-decisions.md) | How did it get here, which decisions flip-flopped, and what was abandoned? |
 | [05 — Rewrite requirements](05-rewrite-requirements.md) | What must be kept, what should change, a suggested protocol and architecture, and open questions. |
+| [Specs](spec/README.md) | Rewrite specifications: network and time, node protocol, node firmware, modularity principle (backend and frontend to follow). |
 | [06 — Decisions log](06-decisions.md) | Decisions taken for the rewrite (stack, safety level, auth, data, AoA), established facts and what is still open. |
 | [Hardware: fan drive](hardware/drive-controller.md) | Summary of the INVENT A 1207 SM DC drive manual (setpoint input, modes, protection), with the [scanned PDF](hardware/drive-controller-manual-INVENT-A1207SM.pdf). |
 | [Hardware: airspeed calibration](hardware/airspeed-calibration.md) | SDP811-vs-reference calibration data, fitted correction curve, and what the data says about the tunnel (saturation at about 20 m/s, static fan map). |

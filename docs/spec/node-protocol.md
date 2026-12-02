@@ -1,0 +1,241 @@
+# Spec: node protocol (protocol version 1)
+
+Status: **agreed draft** (decisions D21–D28 in [06-decisions](../06-decisions.md)).
+
+This spec defines how sensor/actuator nodes (ESP32) talk to the backend. It
+replaces the legacy UDP broadcast + UDP data + HTTP command protocol entirely.
+
+## Principles
+
+1. **The node connects to the server.** The link is one persistent WebSocket. The server never initiates connections and never needs node IP addresses.
+2. **Bidirectional messages with request IDs.** Every command gets a reply. Unsolicited messages are events, state or data.
+3. **The node sends raw, honest data.** Values are in sensor units, without calibration. Invalid samples are `null` with a status, never `0`. Simulated data exists only through the explicit `sim` driver and is flagged.
+4. **Calibration, physics and control live on the Pi.** The node does acquisition, light filtering (averaging, decimation) and actuator execution with **node-side safety limits**.
+5. **The node describes itself.** It reports its drivers, their parameters, channels and actions, so the backend and UI need no per-driver code to configure a node.
+
+## Identity
+
+| Field | Definition |
+|---|---|
+| `device_id` | `wt-` + the 12 lowercase hex digits of the factory base MAC (eFuse), e.g. `wt-246f28aabbcc`. It never changes. |
+| `name` | Human-readable name assigned on the Pi (e.g. "Force balance"). Stored on the Pi, and mirrored in the node's config for its logs and LED. |
+| `node_token` | Shared installation secret, written at provisioning time. A node must present it in `hello`. This is a guard against stray devices, not strong security. |
+
+**Adoption.** A node with a valid token but an unknown `device_id` appears in
+the UI as **"new node"**. It receives no config and its data is not recorded
+until an admin adopts it, at which point the admin names it and assigns a
+config or template.
+
+## Transport
+
+* WebSocket over plain HTTP: `ws://<server>/api/nodes/ws` (server discovery: see [network-and-time](network-and-time.md#server-endpoints-used-by-nodes)).
+* **Text frames** carry JSON messages (UTF-8).
+* **Binary frames** carry CBOR-encoded messages with the identical structure. They are optional and negotiated in `hello`/`welcome`. JSON is always supported.
+* **Liveness:**
+  * The server sends WebSocket **pings every 5 s**. Either side closes the link after **15 s** without traffic or pong.
+  * The node reconnects with backoff: 1 s, 2 s, 5 s, then every 10 s.
+  * Actuator failsafes ([below](#actuators-and-safety)) do not depend on reconnect timing.
+* Maximum message size: 16 KiB. The node splits larger data batches.
+
+## Message envelope
+
+Every message is an object with a type field `t`:
+
+```jsonc
+{ "t": "cmd", "id": 42, "op": "node.reboot", "args": {} }      // request (server → node)
+{ "t": "reply", "re": 42, "ok": true, "result": {} }            // reply   (node → server)
+{ "t": "reply", "re": 43, "ok": false,
+  "error": { "code": "invalid_config", "msg": "pin 6 is reserved (flash)", "details": [] } }
+```
+
+| `t` | Direction | Purpose |
+|---|---|---|
+| `hello` | node → server | The first message after connecting: identity, versions, capabilities |
+| `welcome` | server → node | Accepts the session: server time, adoption status, config to apply |
+| `cmd` | server → node | Request. `id` is unique per connection, `op` selects the operation, `args` its parameters |
+| `reply` | node → server | Response to a `cmd`. `re` = the command's `id`. Either `ok:true` with `result`, or `ok:false` with `error` |
+| `data` | node → server | Batched samples (see [Data](#data)) |
+| `set` | server → node | Actuator setpoints, fire-and-forget, high rate (see [Actuators](#actuators-and-safety)) |
+| `event` | node → server | Something happened: `ota.progress`, `component.error`, `actuator.failsafe`, `config.applied`, `log` |
+| `state` | node → server | Periodic status snapshot (every 5 s and on change) |
+
+The node may also send `cmd` to the server in a later version; v1 does not
+need it. Unknown `t` or `op` values are answered with
+`error.code = "unsupported"` and never crash the link.
+
+### hello
+
+```json
+{
+  "t": "hello", "proto": 1,
+  "device_id": "wt-246f28aabbcc", "token": "…",
+  "fw": { "version": "1.0.0", "build": "2027-01-10T12:00:00Z", "idf": "v5.3", "partition": "ota_0" },
+  "hw": { "chip": "esp32", "rev": 3, "flash_mb": 4, "board": "esp32-devkitc" },
+  "encodings": ["json", "cbor"],
+  "catalog_hash": "sha256:…",
+  "config_hash": "sha256:…",
+  "reset_reason": "poweron",
+  "time_synced": true
+}
+```
+
+### welcome
+
+```json
+{
+  "t": "welcome", "proto": 1, "server_time_us": 1796457600123456,
+  "adopted": true, "name": "Force balance",
+  "encoding": "json",
+  "need_catalog": false,
+  "config": null
+}
+```
+
+* `config` is included only when the node's `config_hash` differs from the server's stored config. The node then validates, stores and applies it, and emits `config.applied` (or an error).
+* If `need_catalog` is true, the node follows with an `event` of kind `catalog`, which contains its driver catalogue. The server caches catalogues by `catalog_hash`.
+* Receiving `welcome` is also the node's signal to **confirm a freshly installed OTA image** (see [OTA](#ota-update)).
+
+## Configuration model
+
+A node's configuration is a single JSON document. The server owns it, and the
+node stores a copy in NVS.
+
+```json
+{
+  "schema": 1,
+  "name": "Force balance",
+  "batch_ms": 100,
+  "components": [
+    { "id": "i2c0", "driver": "i2c_bus",
+      "pins": { "sda": 21, "scl": 22 }, "params": { "freq_hz": 400000 } },
+    { "id": "lift_front", "driver": "hx711",
+      "pins": { "dout": 16, "sck": 4 }, "params": { "gain": 128 } },
+    { "id": "lift_rear", "driver": "hx711",
+      "pins": { "dout": 18, "sck": 19 }, "params": { "gain": 128 } },
+    { "id": "drag", "driver": "hx711",
+      "pins": { "dout": 17, "sck": 5 }, "params": { "gain": 128 } },
+    { "id": "aoa", "driver": "servo_pwm",
+      "pins": { "signal": 25 },
+      "params": { "min_us": 1000, "max_us": 2000, "min_deg": -15, "max_deg": 25,
+                  "max_rate_deg_s": 10 },
+      "failsafe": { "timeout_ms": 1000, "action": "hold" } }
+  ]
+}
+```
+
+* **Components** are driver instances with a unique `id`: pins, params, an optional `failsafe`, and optional `uses` (e.g. an I²C device references a bus: `"uses": {"bus": "i2c0"}`).
+* **Channels** are named `<component>.<channel>`, e.g. `lift_front.raw`, `aoa.angle`. Each channel is an *input* (the node produces samples) or an *output* (the node accepts setpoints).
+* **Validation on the node, before anything is applied.** It rejects:
+  * unknown drivers;
+  * invalid or duplicate pins;
+  * flash pins 6–11;
+  * output roles on input-only pins 34–39;
+  * missing bus references;
+  * parameters out of range.
+
+  It warns about strapping pins (0, 2, 5, 12, 15). A rejected config is not applied; the old one keeps running.
+* **Applying** restarts the component layer without a full reboot (fallback: a reboot).
+
+### Driver catalogue (self-description)
+
+Each driver describes its pins, parameters, channels and actions, so the UI
+can render forms and buttons generically:
+
+```json
+{
+  "driver": "hx711", "version": 1,
+  "title": "HX711 load-cell ADC",
+  "pins": [ { "name": "dout", "role": "input", "required": true },
+            { "name": "sck",  "role": "output", "required": true } ],
+  "params": [ { "name": "gain", "type": "enum", "values": [128, 64, 32], "default": 128 },
+              { "name": "avg", "type": "int", "min": 1, "max": 64, "default": 1,
+                "help": "Average N conversions per sample" } ],
+  "channels": [ { "name": "raw", "dir": "in", "unit": "counts", "type": "float",
+                  "nominal_rate_hz": 10 } ],
+  "actions": [ { "name": "tare", "args": [ { "name": "samples", "type": "int", "default": 20 } ],
+                 "help": "Measure and store the zero offset on the node" } ]
+}
+```
+
+## Data
+
+The node sends batched samples every `batch_ms` (default 100 ms), or earlier
+when a batch fills up:
+
+```json
+{
+  "t": "data", "seq": 1842, "t0": 1796457600000000,
+  "ch": {
+    "lift_front.raw": { "dt": [0, 100012, 200009], "v": [81234.0, 81240.5, null],
+                        "st": [0, 0, 2] },
+    "drag.raw":       { "dt": [3100, 103110],     "v": [-4410.0, -4402.0] }
+  },
+  "drops": 0
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `seq` | Per-connection batch counter. Gaps mean dropped batches. |
+| `t0` | Batch base time, Unix µs (node clock) |
+| `dt` | Per-sample offset from `t0` in µs. Each sample is timestamped at acquisition, which handles drivers with irregular timing such as HX711 data-ready. |
+| `v` | Values in the channel's unit. `null` = no valid value. |
+| `st` | Optional per-sample status: 0 = ok, 1 = simulated, 2 = timeout, 3 = sensor error, 4 = out of range, 5 = saturated. Omitted means all 0. |
+| `drops` | Samples the node had to discard since the last batch (buffer overflow) |
+
+* With CBOR negotiated, the same structure is sent as a binary frame. `v` may then be a typed float32 array.
+* Expected load: pitot node ~100 Hz and balance node 3 × 10–80 Hz, i.e. a few kB/s, far below what the link handles. A future high-rate node (kHz) may get an additional UDP data channel in protocol v2. v1 does not include it.
+
+## Commands (v1)
+
+| `op` | `args` | Result / notes |
+|---|---|---|
+| `node.info` | – | Same content as `hello`, plus uptime, heap, RSSI, time sync, partition info |
+| `node.reboot` | `{delay_ms}` | Reply first, then reboot |
+| `node.identify` | `{seconds}` | Blink the status LED, so you can find the physical device |
+| `node.factory_reset` | `{keep_provisioning: true}` | Clear the config. Keep WiFi/token unless told otherwise. |
+| `config.get` | – | Current config and its hash |
+| `config.set` | `{config}` | Validate, store, apply. On failure, `error.details` lists the problems per component. |
+| `catalog.get` | – | Full driver catalogue |
+| `component.action` | `{component, action, args}` | Runs a driver action, e.g. `{"component":"drag","action":"tare"}` |
+| `ota.start` | `{url, sha256, size, version}` | Download and install. Progress arrives as `event` `ota.progress`. Reboots when done. |
+| `wifi.set` | `{ssid, psk, server}` | Change provisioning over the link. Applied after reconnect, reverted if the new network fails within 60 s. |
+| `log.level` | `{level}` | Remote log verbosity. Logs arrive as `event` `log` (rate-limited). |
+
+## Actuators and safety
+
+* **Setpoints** are sent as `set` messages, without a reply, so they can go at control-loop rate:
+  ```json
+  { "t": "set", "v": { "aoa.angle": 7.5 } }
+  ```
+* The node **enforces its configured limits and rate limits itself**, whatever it receives. The commanded value (after limiting) is reported back as an input channel (e.g. `aoa.angle_cmd`). A position feedback channel is added if the hardware has one.
+* **Lease / failsafe.** Each actuator has a `failsafe.timeout_ms`. If no `set` (or an explicit `{"t":"set","v":{}}` keepalive) arrives within the timeout, **or the link drops**, the node executes `failsafe.action`:
+  * `hold`: keep the current position;
+  * `value`: move (rate-limited) to `failsafe.value`;
+  * `disable`: stop driving the output.
+
+  The node then emits `event` `actuator.failsafe`. A new `set` resumes normal operation.
+* The fan is **not** a node actuator: it is driven directly by the Pi. Node actuators are things like the AoA servo or future steppers.
+
+## OTA update
+
+1. The backend sends `ota.start` with an image URL on the server (`/firmware/…`), its SHA-256 and its size.
+2. The node downloads it with `esp_https_ota` (plain HTTP is allowed on the AP). It verifies size and hash, writes the inactive OTA slot, emits progress, replies, and reboots.
+3. The new image boots in the *pending verify* state. It must connect and receive `welcome` within **120 s**, and only then does it call `esp_ota_mark_app_valid_cancel_rollback()`. Otherwise it reboots and the bootloader **rolls back** to the previous image.
+4. Node images ship with each backend release (manifest: version, file, sha256, min/max protocol). The UI offers "update all nodes", and shows per-node version and progress.
+
+## Errors
+
+| `error.code` | When |
+|---|---|
+| `unsupported` | Unknown `op`/`t` |
+| `invalid_args` | Missing or invalid arguments |
+| `invalid_config` | The config failed validation (`details` per component) |
+| `busy` | Another long operation is running (e.g. OTA) |
+| `hw_error` | A driver or hardware failure |
+| `not_adopted` | The command requires adoption |
+
+## Versioning
+
+* The protocol version is sent in `hello`. The server supports the current and the previous version; nodes are updated through OTA anyway.
+* The config `schema` and the per-driver `version` evolve independently. A node rejects configs for driver versions it doesn't know, with `invalid_config`.
