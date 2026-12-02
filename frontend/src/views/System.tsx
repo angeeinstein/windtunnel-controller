@@ -6,7 +6,7 @@ import type { Display, Job, NetworkInfo, SystemInfo, UpdateInfo } from '../api/m
 import { uplinkName } from '../ui/uplink';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { setLive, useLive } from '../store/live';
+import { newestJob, setLive, useLive } from '../store/live';
 import { adminAction, changePin, confirmDialog, infoDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -66,11 +66,12 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   const jobs = useLive((s) => s.jobs);
   const [checked, setChecked] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
-  const [fullLog, setFullLog] = useState<string[] | null>(null);
+  // The whole log of a job that ended (events carry its last 20 lines), with that job's id.
+  const [fullLog, setFullLog] = useState<{ id: string; lines: string[] } | null>(null);
   // The newest update, repair or rollback the tunnel computer knows, whichever screen started it:
   // after its restart the backend follows the job again under a new id (an update reloads the
   // page; a repair without a new version only reconnects it).
-  const job = Object.values(jobs).filter((j) => j.kind in JOB_KIND).pop() ?? null;
+  const job = newestJob(jobs, Object.keys(JOB_KIND));
   const conn = useLive((s) => s.conn);
   const lastJob = useLive((s) => s.system?.last_job ?? null);
   const [dismissed, setDismissed] = useState<string | null>(() => {
@@ -89,7 +90,7 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
     api
       .get('/api/jobs/{job_id}', { path: { job_id: job.id } })
       .then((j) => {
-        setFullLog(j.log);
+        setFullLog({ id: j.id, lines: j.log });
         setChecked(null); // an earlier "updates available" is out of date now
       })
       .catch(() => undefined);
@@ -156,7 +157,7 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   };
 
   const v = sys?.version;
-  const log = fullLog ?? job?.log ?? [];
+  const log = (fullLog && fullLog.id === job?.id ? fullLog.lines : null) ?? job?.log ?? [];
   const now = Date.now() / 1000;
   // How the last update, repair or rollback ended: from the job on this page, or else from the
   // backend (the job ended while no page followed it), for a few hours unless dismissed.
