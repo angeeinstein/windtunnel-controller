@@ -131,3 +131,41 @@ def test_backward_clock_step_does_not_freeze_live_values(tmp_path: Path, monkeyp
     monkeypatch.setattr(_time, "time", lambda: wall)
     core.check_clock()
     assert "airspeed" not in core.store.latest
+
+
+def test_formula_keys_cannot_hide_constants_functions_or_channels(tmp_path: Path):
+    import pytest
+
+    from windtunnel.formula import FormulaError
+
+    store, db = ChannelStore(), Database(tmp_path / "wt.db")
+    d = Deriver(store, db)
+    for key in ("area", "aoa", "p_amb", "pi", "sqrt", "airspeed", "lift", "1abc", "a.b"):
+        with pytest.raises(FormulaError):
+            d.save_formula(key, "X", "", "1", 1)
+    d.save_formula("my_cl", "My C_L", "", "lift / (q * area)", 3)  # an ordinary key still works
+
+
+def test_live_samples_continue_after_a_clock_step(tmp_path: Path, monkeypatch):
+    """A client's watermark from before a backward step must not hide new samples (Codex P2)."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+    from windtunnel.ui_hub import Client
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    c = Client(ws=None, token=None)  # type: ignore[arg-type]
+    c.subs = {"airspeed"}
+    c.sent_t["airspeed"] = now_us() + 3600 * US  # sent before the clock went back an hour
+    core.ui.clients.add(c)
+    core.ui.clock_stepped()
+    core.store.add("airspeed", [(now_us() + 1000, 2.0, 0)])
+    import time as _time
+
+    _time.sleep(0.01)
+    assert core.ui._new_samples(c)["airspeed"][-1][1] == 2.0
+    # Also without the step notice: a watermark ahead of now is rebased.
+    c.sent_t["airspeed"] = now_us() + 3600 * US
+    assert core.ui._new_samples(c) == {}
+    core.store.add("airspeed", [(now_us() + 1000, 3.0, 0)])
+    _time.sleep(0.01)
+    assert core.ui._new_samples(c)["airspeed"][-1][1] == 3.0

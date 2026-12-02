@@ -6,13 +6,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import asdict
 from typing import Any
 
 from .channels import Channel, ChannelStore, Sample, St, is_valid
 from .clock import now_us
 from .db import Database
-from .formula import Formula, FormulaError
+from .formula import CONSTANTS, FUNCTIONS, Formula, FormulaError
 from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed
 
 log = logging.getLogger("windtunnel.derive")
@@ -123,7 +124,21 @@ class Deriver:
         return {"aoa": float(c["aoa"]), "chord": float(c["chord"]), "span": float(c["span"]),
                 "area": float(c["chord"]) * float(c["span"]), "p_amb": float(c["p_amb"])}
 
+    def check_key(self, key: str) -> None:
+        """A formula's key is a name other formulas use: it must not hide a constant, a function or
+        another channel, or calculations would silently use the wrong value."""
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", key):
+            raise FormulaError("The key must start with a letter and use only letters, digits and _ (at most 32).")
+        if key in self.constant_env() or key in CONSTANTS:
+            raise FormulaError(f"'{key}' is a model constant. Choose another key.")
+        if key in FUNCTIONS:
+            raise FormulaError(f"'{key}' is a function. Choose another key.")
+        ch = self.store.channels.get(key)
+        if ch is not None and ch.kind != "formula":
+            raise FormulaError(f"'{key}' is already a channel ({ch.label}). Choose another key.")
+
     def check_formula(self, key: str, expression: str) -> Formula:
+        self.check_key(key)
         f = Formula(expression)
         known = set(self.env_names())
         unknown = [n for n in f.names if n not in known]

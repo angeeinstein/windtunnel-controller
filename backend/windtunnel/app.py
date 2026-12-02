@@ -177,6 +177,7 @@ class Core:
             step = round(offset - self._clock_offset, 1)
             log.warning("wall clock stepped back by %.1f s: live buffers reset", -step)
             self.store.reset_live()
+            self.ui.clock_stepped()
             self.db.event("clock.stepped", {"by_s": step})
             self.ui.event("clock.changed", {"by_s": step})
         self._clock_offset = offset

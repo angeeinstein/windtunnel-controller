@@ -73,6 +73,13 @@ class UiHub:
             out[key] = item
         return out
 
+    def clock_stepped(self) -> None:
+        """The live buffers were reset: every client continues its sample stream from now."""
+        now = now_us()
+        for c in self.clients:
+            for k in c.sent_t:
+                c.sent_t[k] = now
+
     def snapshot(self, token: str | None) -> dict:
         core = self.core
         return {
@@ -154,6 +161,8 @@ class UiHub:
         now = now_us()
         for k in c.subs:
             since = c.sent_t.get(k, now)
+            if since > now:  # the clock stepped back: continue from the new "now"
+                since = c.sent_t[k] = now
             rows = self.core.store.range(k, since + 1, now)
             if rows:
                 c.sent_t[k] = rows[-1][0]

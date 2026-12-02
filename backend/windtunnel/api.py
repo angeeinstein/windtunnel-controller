@@ -283,8 +283,6 @@ class FormulaBody(BaseModel):
 
 @router.put("/formulas/{key}", dependencies=ADMIN)
 async def put_formula(key: str, body: FormulaBody, c: Core = Depends(core)) -> dict:
-    if not key.replace("_", "").isalnum() or key in c.store.channels and c.store.channels[key].kind != "formula":
-        raise fail(400, "invalid_key", "Use letters, digits and _ for the key, and not the name of another channel.")
     try:
         c.deriver.save_formula(key, body.label, body.unit, body.expression, body.digits)
     except FormulaError as e:
