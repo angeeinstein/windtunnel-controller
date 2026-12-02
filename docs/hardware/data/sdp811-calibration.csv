@@ -1,0 +1,24 @@
+# SDP811 (Sensirion 0-500 Pa) vs. PCE-PDA handheld reference, same wind tunnel, one pass over fan power.
+# Source: Windkanal_Sensirion_Kalibration.xlsx (original sheet). Reference unit assumed Pa (to be confirmed).
+# 85-100 % rows are identical: the tunnel saturates at ~240 Pa (~20 m/s).
+fan_power_pct,reference_pce_pda,sdp811_reading
+5,0,0
+10,0.2,0.03
+15,2,0.12
+20,5.9,0.33
+25,12,0.59
+30,20,0.98
+35,33,1.55
+40,46,2.43
+45,60,3.19
+50,80,4.29
+55,100,5.2
+60,120,6.52
+65,142,7.8
+70,170,9.35
+75,195,10.75
+80,223,12.5
+85,240,13.7
+90,240,13.7
+95,240,13.7
+100,240,13.7

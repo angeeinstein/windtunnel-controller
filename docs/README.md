@@ -20,6 +20,12 @@ from a complete review of:
 | [05 — Rewrite requirements](05-rewrite-requirements.md) | What must be kept, what should change, a suggested protocol and architecture, and open questions. |
 | [06 — Decisions log](06-decisions.md) | Decisions taken for the rewrite (stack, safety level, auth, data, AoA), established facts and what is still open. |
 | [Hardware: fan drive](hardware/drive-controller.md) | Summary of the INVENT A 1207 SM DC drive manual (setpoint input, modes, protection), with the [scanned PDF](hardware/drive-controller-manual-INVENT-A1207SM.pdf). |
+| [Hardware: airspeed calibration](hardware/airspeed-calibration.md) | SDP811-vs-reference calibration data, fitted correction curve, and what the data says about the tunnel (saturation at about 20 m/s, static fan map). |
+| [Hardware: bill of materials](hardware/bill-of-materials.md) | Parts list of the current setup. |
+
+> **Note:** the old code now lives under [`legacy/`](../legacy/). File paths and
+> line numbers in documents 02–04 and in `review-notes/` refer to the old layout
+> at commit `9a6bbc4`. For example, `app.py:1928` is now `legacy/app.py:1928`.
 
 `review-notes/` contains the detailed per-area reviews with line-number
 references. They are the evidence behind the documents above:

@@ -1,7 +1,8 @@
 # 2. Current implementation — how the existing code works
 
 State described: commit `9a6bbc4` (2026-01-28), the head of `main`.
-Line numbers refer to that commit.
+Line numbers refer to that commit. These files now live under `legacy/`
+(e.g. `app.py` → `legacy/app.py`).
 
 ## 2.1 Repository map
 
