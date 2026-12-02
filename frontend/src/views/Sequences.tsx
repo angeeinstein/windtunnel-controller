@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Sequence, SequenceStatus, SequenceStep } from '../api/models';
-import { cssVar, dur, fmt, vback, vconv, vunit } from '../lib/format';
+import { cssVar, dur, fmt, vconv, vunit } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
@@ -282,12 +282,12 @@ function StepEditor({ st, maxV, onChange, onDelete }: { st: SequenceStep; maxV: 
   const speed = (f: 'v' | 'from' | 'to', cur: number) =>
     keypad({
       title: 'Airspeed',
-      unit: vunit(),
-      value: vconv(cur),
+      speed: true,
+      value: cur,
       min: 0,
-      max: Math.round(vconv(maxV)),
+      max: maxV,
       dig: 1,
-      onOk: (v) => onChange({ ...st, [f]: Math.round(vback(v) * 100) / 100 } as SequenceStep),
+      onOk: (v) => onChange({ ...st, [f]: Math.round(v * 100) / 100 } as SequenceStep),
     });
   return (
     <>
@@ -339,6 +339,7 @@ function Profile({ steps, status }: { steps: SequenceStep[]; status: SequenceSta
   const box = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const theme = useLive((s) => s.display.theme);
+  const vu = useLive((s) => s.display.vunit);
   const maxV = useLive((s) => s.control?.max_airspeed ?? 30);
   useEffect(() => {
     const b = box.current!;
@@ -406,7 +407,8 @@ function Profile({ steps, status }: { steps: SequenceStep[]; status: SequenceSta
     const ro = new ResizeObserver(draw);
     ro.observe(b);
     return () => ro.disconnect();
-  }, [steps, status, theme, maxV]);
+    // vu: vunit() and vconv() read the unit setting
+  }, [steps, status, theme, maxV, vu]);
   return (
     <div style={{ height: 150, position: 'relative' }} ref={box}>
       <canvas ref={cv} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />

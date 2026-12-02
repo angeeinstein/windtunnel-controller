@@ -204,8 +204,10 @@ function Banners() {
 export function App() {
   const route = useHashRoute('tunnel');
   const ready = useLive((s) => s.ready);
-  const vu = useLive((s) => s.display.vunit);
-  const dec = useLive((s) => s.display.decimal);
+  // fmt(), vconv() and vunit() read the display settings when called, so a change re-renders
+  // everything below. Screens and dialogs keep their own state: what they hold is in SI units.
+  useLive((s) => s.display.vunit);
+  useLive((s) => s.display.decimal);
   const name = VIEWS[route] ? route : 'tunnel';
   const View = VIEWS[name];
   return (
@@ -216,7 +218,7 @@ export function App() {
         <main id="view">
           {ready ? (
             <ErrorBoundary key={name}>
-              <View key={`${name}|${vu}|${dec}`} />
+              <View />
             </ErrorBoundary>
           ) : (
             <div className="page">

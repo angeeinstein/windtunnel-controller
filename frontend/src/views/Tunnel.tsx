@@ -63,15 +63,17 @@ function FanControl() {
   const mode: UiMode = control.mode === 'stopped' ? localMode : control.mode;
   const air = mode === 'airspeed';
   const kmh = vunit() === 'km/h';
-  // value the operator is setting, shown until the server has taken it over
-  const [pending, setPending] = useState<{ v: number; at: number } | null>(null);
+  // value the operator is setting (m/s or %), shown until the server has taken it over
+  const [pending, setPending] = useState<{ si: number; at: number } | null>(null);
   const lastSend = useRef(0);
   const sendTimer = useRef<number | undefined>(undefined);
   const saveTimer = useRef<number | undefined>(undefined);
 
-  const server = air ? vconv(control.target) : control.manual;
+  const server = air ? control.target : control.manual;
   const now = Date.now();
-  const cur = pending && (now - pending.at < 1500 || Math.abs(pending.v - server) > 1e-6 && now - pending.at < 3000) ? pending.v : server;
+  const curSi = pending && (now - pending.at < 1500 || (Math.abs(pending.si - server) > 1e-6 && now - pending.at < 3000)) ? pending.si : server;
+  // shown in the selected unit; everything kept is in m/s, so a unit change shows at once
+  const cur = air ? vconv(curSi) : curSi;
 
   const vmax = air ? vconv(control.max_airspeed) : 100;
   const step = air ? (kmh ? 0.5 : 0.1) : 1;
@@ -101,15 +103,18 @@ function FanControl() {
     if (delay) saveTimer.current = window.setTimeout(put, delay);
     else put();
   };
-  const toSi = (v: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, vback(v))) * 100) / 100 : Math.round(Math.min(100, Math.max(0, v))));
-  const setVal = (v: number) => {
-    const si = toSi(v);
-    setPending({ v: air ? vconv(si) : si, at: Date.now() });
+  /** m/s (or %) within the limits, from m/s (or %). */
+  const clampSi = (si: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, si)) * 100) / 100 : Math.round(Math.min(100, Math.max(0, si))));
+  /** From a value shown on screen (the selected unit, or %). */
+  const toSi = (v: number) => clampSi(air ? vback(v) : v);
+  const setSi = (si: number) => {
+    si = clampSi(si);
+    setPending({ si, at: Date.now() });
     save(si);
   };
   const drag = (v: number) => {
     const si = toSi(v);
-    setPending({ v, at: Date.now() });
+    setPending({ si, at: Date.now() });
     sendLive(si);
     save(si, 400);
   };
@@ -164,15 +169,11 @@ function FanControl() {
             aria-disabled={!online}
             onClick={() =>
               online &&
-              keypad({
-                title: air ? 'Target airspeed' : 'Fan power',
-                unit: air ? vunit() : '%',
-                value: cur,
-                min: 0,
-                max: air ? Math.round(vmax) : 100,
-                dig: air ? 1 : 0,
-                onOk: setVal,
-              })
+              keypad(
+                air
+                  ? { title: 'Target airspeed', speed: true, value: curSi, min: 0, max: control.max_airspeed, dig: 1, onOk: setSi }
+                  : { title: 'Fan power', unit: '%', value: curSi, min: 0, max: 100, dig: 0, onOk: setSi },
+              )
             }
             onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLElement).click()}
           >
@@ -209,7 +210,7 @@ function FanControl() {
         </div>
         <div className="steps">
           {steps.map((d) => (
-            <button key={d} className="btn" disabled={!online} onClick={() => setVal(cur + d)}>
+            <button key={d} className="btn" disabled={!online} onClick={() => setSi(toSi(cur + d))}>
               {d > 0 ? '+' : '−'}
               {fmt(Math.abs(d), Math.abs(d) < 1 ? 1 : 0)}
             </button>

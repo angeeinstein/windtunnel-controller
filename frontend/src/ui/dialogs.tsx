@@ -1,7 +1,7 @@
 /* Standard dialogs of the mockup: confirm, numeric keypad, admin PIN, text prompt. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
-import { fmt } from '../lib/format';
+import { fmt, vconv, vunit } from '../lib/format';
 import { isAdmin, setLive, useLive } from '../store/live';
 import { connection } from '../store/connection';
 import { Modal } from './Modal';
@@ -43,10 +43,26 @@ export interface KeypadOpts {
   max?: number;
   dig?: number;
   hint?: string;
+  /** An airspeed: value, min, max and the result are in m/s, and the keypad shows and takes
+      them in the selected airspeed unit (the unit defaults to it). */
+  speed?: boolean;
   onOk: (v: number) => void;
 }
 
 export function keypad(o: KeypadOpts): void {
+  if (o.speed) {
+    // the unit at opening holds for the whole entry, even if the setting changes meanwhile
+    const f = vconv(1);
+    const { value, min, max, onOk } = o;
+    o = {
+      ...o,
+      unit: o.unit ?? vunit(),
+      value: value === null || value === undefined ? value : value * f,
+      min: min === undefined ? undefined : min * f,
+      max: max === undefined ? undefined : max * f,
+      onOk: (v) => onOk(v / f),
+    };
+  }
   openOverlay((close) => <KeypadDialog {...o} close={close} />);
 }
 
