@@ -74,9 +74,9 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   const job = (jobId ? jobs[jobId] : undefined) ?? Object.values(jobs).filter((j) => j.kind in JOB_KIND).pop() ?? null;
   const conn = useLive((s) => s.conn);
   const lastJob = useLive((s) => s.system?.last_job ?? null);
-  const [dismissed, setDismissed] = useState<number | null>(() => {
+  const [dismissed, setDismissed] = useState<string | null>(() => {
     try {
-      return Number(localStorage.getItem('wt.update.dismissed')) || null;
+      return localStorage.getItem('wt.update.dismissed');
     } catch {
       return null;
     }
@@ -162,18 +162,20 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   const now = Date.now() / 1000;
   // How the last update, repair or rollback ended: from the job on this page, or else from the
   // backend (the job ended while no page followed it), for a few hours unless dismissed.
-  const outcome: { kind: string; title: string; ok: boolean; error: string | null; finished: number } | null =
+  // It is known by the agent's job id (the same before and after the backend restarts), so OK
+  // stays pressed across a restart.
+  const outcome: { key: string; kind: string; title: string; ok: boolean; error: string | null } | null =
     job && job.state !== 'running'
-      ? { kind: job.kind, title: job.title, ok: job.state === 'done', error: job.error, finished: job.started }
+      ? { key: lastJob?.agent_job ?? job.id, kind: job.kind, title: job.title, ok: job.state === 'done', error: job.error }
       : !job && lastJob?.finished && now - lastJob.finished < 6 * 3600
-        ? { kind: lastJob.kind, title: lastJob.title, ok: lastJob.state === 'done', error: lastJob.error, finished: lastJob.finished }
+        ? { key: lastJob.agent_job ?? String(lastJob.finished), kind: lastJob.kind, title: lastJob.title, ok: lastJob.state === 'done', error: lastJob.error }
         : null;
-  const showOutcome = outcome && outcome.finished !== dismissed;
+  const showOutcome = outcome && outcome.key !== dismissed;
   const dismiss = () => {
     if (!outcome) return;
-    setDismissed(outcome.finished);
+    setDismissed(outcome.key);
     try {
-      localStorage.setItem('wt.update.dismissed', String(outcome.finished));
+      localStorage.setItem('wt.update.dismissed', outcome.key);
     } catch {
       /* shown again after a reload */
     }

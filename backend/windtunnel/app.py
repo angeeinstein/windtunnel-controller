@@ -186,25 +186,28 @@ class Core:
     def follow_system_job(self, kind: str, title: str, agent_job: str | None = None) -> Any:
         """Run (agent_job None) or follow again (after this backend restarted) an update, repair or
         rollback. The fan is held while it runs: it restarts the backend, which stops the fan. When
-        it ends, `last_job` tells the Software update panel how; after an update the check for
-        updates runs again, so the panel can say "up to date"."""
+        it ends, `last_job` tells the Software update panel how, with the agent's job id (the same
+        before and after a restart); after an update the check for updates runs again, so the panel
+        can say "up to date"."""
         hold = f"{title} (the control software restarts)"
         self.control.hold = hold
 
         async def run(job: Any) -> dict:
+            jid = agent_job
             try:
-                jid = agent_job or (await self.agent.call(kind))["job"]
+                jid = jid or (await self.agent.call(kind))["job"]
                 code = await follow_agent_job(self.agent, jid, lambda line: self.jobs.update(job, line=line))
             except Exception as e:  # not a cancel: this backend being stopped by the job is no failure
                 self.flags["last_job"] = {"kind": kind, "title": title, "state": "failed", "finished": time.time(),
-                                          "error": str(e) or type(e).__name__}
+                                          "error": str(e) or type(e).__name__, "agent_job": jid}
                 raise
             finally:
                 if self.control.hold == hold:
                     self.control.hold = None
             ok = code == 0
             self.flags["last_job"] = {"kind": kind, "title": title, "state": "done" if ok else "failed",
-                                      "finished": time.time(), "error": None if ok else f"exit code {code}"}
+                                      "finished": time.time(), "error": None if ok else f"exit code {code}",
+                                      "agent_job": jid}
             if ok and kind == "update.install":
                 with contextlib.suppress(TimeoutError, AgentError, OSError):
                     self.flags["update"] = await self.agent.call("update.check", timeout=60)
@@ -237,7 +240,8 @@ class Core:
             return
         self.flags["last_job"] = {"kind": kind, "title": title, "state": last.get("state"),
                                   "finished": last.get("finished"),
-                                  "error": None if last.get("state") == "done" else f"exit code {last.get('exit')}"}
+                                  "error": None if last.get("state") == "done" else f"exit code {last.get('exit')}",
+                                  "agent_job": last.get("job")}
         # An update that ended just before this restart: check again, as when it is followed to
         # the end (not after every boot: only within the hour after an update).
         if kind == "update.install" and last.get("state") == "done" and time.time() - (last.get("finished") or 0) < 3600:

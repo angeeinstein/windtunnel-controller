@@ -696,12 +696,15 @@ def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
         assert job.state == "done" and "TASK [app]" in job.log
         assert core.control.hold is None
         assert core.flags["last_job"]["state"] == "done" and core.flags["last_job"]["title"] == "Install update"
+        jid = core.flags["last_job"]["agent_job"]
+        assert jid
         assert core.flags["update"]["behind"] == 0  # checked again: up to date
         # a later restart finds it finished: only how it ended is kept
         core2 = Core(Settings(mode="dev", data_dir=tmp_path / "b", port=8765), start_sim=False)
         core2.agent = core.agent
         await core2.resume_system_job()
         assert not core2.jobs.jobs and core2.flags["last_job"]["state"] == "done"
+        assert core2.flags["last_job"]["agent_job"] == jid  # the same id: a dismissal on a screen still applies
         assert core2.flags["update"]["behind"] == 0  # an update that ended just before: checked again too
 
     asyncio.run(main())

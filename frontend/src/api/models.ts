@@ -236,6 +236,8 @@ export interface LastJob {
   /** unix seconds */
   finished: number | null;
   error: string | null;
+  /** The agent's job id: the same before and after the backend restarts */
+  agent_job: string | null;
 }
 
 export interface Firmware {
