@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -31,6 +32,9 @@ class Client:
     async def send(self, msg: dict) -> None:
         async with self.lock:
             await self.ws.send_text(json.dumps(msg, separators=(",", ":"), allow_nan=False))
+
+
+SEND_TIMEOUT_S = 1.0  # one live frame to one screen
 
 
 class UiHub:
@@ -153,15 +157,22 @@ class UiHub:
             state["nodes"] = core.hub.summary()
             state["run"] = core.runs.open_run()
             state["system"] = core.system_flags()
-        for c in list(self.clients):
-            try:
-                state["admin_remaining"] = core.auth.remaining(c.token) if self._frame % 10 == 0 else None
-                await c.send(state)
+        # All screens at once, each with a time limit: a slow one (a phone on poor WiFi) must not
+        # hold up the others, least of all the touchscreen at the tunnel.
+        await asyncio.gather(*(self._send_frame_to(c, state) for c in list(self.clients)))
+        core.control.ui_clients = len(self.clients)
+
+    async def _send_frame_to(self, c: Client, state: dict) -> None:
+        try:
+            msg = {**state, "admin_remaining": self.core.auth.remaining(c.token) if self._frame % 10 == 0 else None}
+            async with asyncio.timeout(SEND_TIMEOUT_S):
+                await c.send(msg)
                 if c.subs:
                     await c.send({"t": "samples", "ch": self._new_samples(c)})
-            except Exception:  # noqa: BLE001 - client went away
-                self.clients.discard(c)
-        core.control.ui_clients = len(self.clients)
+        except Exception:  # noqa: BLE001 - gone or too slow: drop it, its page reconnects by itself
+            self.clients.discard(c)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(c.ws.close(code=1013), 0.5)
 
     def _new_samples(self, c: Client) -> dict[str, list]:
         out: dict[str, list] = {}

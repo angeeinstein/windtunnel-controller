@@ -363,3 +363,37 @@ def test_paused_program_ends_when_leaving_airspeed_mode(tmp_path: Path):
     core.control.set_mode("manual")
     core.sequences.tick(0.1)
     assert core.sequences.active is None and core.runs.open_run() is None
+
+
+def test_a_slow_screen_does_not_hold_up_the_others(tmp_path: Path):
+    """One blocked WebSocket must not stop live frames to the other screens (Codex P2)."""
+    import asyncio
+
+    from windtunnel import ui_hub
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+    from windtunnel.ui_hub import Client
+
+    class Ws:
+        def __init__(self, block: bool) -> None:
+            self.block, self.sent = block, []
+
+        async def send_text(self, text: str) -> None:
+            if self.block:
+                await asyncio.sleep(3600)
+            self.sent.append(text)
+
+        async def close(self, code: int = 1000) -> None:
+            pass
+
+    async def main():
+        ui_hub.SEND_TIMEOUT_S = 0.2
+        core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+        slow, fast = Client(ws=Ws(True), token=None), Client(ws=Ws(False), token=None)  # type: ignore[arg-type]
+        core.ui.clients.update({slow, fast})
+        await asyncio.wait_for(core.ui._send_frame(), 2)
+        return fast.ws.sent, slow in core.ui.clients
+
+    sent, slow_kept = asyncio.run(main())
+    ui_hub.SEND_TIMEOUT_S = 1.0
+    assert len(sent) == 1 and not slow_kept
