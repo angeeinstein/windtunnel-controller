@@ -16,6 +16,7 @@
 #include "link.hpp"
 #include "net.hpp"
 #include "ota.hpp"
+#include "safe_mode.hpp"
 #include "sdkconfig.h"
 #include "tasks.hpp"
 #include "timesync.hpp"
@@ -36,7 +37,7 @@ const Steps kSteps[] = {
     {2, {150, 1850}},            // SlowPulse: connected, adopted, running
     {1, {0}},                    // Solid: not adopted
     {2, {50, 50}},               // RapidFlash: node.identify
-    {4, {150, 250, 600, 500}},   // ShortLong: component error or failsafe
+    {4, {150, 250, 600, 500}},   // ShortLong: component error, failsafe or safe mode
 };
 
 #ifdef CONFIG_WT_STATUS_LED_ACTIVE_LOW
@@ -88,7 +89,7 @@ Pattern current_pattern() {
   if (clock::mono_us() < g_identify_until) return Pattern::RapidFlash;
   if (!net::up()) return Pattern::FastBlink;
   if (!link::in_session()) return Pattern::DoubleBlink;
-  if (components::has_problem()) return Pattern::ShortLong;
+  if (components::has_problem() || safe_mode::active()) return Pattern::ShortLong;
   if (!link::adopted()) return Pattern::Solid;
   return Pattern::SlowPulse;
 }
@@ -111,7 +112,8 @@ std::string state_json() {
     cJSON_AddStringToObject(s, "config_hash", h.c_str());
   cJSON_AddBoolToObject(s, "adopted", link::adopted());
   cJSON_AddStringToObject(s, "ota", ota::image_state());
-  cJSON_AddBoolToObject(s, "problem", components::has_problem());
+  cJSON_AddBoolToObject(s, "problem", components::has_problem() || safe_mode::active());
+  if (cJSON* sm = safe_mode::state_json()) cJSON_AddItemToObject(s, "safe_mode", sm);  // absent when not in safe mode
   cJSON_AddItemToObject(s, "components", components::status_json());
   char* p = cJSON_PrintUnformatted(s);
   std::string out = p ? p : "";

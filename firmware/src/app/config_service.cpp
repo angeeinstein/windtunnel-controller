@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "link.hpp"
 #include "node_status.hpp"
+#include "safe_mode.hpp"
 #include "sha256.hpp"
 #include "store.hpp"
 
@@ -49,12 +50,18 @@ Outcome apply(const cJSON* cfg) {
     return out;
   }
   out.hash = "sha256:" + sha256_hex(canon);
-  if (out.hash == hash()) return out;  // unchanged: keep running as is
+  // Unchanged: keep running as is. In safe mode nothing runs, so the same
+  // config is applied again (the operator retries it).
+  if (out.hash == hash() && !safe_mode::active()) return out;
 
-  // Apply first, then store: a config that crashes the node is not kept.
-  components::apply(v.config);
+  // Store first, then apply: a config that crashes the node, even while it
+  // is being applied, is then the one the node boots with, so the boot-loop
+  // guard counts its crashes and stops them in safe mode, and the node
+  // reports its hash, so the server does not send it again and again.
   Status s = store::save_config(canon);
   if (!s.ok()) ESP_LOGE(TAG, "%s", s.msg.c_str());
+  safe_mode::config_applied();
+  components::apply(v.config);
   {
     std::lock_guard<std::mutex> l(g_mu);
     g_canonical = canon;
@@ -115,13 +122,23 @@ void boot() {
     return;
   }
   cJSON_Delete(cfg);
-  components::apply(v.config);
+  // In safe mode the stored config is reported (hash, config.get) as the
+  // node's config but not applied: the server then does not push the same
+  // config straight back, and the operator can fix it (README "Safe mode").
+  bool safe = safe_mode::crash_loop();
+  if (safe)
+    safe_mode::enter();
+  else
+    components::apply(v.config);
   std::lock_guard<std::mutex> l(g_mu);
   g_canonical = stored;
   g_hash = "sha256:" + sha256_hex(stored);
   g_name = v.config.name;
   g_batch_ms = v.config.batch_ms;
-  ESP_LOGI(TAG, "stored config applied: %s", g_hash.c_str());
+  if (safe)
+    ESP_LOGE(TAG, "stored config kept but not applied (safe mode): %s", g_hash.c_str());
+  else
+    ESP_LOGI(TAG, "stored config applied: %s", g_hash.c_str());
 }
 
 std::string hash() {
