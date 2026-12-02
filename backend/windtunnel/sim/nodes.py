@@ -158,6 +158,8 @@ class SimNode:
             self.reboot.set()
             self.boot = time.time() + 3
             await ws.close()
+        elif op == "ota.start" and not str(args.get("url", "")).startswith(("/", "http://", "https://")):
+            await reply(False, code="invalid_args", text="url must be http://… or a path on the server")
         elif op == "ota.start":
             for p in range(0, 101, 10):
                 await ws.send(json.dumps({"t": "event", "kind": "ota.progress",

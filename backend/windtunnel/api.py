@@ -555,16 +555,17 @@ class OtaBody(BaseModel):
 
 
 @router.post("/nodes/ota", dependencies=ADMIN)
-async def ota(body: OtaBody, request: Request, c: Core = Depends(core)) -> dict:
+async def ota(body: OtaBody, c: Core = Depends(core)) -> dict:
     fw = c.firmware_info()
     if not fw.get("version"):
         raise fail(409, "no_firmware", "No node firmware image is installed on this system.")
-    host = request.headers.get("host", "10.42.0.1").split(":")[0]
 
     async def run(job: Any) -> dict:
         for i, did in enumerate(body.ids):
             c.jobs.update(job, i / max(1, len(body.ids)), f"Updating {did} to {fw['version']}…")
-            url = f"http://{host}:{c.settings.port}/firmware/{fw['version']}/{fw['app']}"
+            # A path, not a URL: the node resolves it against the server it is connected to. The
+            # browser's Host header (localhost on the kiosk) would point the node at itself.
+            url = f"/firmware/{fw['version']}/{fw['app']}"
             # The node replies only after download and verification (firmware/README.md): allow minutes.
             await c.hub.command(did, "ota.start", {"url": url, "sha256": fw["sha256"], "size": fw["size"], "version": fw["version"]},
                                 timeout=600)

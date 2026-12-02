@@ -16,6 +16,14 @@ FUNCTIONS: dict[str, Callable[..., float]] = {
     "degrees": math.degrees,
 }
 CONSTANTS = {"pi": math.pi}
+# Only the requested operation is evaluated, so "x * 0" or "x + 0" never trips over "x / 0".
+BINARY: dict[str, Callable[[float, float], float]] = {
+    "+": lambda a, b: a + b,
+    "-": lambda a, b: a - b,
+    "*": lambda a, b: a * b,
+    "/": lambda a, b: a / b,
+    "^": lambda a, b: a**b,
+}
 
 _TOKEN = re.compile(r"\s*(?:(\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z0-9_.]*)|(.))")
 
@@ -169,4 +177,4 @@ class Formula:
         if op == "call":
             return float(FUNCTIONS[str(n.value)](*vals))
         a, b = vals
-        return {"+": a + b, "-": a - b, "*": a * b, "/": a / b, "^": a ** b}[op]  # type: ignore[operator]
+        return BINARY[op](a, b)

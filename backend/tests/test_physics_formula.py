@@ -52,6 +52,10 @@ def test_formula_basics():
     assert Formula("2^3^2").evaluate({}) == 512
     assert Formula("-sqrt(4) + max(1, 3, 2) * pi").evaluate({}) == pytest.approx(-2 + 3 * math.pi)
     assert Formula("1/x").evaluate({"x": 0.0}) is None
+    # A zero right operand only matters for "/" (Codex P2: the other operators used to fail too).
+    assert Formula("lift + 0").evaluate({"lift": 2.0}) == 2.0
+    assert Formula("lift * drag").evaluate({"lift": 2.0, "drag": 0.0}) == 0.0
+    assert Formula("lift - drag").evaluate({"lift": 2.0, "drag": 0.0}) == 2.0
     assert Formula("1e-3 * 2").evaluate({}) == pytest.approx(0.002)
 
 

@@ -139,3 +139,32 @@ def test_export_to_stick_uses_agent_mountpoint(client, tmp_path):
         _t.sleep(0.1)
     assert j["state"] == "done", j
     assert client.get("/api/usb").json()["devices"][0]["mounted"] is True
+
+
+def test_ota_sends_a_path_the_node_resolves(client):
+    """The kiosk browser talks to localhost; the node must not get that host (Codex P2)."""
+    c = client.app.state.core
+    sent: list[dict] = []
+    fw_version = "9.9.9"
+
+    async def fake_command(did, op, args=None, timeout=None):
+        sent.append(args)
+        c.hub.sessions[did].hello["fw"]["version"] = fw_version
+        return {}
+
+    class S:
+        hello = {"fw": {"version": "1.0.0"}}
+
+    c.hub.sessions["n1"] = S()
+    c.hub.command = fake_command
+    c.firmware_info = lambda: {"version": fw_version, "app": "node.bin", "sha256": "ab", "size": 10}
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/ota", json={"ids": ["n1"]}, headers={"host": "localhost"}).json()
+    import time as _t
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "done", j
+    assert sent[0]["url"] == "/firmware/9.9.9/node.bin"
