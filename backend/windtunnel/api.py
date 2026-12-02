@@ -63,7 +63,7 @@ class ModeBody(BaseModel):
 
 
 @router.post("/control/start")
-def control_start(body: StartBody, c: Core = Depends(core)) -> dict:
+async def control_start(body: StartBody, c: Core = Depends(core)) -> dict:
     try:
         c.control.start(body.mode)
     except ValueError as e:
@@ -72,13 +72,13 @@ def control_start(body: StartBody, c: Core = Depends(core)) -> dict:
 
 
 @router.post("/control/stop")
-def control_stop(c: Core = Depends(core)) -> dict:
+async def control_stop(c: Core = Depends(core)) -> dict:
     c.control.stop("user")
     return c.control.state_dict()
 
 
 @router.put("/control/target")
-def control_target(body: TargetBody, c: Core = Depends(core)) -> dict:
+async def control_target(body: TargetBody, c: Core = Depends(core)) -> dict:
     if body.airspeed is not None:
         c.control.set_target(body.airspeed)
         c.db.set_setting("last_target", c.control.target)
@@ -89,7 +89,7 @@ def control_target(body: TargetBody, c: Core = Depends(core)) -> dict:
 
 
 @router.put("/control/mode")
-def control_mode(body: ModeBody, c: Core = Depends(core)) -> dict:
+async def control_mode(body: ModeBody, c: Core = Depends(core)) -> dict:
     try:
         if c.control.mode == "stopped":
             c.db.set_setting("preferred_mode", body.mode)
@@ -117,7 +117,7 @@ class ControllerBody(BaseModel):
 
 
 @router.put("/control/settings", dependencies=ADMIN)
-def put_controller_settings(body: ControllerBody, c: Core = Depends(core)) -> dict:
+async def put_controller_settings(body: ControllerBody, c: Core = Depends(core)) -> dict:
     c.control.update_settings(body.model_dump(exclude_none=True))
     return c.control.settings_dict()
 
@@ -194,7 +194,7 @@ def runs(c: Core = Depends(core)) -> list[dict]:
 
 
 @router.post("/runs")
-def create_run(body: RunBody, c: Core = Depends(core)) -> dict:
+async def create_run(body: RunBody, c: Core = Depends(core)) -> dict:
     if body.t0 is not None and body.t1 is not None:
         try:
             return c.runs.create(body.name, body.t0, body.t1, body.notes)
@@ -206,14 +206,14 @@ def create_run(body: RunBody, c: Core = Depends(core)) -> dict:
 
 
 @router.post("/runs/end")
-def end_run(c: Core = Depends(core)) -> dict:
+async def end_run(c: Core = Depends(core)) -> dict:
     r = c.runs.end()
     c.ui.event("run.ended", {"id": r["id"] if r else None})
     return {"ended": r}
 
 
 @router.patch("/runs/{run_id}")
-def patch_run(run_id: int, body: RunPatch, c: Core = Depends(core)) -> dict:
+async def patch_run(run_id: int, body: RunPatch, c: Core = Depends(core)) -> dict:
     r = c.runs.update(run_id, body.name, body.notes, body.keep)
     if not r:
         raise fail(404, "not_found", "No such run")
@@ -221,7 +221,7 @@ def patch_run(run_id: int, body: RunPatch, c: Core = Depends(core)) -> dict:
 
 
 @router.delete("/runs/{run_id}")
-def delete_run(run_id: int, c: Core = Depends(core)) -> dict:
+async def delete_run(run_id: int, c: Core = Depends(core)) -> dict:
     c.runs.delete(run_id)
     return {}
 
@@ -241,7 +241,7 @@ class ConstantsBody(BaseModel):
 
 
 @router.patch("/constants")
-def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
+async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     values = body.model_dump(exclude_none=True)
     c.deriver.set_constants(values)
     if "aoa" in values and c.plant is not None:
@@ -260,7 +260,7 @@ class FormulaTest(BaseModel):
 
 
 @router.post("/formulas/test")
-def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
+async def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
     try:
         f = c.deriver.check_formula(body.key, body.expression)
     except FormulaError as e:
@@ -279,7 +279,7 @@ class FormulaBody(BaseModel):
 
 
 @router.put("/formulas/{key}", dependencies=ADMIN)
-def put_formula(key: str, body: FormulaBody, c: Core = Depends(core)) -> dict:
+async def put_formula(key: str, body: FormulaBody, c: Core = Depends(core)) -> dict:
     if not key.replace("_", "").isalnum() or key in c.store.channels and c.store.channels[key].kind != "formula":
         raise fail(400, "invalid_key", "Use letters, digits and _ for the key, and not the name of another channel.")
     try:
@@ -290,7 +290,7 @@ def put_formula(key: str, body: FormulaBody, c: Core = Depends(core)) -> dict:
 
 
 @router.delete("/formulas/{key}", dependencies=ADMIN)
-def delete_formula(key: str, c: Core = Depends(core)) -> dict:
+async def delete_formula(key: str, c: Core = Depends(core)) -> dict:
     c.deriver.delete_formula(key)
     return formulas(c)
 
@@ -321,7 +321,7 @@ async def zero_airspeed(c: Core = Depends(core)) -> dict:
         raise fail(409, "no_data", "No pitot data. Check the Pitot node.")
     from dataclasses import asdict
     cal = asdict(c.deriver.air_cal)
-    cal["zero_offset"] = cal["zero_offset"] + st.mean
+    cal["zero_offset"] = st.mean  # raw reading at zero flow
     c.deriver.save_calibration("airspeed", cal)
     c.ui.event("calibration.changed", {"kind": "airspeed"})
     return {"zero_offset": cal["zero_offset"]}
@@ -371,7 +371,7 @@ class CalibrationBody(BaseModel):
 
 
 @router.post("/calibrations", dependencies=ADMIN)
-def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> dict:
+async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> dict:
     from dataclasses import asdict
     if body.kind == "airspeed":
         pts = [(s - c.deriver.air_cal.zero_offset, p) for s, p in body.points]
@@ -416,7 +416,7 @@ def sequences(c: Core = Depends(core)) -> dict:
 
 
 @router.post("/sequences")
-def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
+async def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
     try:
         return c.sequences.save(None, body.model_dump())
     except (ValueError, KeyError, TypeError) as e:
@@ -424,7 +424,7 @@ def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
 
 
 @router.put("/sequences/{seq_id}")
-def update_sequence(seq_id: int, body: SequenceBody, c: Core = Depends(core)) -> dict:
+async def update_sequence(seq_id: int, body: SequenceBody, c: Core = Depends(core)) -> dict:
     try:
         return c.sequences.save(seq_id, body.model_dump())
     except (ValueError, KeyError, TypeError) as e:
@@ -432,13 +432,13 @@ def update_sequence(seq_id: int, body: SequenceBody, c: Core = Depends(core)) ->
 
 
 @router.delete("/sequences/{seq_id}")
-def delete_sequence(seq_id: int, c: Core = Depends(core)) -> dict:
+async def delete_sequence(seq_id: int, c: Core = Depends(core)) -> dict:
     c.sequences.delete(seq_id)
     return {}
 
 
 @router.post("/sequences/{seq_id}/start")
-def start_sequence(seq_id: int, c: Core = Depends(core)) -> dict:
+async def start_sequence(seq_id: int, c: Core = Depends(core)) -> dict:
     try:
         c.sequences.start(seq_id)
     except ValueError as e:
@@ -451,13 +451,13 @@ class PauseBody(BaseModel):
 
 
 @router.post("/sequences/pause")
-def pause_sequence(body: PauseBody, c: Core = Depends(core)) -> dict:
+async def pause_sequence(body: PauseBody, c: Core = Depends(core)) -> dict:
     c.sequences.pause(body.paused)
     return {"status": c.sequences.status()}
 
 
 @router.post("/sequences/stop")
-def stop_sequence(c: Core = Depends(core)) -> dict:
+async def stop_sequence(c: Core = Depends(core)) -> dict:
     c.sequences.stop()
     c.control.stop("sequence_stopped")
     return {"status": None}
@@ -527,13 +527,13 @@ class RenameBody(BaseModel):
 
 
 @router.patch("/nodes/{device_id}", dependencies=ADMIN)
-def rename_node(device_id: str, body: RenameBody, c: Core = Depends(core)) -> dict:
+async def rename_node(device_id: str, body: RenameBody, c: Core = Depends(core)) -> dict:
     c.hub.rename(device_id, body.name)
     return {"ok": True}
 
 
 @router.delete("/nodes/{device_id}", dependencies=ADMIN)
-def forget_node(device_id: str, c: Core = Depends(core)) -> dict:
+async def forget_node(device_id: str, c: Core = Depends(core)) -> dict:
     c.hub.forget(device_id)
     return {"ok": True}
 
@@ -636,17 +636,17 @@ def _agent_job(c: Core, action: str, title: str) -> dict:
 
 
 @router.post("/system/update/install", dependencies=ADMIN)
-def update_install(c: Core = Depends(core)) -> dict:
+async def update_install(c: Core = Depends(core)) -> dict:
     return _agent_job(c, "update.install", "Install update")
 
 
 @router.post("/system/rollback", dependencies=ADMIN)
-def rollback(c: Core = Depends(core)) -> dict:
+async def rollback(c: Core = Depends(core)) -> dict:
     return _agent_job(c, "rollback", "Roll back")
 
 
 @router.post("/system/repair", dependencies=ADMIN)
-def repair(c: Core = Depends(core)) -> dict:
+async def repair(c: Core = Depends(core)) -> dict:
     return _agent_job(c, "apply", "Repair")
 
 
@@ -724,7 +724,7 @@ class DisplayBody(BaseModel):
 
 
 @router.put("/display")
-def put_display(body: DisplayBody, c: Core = Depends(core)) -> dict:
+async def put_display(body: DisplayBody, c: Core = Depends(core)) -> dict:
     c.db.set_setting("display", body.model_dump())
     c.ui.event("display.changed", body.model_dump())
     return body.model_dump()
@@ -837,7 +837,7 @@ class PinBody(BaseModel):
 
 
 @router.post("/auth/unlock")
-def unlock(body: PinBody, response: Response, c: Core = Depends(core)) -> dict:
+async def unlock(body: PinBody, response: Response, c: Core = Depends(core)) -> dict:
     try:
         token = c.auth.unlock(body.pin)
     except PermissionError as e:
@@ -849,7 +849,7 @@ def unlock(body: PinBody, response: Response, c: Core = Depends(core)) -> dict:
 
 
 @router.post("/auth/lock")
-def lock(request: Request, response: Response, c: Core = Depends(core)) -> dict:
+async def lock(request: Request, response: Response, c: Core = Depends(core)) -> dict:
     c.auth.lock(request.cookies.get("wt_admin"))
     response.delete_cookie("wt_admin")
     return {"remaining": 0}
@@ -861,7 +861,7 @@ def auth_status(request: Request, c: Core = Depends(core)) -> dict:
 
 
 @router.put("/auth/pin", dependencies=ADMIN)
-def set_pin(body: PinBody, c: Core = Depends(core)) -> dict:
+async def set_pin(body: PinBody, c: Core = Depends(core)) -> dict:
     try:
         c.auth.set_pin(body.pin)
     except ValueError as e:

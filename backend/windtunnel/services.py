@@ -340,6 +340,7 @@ class Jobs:
     def __init__(self, events: Callable[[str, dict], None]) -> None:
         self.jobs: dict[str, Job] = {}
         self.events = events
+        self.loop: asyncio.AbstractEventLoop | None = None
 
     def start(self, kind: str, title: str, fn: Callable[[Job], Awaitable[Any]]) -> Job:
         job = Job(id=secrets.token_hex(4), kind=kind, title=title)
@@ -357,7 +358,8 @@ class Jobs:
                 job.log.append(f"Error: {e}")
             self.events("job.update", job.as_dict(20))
 
-        asyncio.get_running_loop().create_task(runner())
+        loop = self.loop or asyncio.get_running_loop()
+        loop.call_soon_threadsafe(lambda: loop.create_task(runner()))
         self.events("job.update", job.as_dict(20))
         return job
 

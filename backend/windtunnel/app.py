@@ -161,6 +161,8 @@ class Core:
     def start(self) -> None:
         self.writer.start()
         loop = asyncio.get_running_loop()
+        self.ui.loop = loop
+        self.jobs.loop = loop
         for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
                      self.refresh_flags()):
             self.tasks.append(loop.create_task(coro))

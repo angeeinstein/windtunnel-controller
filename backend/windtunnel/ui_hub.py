@@ -39,11 +39,16 @@ class UiHub:
         self.clients: set[Client] = set()
         self._stats_cache: dict[str, dict] = {}
         self._frame = 0
+        self.loop: asyncio.AbstractEventLoop | None = None
 
     def event(self, kind: str, data: dict) -> None:
+        """Broadcast an event; safe to call from the event loop or from worker threads."""
         msg = {"t": "event", "kind": kind, "data": data}
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return
         for c in list(self.clients):
-            asyncio.get_running_loop().create_task(self._safe_send(c, msg))
+            loop.call_soon_threadsafe(lambda c=c: loop.create_task(self._safe_send(c, msg)))
 
     async def _safe_send(self, c: Client, msg: dict) -> None:
         try:
