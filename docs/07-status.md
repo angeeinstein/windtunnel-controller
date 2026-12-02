@@ -1,0 +1,33 @@
+# 7. Status of the rewrite and on-site checklist
+
+State: first complete version of every part (backend, frontend, firmware, deployment). Everything
+that can be tested without the tunnel hardware has been tested. **Nothing has run on the Pi,
+on a real ESP32 or on the tunnel yet.**
+
+## What is tested
+
+| Part | How |
+|---|---|
+| Backend | 26 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, and a full end-to-end run in demo mode with simulated nodes. ruff clean. |
+| Frontend | eslint + `tsc` + Vite build clean. Every screen and the main flows were clicked through in headless Chromium against the demo backend at 1920×1080 and 400×860: airspeed/fan control, slider live update, keypad, STOP, plots (pan/zoom/readout), runs, USB export (simulated), PIN, node configure/adopt/flash/OTA (simulated), sequences, formulas, calibration, theme/units. 1 h of 100 Hz data in two plots draws at about 20 ms per frame with 4× CPU slowdown. |
+| Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (57 % of an OTA slot). 1332 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
+| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 21 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
+
+## On-site checklist (first install)
+
+1. **Flash the SSD** with Raspberry Pi OS (64-bit, desktop, Trixie), connect the phone (USB tethering) or a USB WiFi stick, and run the installer (see [deployment-guide.md](deployment-guide.md)). Restart when asked. The first restart loads the PWM overlay; the backend finds the PWM chip by itself.
+2. **Touchscreen:** the kiosk starts on the UI. Check the on-screen keyboard in text fields (run names). `./windtunnel info` shows the AP passphrase and the admin PIN.
+3. **Nodes:** flash both ESP32s from the Nodes screen (USB to the Pi), adopt them with the Pitot and Force-balance templates. **Check the HX711 pin mapping** (which cell is lift front/rear/drag) and the SDP address (0x26 for SDP811).
+4. **Fan output, with the cabinet switched to external setpoint:** in Fan power mode set 10 %, 50 %, 85 %, 100 % and **measure the BNC voltage** with a multimeter. This also answers the open question about saturation near 20 m/s (module potentiometer or the drive's current limit).
+5. **Zero and tare** with the fan off. Then check the airspeed against the handheld PCE-PDA at a few speeds; recalibrate in the UI if needed.
+6. **Controller:** step the target (e.g. 5 → 10 → 15 m/s) and tune Kp/Ki on the Calibrate screen if the response is too slow or overshoots. The defaults come from the plant model, not from the real tunnel.
+7. **Safety behaviour:** STOP; pull the pitot node's power while running in airspeed mode (the fan must ramp down with an alarm); close the browser while running (the fan must stop after 60 s).
+8. **Update path:** with internet over the phone, run *Check for updates* and *Install update* once from the System screen.
+
+## Known limitations / later
+
+* Response bodies in the OpenAPI schema are untyped (the frontend has hand-written response types).
+* The UI WebSocket learns about admin unlock/lock only on reconnect (the frontend reconnects after unlock/lock).
+* Statistics for older history ranges come from stored bucket means (marked "≈" in the UI).
+* CBOR and the `stepper` / `uart_lines` drivers are not implemented in the firmware yet.
+* Test matrix (airspeed × AoA) is a placeholder, as agreed.
