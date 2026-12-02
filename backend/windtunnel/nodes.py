@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from .channels import Channel, ChannelStore
+from .channels import FUTURE_US, Channel, ChannelStore
 from .clock import now_us
 from .db import Database
 
@@ -138,6 +138,33 @@ class NodeError(Exception):
         self.message = message
 
 
+
+def _clean_hello(hello: dict) -> dict:
+    """The hello with the fields the server reads in the types it expects (a device that is not
+    our firmware may send anything): `fw` an object, the hashes and `hw` strings or None."""
+    out = dict(hello)
+    out["fw"] = hello["fw"] if isinstance(hello.get("fw"), dict) else {}
+    for k in ("catalog_hash", "config_hash"):
+        out[k] = hello[k] if isinstance(hello.get(k), str) else None
+    out["hw"] = hello["hw"] if isinstance(hello.get("hw"), (str, dict)) else None
+    out["simulated"] = hello.get("simulated") is True
+    return out
+
+
+def _valid_catalog(drivers: Any) -> bool:
+    """A driver catalogue as the firmware sends it: a list of drivers, each with a name and lists
+    of named pins, parameters, channels and actions."""
+    if not isinstance(drivers, list) or not drivers:
+        return False
+    for d in drivers:
+        if not isinstance(d, dict) or not isinstance(d.get("driver"), str):
+            return False
+        for k in ("pins", "params", "channels", "actions"):
+            items = d.get(k, [])
+            if not isinstance(items, list) or not all(isinstance(x, dict) and isinstance(x.get("name"), str) for x in items):
+                return False
+    return True
+
 @dataclass
 class Session:
     ws: WebSocket
@@ -198,7 +225,7 @@ class NodeHub:
         for did, p in self.pending_nodes.items():
             if did not in rows:
                 out.append({"device_id": did, "name": "New node", "alias": None, "adopted": False,
-                            "online": did in self.sessions, "fw": p.get("fw", {}).get("version"),
+                            "online": did in self.sessions, "fw": (p.get("fw") or {}).get("version"),
                             "simulated": bool(p.get("simulated")), "components": [], "state": {}})
         return out
 
@@ -243,31 +270,10 @@ class NodeHub:
         if not re.fullmatch(r"wt-[0-9a-f]{12}", did):
             await ws.close(code=4400)
             return
-        old = self.sessions.pop(did, None)
-        if old:
-            self._fail_pending(old)  # its commands get no answer any more: fail them now, not on timeout
-            await self._close_quietly(old.ws)
-        row = self.node_rows().get(did)
-        sess = Session(ws=ws, device_id=did, hello=hello, adopted=row is not None)
-        self.sessions[did] = sess
-        welcome: dict[str, Any] = {"t": "welcome", "proto": 1, "server_time_us": now_us(), "adopted": row is not None,
-                                   "name": row["name"] if row else None, "encoding": "json",
-                                   "need_catalog": hello.get("catalog_hash") not in self.catalog_cache, "config": None}
-        if row:
-            if row["config"] and config_hash(row["config"]) != hello.get("config_hash"):
-                welcome["config"] = row["config"]
-            self.db.execute("UPDATE nodes SET last_seen=?, fw=?, catalog_hash=? WHERE device_id=?",
-                            (now_us(), hello.get("fw", {}).get("version"), hello.get("catalog_hash"), did))
-            self._define_channels(did)
-        else:
-            self.pending_nodes[did] = {k: hello.get(k) for k in ("fw", "hw", "catalog_hash", "simulated")}
-        await sess.send(welcome)
-        self.db.event("node.online", {"device_id": did})
-        self.events("node.online", {"device_id": did, "name": row["name"] if row else "New node"})
+        hello = _clean_hello(hello)
+        sess = Session(ws=ws, device_id=did, hello=hello, adopted=False)
         try:
-            while True:
-                msg = json.loads(await ws.receive_text())
-                await self._dispatch(sess, msg)
+            await self._serve(sess)
         except (WebSocketDisconnect, RuntimeError):
             pass
         except ValueError:
@@ -276,9 +282,46 @@ class NodeHub:
             if self.sessions.get(did) is sess:
                 del self.sessions[did]
                 self._fail_pending(sess)
-                self.db.execute("UPDATE nodes SET last_seen=? WHERE device_id=?", (now_us(), did))
+                if sess.adopted:
+                    self.db.execute("UPDATE nodes SET last_seen=? WHERE device_id=?", (now_us(), did))
+                else:  # a new node is listed only while it is connected
+                    self.pending_nodes.pop(did, None)
                 self.db.event("node.offline", {"device_id": did})
                 self.events("node.offline", {"device_id": did})
+
+    async def _serve(self, sess: Session) -> None:
+        """Register a node that passed the token check, greet it and handle its messages."""
+        did, hello, ws = sess.device_id, sess.hello, sess.ws
+        old = self.sessions.pop(did, None)
+        if old:
+            self._fail_pending(old)  # its commands get no answer any more: fail them now, not on timeout
+            await self._close_quietly(old.ws)
+        row = self.node_rows().get(did)
+        sess.adopted = row is not None
+        self.sessions[did] = sess
+        welcome: dict[str, Any] = {"t": "welcome", "proto": 1, "server_time_us": now_us(), "adopted": row is not None,
+                                   "name": row["name"] if row else None, "encoding": "json",
+                                   "need_catalog": hello.get("catalog_hash") not in self.catalog_cache, "config": None}
+        if row:
+            if row["config"] and config_hash(row["config"]) != hello.get("config_hash"):
+                welcome["config"] = row["config"]
+            self.db.execute("UPDATE nodes SET last_seen=?, fw=?, catalog_hash=? WHERE device_id=?",
+                            (now_us(), hello["fw"].get("version"), hello.get("catalog_hash"), did))
+            self._define_channels(did)
+        else:
+            self.pending_nodes[did] = {k: hello.get(k) for k in ("fw", "hw", "catalog_hash", "simulated")}
+        await sess.send(welcome)
+        self.db.event("node.online", {"device_id": did})
+        self.events("node.online", {"device_id": did, "name": row["name"] if row else "New node"})
+        while True:
+            msg = json.loads(await ws.receive_text())
+            try:
+                if not isinstance(msg, dict):
+                    raise TypeError("not an object")
+                await self._dispatch(sess, msg)
+            except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
+                # A malformed message is skipped; the link and the other messages carry on.
+                log.warning("node %s: message skipped (%s: %s)", did, type(e).__name__, e)
 
     @staticmethod
     def _fail_pending(s: Session) -> None:
@@ -316,12 +359,21 @@ class NodeHub:
 
     async def _event(self, s: Session, msg: dict) -> None:
         kind, data = msg.get("kind"), msg.get("data") or {}
+        if not isinstance(data, dict):
+            raise TypeError("event data is not an object")
         if kind == "catalog":
-            h = data.get("catalog_hash") or data.get("hash") or s.hello.get("catalog_hash")
-            drivers = data.get("drivers") or []
+            # Catalogues are cached by the hash the node announced in its hello. One is stored
+            # only if it is well-formed and that hash is not known yet: a known catalogue is never
+            # replaced (every node with that firmware uses it).
+            h = s.hello.get("catalog_hash")
+            drivers = data.get("drivers")
+            if not h or h in self.catalog_cache:
+                return
+            if not _valid_catalog(drivers):
+                log.warning("node %s sent a malformed driver catalogue; ignored", s.device_id)
+                return
             self.catalog_cache[h] = drivers
-            self.db.execute("INSERT OR REPLACE INTO catalogs(hash,data) VALUES(?,?)", (h, json.dumps(drivers)))
-            self.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (h, s.device_id))
+            self.db.execute("INSERT INTO catalogs(hash,data) VALUES(?,?)", (h, json.dumps(drivers)))
             if s.adopted:
                 self._define_channels(s.device_id)
         elif kind == "ota.progress":
@@ -331,8 +383,8 @@ class NodeHub:
         elif kind in ("component.error", "actuator.failsafe", "config.applied", "config.error"):
             if kind == "config.applied":  # e.g. the config pushed with welcome: the node may reject it
                 s.config_error = None if data.get("ok", True) else str((data.get("error") or {}).get("msg", "rejected"))
-            self.db.event(f"node.{kind}", {"device_id": s.device_id, **data})
-            self.events(f"node.{kind}", {"device_id": s.device_id, **data})
+            self.db.event(f"node.{kind}", {**data, "device_id": s.device_id})
+            self.events(f"node.{kind}", {**data, "device_id": s.device_id})
 
     def _ingest(self, s: Session, msg: dict) -> None:
         if not s.adopted:
@@ -346,10 +398,13 @@ class NodeHub:
         if isinstance(seq, int):
             s.last_seq = seq
         s.drops += int(msg.get("drops") or 0)
-        t0 = int(msg.get("t0") or now_us())
-        # Guard against an unsynchronised node clock: fall back to receive time.
-        if abs(t0 - now_us()) > 5_000_000:
-            t0 = now_us()
+        now = now_us()
+        t0 = int(msg.get("t0") or now)
+        # Guard against an unsynchronised node clock: fall back to receive time. Ahead by more
+        # than FUTURE_US already counts (e.g. the Pi's clock stepped back a few seconds and the
+        # node has not synced yet): such samples are re-timed, not dropped below.
+        if t0 > now + FUTURE_US or t0 < now - 5_000_000:
+            t0 = now
         for name, b in (msg.get("ch") or {}).items():
             key = f"{alias}.{name}"
             if key not in self.store.channels:
@@ -360,7 +415,11 @@ class NodeHub:
             sts = b.get("st") or [0] * len(vs)
             samples = []
             for dt, v, st in zip(dts, vs, sts, strict=False):
-                samples.append((t0 + int(dt), None if v is None else float(v), int(st)))
+                t = t0 + int(dt)
+                if t > now + FUTURE_US:  # a sample from the future would be stored years ahead
+                    s.drops += 1
+                    continue
+                samples.append((t, None if v is None else float(v), int(st)))
             self.store.add(key, samples)
 
     def _define_channels(self, device_id: str) -> None:
@@ -400,7 +459,11 @@ class NodeHub:
         s.next_id += 1
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         s.pending[rid] = fut
-        await s.send({"t": "cmd", "id": rid, "op": op, "args": args or {}})
+        try:
+            await s.send({"t": "cmd", "id": rid, "op": op, "args": args or {}})
+        except Exception as e:  # noqa: BLE001 - the socket is closing
+            s.pending.pop(rid, None)
+            raise NodeError("offline", "The node is not connected") from e
         try:
             return await asyncio.wait_for(fut, timeout)
         except TimeoutError as e:
@@ -427,19 +490,25 @@ class NodeHub:
         if self.node_rows().get(device_id):
             raise NodeError("invalid_args", "This node is already adopted")
         tpl = TEMPLATES[template]
-        alias = self._unique_alias(tpl["alias"])
         cfg = {**tpl["config"], "name": name}
-        hello = self.sessions[device_id].hello if device_id in self.sessions else {}
+        s = self.sessions.get(device_id)
+        hello = s.hello if s else {"fw": {}}
+        if s:  # the node takes the config first: if it refuses, the node stays unadopted
+            await self.command(device_id, "config.set", {"config": cfg})
+            if self.node_rows().get(device_id):
+                raise NodeError("invalid_args", "This node is already adopted")
+        # The alias is chosen only now, with no await before the insert: two adoptions at the same
+        # time must not both take "pitot" (their channels and recorded data would mix).
+        alias = self._unique_alias(tpl["alias"])
         self.db.execute("INSERT INTO nodes(device_id,name,alias,template,adopted_at,config,config_hash,catalog_hash,last_seen,fw) "
                         "VALUES(?,?,?,?,?,?,?,?,?,?)",
                         (device_id, name, alias, template, now_us(), json.dumps(cfg), config_hash(cfg),
-                         hello.get("catalog_hash"), now_us(), hello.get("fw", {}).get("version")))
+                         hello.get("catalog_hash"), now_us(), hello["fw"].get("version")))
         self.pending_nodes.pop(device_id, None)
         self.db.event("node.adopted", {"device_id": device_id, "name": name, "template": template})
-        s = self.sessions.get(device_id)
-        if s:
-            s.adopted = True
-            await self.command(device_id, "config.set", {"config": cfg})
+        current = self.sessions.get(device_id)  # the node may have reconnected while it answered
+        if current:
+            current.adopted = True
         self._define_channels(device_id)
         return {"alias": alias}
 

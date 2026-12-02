@@ -31,8 +31,9 @@ class AgentTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="wt-agent-test-")
         self.state = os.path.join(self.tmp, "state")
         self.data = os.path.join(self.tmp, "data")
+        self.firmware = os.path.join(self.tmp, "firmware")
         self.checkout = os.path.join(self.tmp, "checkout")
-        for path in (self.state, self.data, self.checkout):
+        for path in (self.state, self.data, self.firmware, self.checkout):
             os.makedirs(path)
         # Job processes read their settings from the environment.
         self.env = mock.patch.dict(os.environ, {"WT_AGENT_STATE": self.state, "WT_CHECKOUT": self.checkout})
@@ -40,6 +41,9 @@ class AgentTest(unittest.TestCase):
         self.patches = [
             mock.patch.object(agent, "STATE", self.state),
             mock.patch.object(agent, "DATA_DIR", self.data),
+            mock.patch.object(agent, "FIRMWARE_DIR", self.firmware),
+            # Files in the data folder must belong to the backend: here, to whoever runs the tests.
+            mock.patch.object(agent, "app_uid", os.getuid),
             mock.patch.object(agent, "CHECKOUT", self.checkout),
             mock.patch.object(agent, "ADMIN_USER", "root"),
             mock.patch.object(agent, "systemd_available", lambda: False),
@@ -55,6 +59,12 @@ class AgentTest(unittest.TestCase):
 
     def request(self, action, args=None):
         return json.loads(agent.respond(json.dumps({"action": action, "args": args or {}}).encode()))
+
+    def write(self, path, data=b"\0" * 16):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as file:
+            file.write(data)
+        return path
 
     def wait_for_job(self, job_id, seconds=20):
         deadline = time.time() + seconds
@@ -144,21 +154,36 @@ class ValidationTest(AgentTest):
             with self.subTest(bad=bad), self.assertRaises(agent.Refused):
                 agent.int_arg({"o": bad}, "o", 0, 2**24)
 
-    def test_paths_must_stay_in_the_data_dir(self):
-        image = os.path.join(self.data, "firmware", "1.0", "firmware.bin")
-        os.makedirs(os.path.dirname(image))
-        with open(image, "wb") as file:
-            file.write(b"\0" * 16)
-        self.assertEqual(agent.under_data_dir(image), os.path.realpath(image))
-        outside = os.path.join(self.tmp, "outside.bin")
-        with open(outside, "wb") as file:
-            file.write(b"\0")
+    def test_images_only_from_the_firmware_and_the_backends_files(self):
+        firmware = self.write(os.path.join(self.firmware, "1.0", "firmware.bin"))
+        provisioning = self.write(os.path.join(self.data, "provisioning", "provisioning.bin"))
+        for good in (firmware, provisioning):
+            os.close(agent.open_image(good))
+        outside = self.write(os.path.join(self.tmp, "outside.bin"))
         link = os.path.join(self.data, "link.bin")
         os.symlink(outside, link)
-        for bad in (outside, link, os.path.join(self.data, "..", "outside.bin"), "relative.bin",
-                    os.path.join(self.data, "missing.bin"), self.data + "x/a.bin"):
+        # A link to a folder on the way is not followed either.
+        os.symlink(self.tmp, os.path.join(self.data, "folder-link"))
+        hard = os.path.join(self.data, "hard.bin")
+        os.link(provisioning, hard)
+        fifo = os.path.join(self.data, "fifo.bin")
+        os.mkfifo(fifo)
+        big = self.write(os.path.join(self.data, "big.bin"), b"")
+        os.truncate(big, agent.FLASH_MAX + 1)
+        for bad in (outside, link, os.path.join(self.data, "folder-link", "outside.bin"),
+                    os.path.join(self.data, "..", "outside.bin"), os.path.join(self.data, ".", "big.bin"),
+                    "relative.bin", os.path.join(self.data, "missing.bin"), self.data + "x/a.bin",
+                    self.data + "//provisioning/provisioning.bin", hard, fifo, big, os.path.join(self.data, "provisioning")):
             with self.subTest(bad=bad), self.assertRaises(agent.Refused):
-                agent.under_data_dir(bad)
+                agent.open_image(bad)
+
+    def test_data_files_must_belong_to_the_backend(self):
+        provisioning = self.write(os.path.join(self.data, "provisioning.bin"))
+        with mock.patch.object(agent, "app_uid", lambda: os.getuid() + 1), self.assertRaises(agent.Refused):
+            agent.open_image(provisioning)
+        # The firmware folder is root's own: its files are root's.
+        with mock.patch.object(agent, "app_uid", lambda: os.getuid() + 1):
+            os.close(agent.open_image(self.write(os.path.join(self.firmware, "1.0", "app.bin"))))
 
     def test_time(self):
         with mock.patch.object(agent, "clock_synced", lambda: False):
@@ -197,7 +222,7 @@ class ValidationTest(AgentTest):
 
 class JobTest(AgentTest):
     def test_job_runs_and_logs(self):
-        job_id = agent.job_start("test", "Test", [sys.executable, "-c", "print('hello from the job')"], "test")
+        job_id = agent.job_start("test", "Test", [sys.executable, "-c", "print('hello from the job')"])
         status = self.wait_for_job(job_id)
         self.assertEqual(status["state"], "done")
         self.assertEqual(status["exit"], 0)
@@ -209,21 +234,22 @@ class JobTest(AgentTest):
         self.assertIn(job_id, [j["job"] for j in self.request("job.list")["result"]["jobs"]])
 
     def test_failed_job(self):
-        job_id = agent.job_start("test", "Test", [sys.executable, "-c", "raise SystemExit(3)"], "test")
+        job_id = agent.job_start("test", "Test", [sys.executable, "-c", "raise SystemExit(3)"])
         status = self.wait_for_job(job_id)
         self.assertEqual((status["state"], status["exit"]), ("failed", 3))
 
-    def test_one_job_per_group(self):
-        job_id = agent.job_start("test", "Sleep", [sys.executable, "-c", "import time; time.sleep(30)"], "system")
+    def test_one_job_at_a_time(self):
+        # A flash, for example: no update, repair, restart or second flash meanwhile.
+        job_id = agent.job_start("serial-flash", "Sleep", [sys.executable, "-c", "import time; time.sleep(30)"])
         try:
             deadline = time.time() + 10
             while not agent.job_alive(agent.job_read(job_id)) and time.time() < deadline:
                 time.sleep(0.05)
             with self.assertRaises(agent.Refused) as refused:
-                agent.job_start("test", "Another", [sys.executable, "-c", "pass"], "system")
+                agent.job_start("test", "Another", [sys.executable, "-c", "pass"])
             self.assertEqual(refused.exception.code, "busy")
-            # Power actions wait for system jobs too.
-            self.assertEqual(self.request("system.reboot")["code"], "busy")
+            for action in ("system.reboot", "system.shutdown"):
+                self.assertEqual(self.request(action)["code"], "busy")
         finally:
             pid = agent.job_read(job_id).get("pid")
             if pid:
@@ -239,7 +265,7 @@ class JobTest(AgentTest):
                 time.sleep(0.05)
             self.assertTrue(agent.cli_busy())
             with self.assertRaises(agent.Refused):
-                agent.job_start("test", "Blocked", [sys.executable, "-c", "pass"], "system")
+                agent.job_start("test", "Blocked", [sys.executable, "-c", "pass"])
         finally:
             # flock and its sleep (which holds the lock too).
             os.killpg(holder.pid, 9)
@@ -262,12 +288,16 @@ class JobTest(AgentTest):
         self.assertIn("cli apply agent=1", status["log_tail"])
         self.assertEqual(self.request("rollback")["code"], "not_found")
 
+    def fake_esptool(self, script):
+        path = os.path.join(self.tmp, "esptool")
+        with open(path, "w") as file:
+            file.write("#!/bin/sh\n" + script)
+        os.chmod(path, 0o755)
+        return path
+
     def test_serial_flash(self):
         port = "/dev/ttyUSB7"
-        fake_esptool = os.path.join(self.tmp, "esptool")
-        with open(fake_esptool, "w") as file:
-            file.write('#!/bin/sh\necho "esptool $*"\n')
-        os.chmod(fake_esptool, 0o755)
+        fake_esptool = self.fake_esptool('echo "esptool $*"\n')
         image = os.path.join(self.data, "fw.bin")
         with open(image, "wb") as file:
             file.write(b"\xe9" * 32)
@@ -287,7 +317,39 @@ class JobTest(AgentTest):
             reply = self.request("serial.flash", {"port": port, "images": [{"offset": "0x10000", "path": image}]})
             self.assertTrue(reply["ok"], reply)
             status = self.wait_for_job(reply["result"]["job"])
-        self.assertIn(f"--port {port} --baud 460800 write-flash 0x10000 {os.path.realpath(image)}", status["log_tail"])
+        # esptool gets a copy in the agent's own folder, removed when the job has ended.
+        copy = status["log_tail"].split("write-flash 0x10000 ")[1].split()[0]
+        self.assertIn(f"--port {port} --baud 460800 write-flash 0x10000 ", status["log_tail"])
+        self.assertTrue(copy.startswith(agent.flash_dir() + os.sep), copy)
+        self.assertFalse(os.path.exists(os.path.dirname(copy)))
+        self.assertEqual(os.listdir(agent.flash_dir()), [])
+
+    def test_serial_flash_reads_the_image_once(self):
+        """The backend swaps a checked image for a link to a root-only file after asking:
+        what is flashed (and could be read back from the node) is still the checked file."""
+        port = "/dev/ttyUSB7"
+        go = os.path.join(self.tmp, "go")
+        # Waits until the swap is done, then "flashes" (prints) what it was given.
+        fake_esptool = self.fake_esptool(f'while [ ! -e {go} ]; do sleep 0.05; done\nshift 8\ncat "$1"\n')
+        secret = self.write(os.path.join(self.tmp, "shadow"), b"root-only secret")
+        firmware = self.write(os.path.join(self.firmware, "1.0", "app.bin"), b"real firmware")
+        provisioning = self.write(os.path.join(self.data, "provisioning.bin"), b"real provisioning")
+        ports = [{"port": port, "by_id": None, "description": "ttyUSB7"}]
+        with mock.patch.object(agent, "serial_ports", lambda: ports), mock.patch.object(agent, "ESPTOOL", fake_esptool):
+            reply = self.request("serial.flash", {"port": port, "images": [{"offset": 0x3A0000, "path": provisioning}]})
+            self.assertTrue(reply["ok"], reply)
+            os.remove(provisioning)
+            os.symlink(secret, provisioning)
+            open(go, "w").close()
+            status = self.wait_for_job(reply["result"]["job"])
+            self.assertIn("real provisioning", status["log_tail"])
+            self.assertNotIn("secret", status["log_tail"])
+            # A link at the time of asking is refused right away, nothing is copied.
+            reply = self.request("serial.flash", {"port": port, "images": [{"offset": 0x10000, "path": firmware},
+                                                                         {"offset": 0x3A0000, "path": provisioning}]})
+            self.assertFalse(reply["ok"])
+            self.assertIn("links are not followed", reply["error"])
+        self.assertEqual(os.listdir(agent.flash_dir()), [])
 
 
 class UpdateCheckTest(AgentTest):
@@ -366,6 +428,65 @@ class AccessPointTest(AgentTest):
         for args in ({}, {"channel": 36}, {"psk": "short"}, {"ssid": ""}, {"band": "a"}):
             with self.subTest(args=args):
                 self.assertFalse(self.request("ap.set", args)["ok"])
+
+    def test_late_revert_leaves_a_newer_change_alone(self):
+        """A revert timer that was already waiting when ap.confirm cancelled it must not revert
+        the next change, which has its own timer."""
+        self.assertTrue(self.request("ap.set", {"ssid": "first"})["ok"])
+        first_timer = agent.ap_pending["timer"]
+        self.assertTrue(self.request("ap.confirm")["ok"])
+        self.assertTrue(self.request("ap.set", {"ssid": "second"})["ok"])
+        second_timer = agent.ap_pending["timer"]
+        try:
+            first_timer.function()  # it fires late
+            self.assertEqual(agent.ap_read()["ssid"], "second")
+            self.assertIsNotNone(self.request("ap.get")["result"]["pending"])
+            self.assertIs(agent.ap_pending["timer"], second_timer)
+            second_timer.function()  # the second change's own timer does revert it
+            self.assertEqual(agent.ap_read()["ssid"], "first")
+            self.assertIsNone(self.request("ap.get")["result"]["pending"])
+        finally:
+            second_timer.cancel()
+
+    def test_change_pending_from_an_older_agent_is_reverted_after_a_restart(self):
+        """An update restarts the agent within the 3 minutes: a pending file written by an agent
+        before revert tokens (no "token") must still be reverted."""
+        self.assertTrue(self.request("ap.set", {"ssid": "typo"})["ok"])
+        agent.ap_pending["timer"].cancel()  # the old agent is gone
+        agent.ap_pending["timer"] = None
+        with open(agent.ap_pending_path()) as file:
+            pending = json.load(file)
+        pending.pop("token")
+        pending["deadline"] = time.time() + 0.5
+        with open(agent.ap_pending_path(), "w") as file:
+            json.dump(pending, file)
+        agent.ap_resume()
+        deadline = time.time() + 10
+        while (agent.ap_read()["ssid"] != "windtunnel" or os.path.exists(agent.ap_pending_path())) \
+                and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(agent.ap_read()["ssid"], "windtunnel")
+        self.assertIsNone(self.request("ap.get")["result"]["pending"])
+
+
+class UsbTest(AgentTest):
+    def test_mount_in_its_own_scope(self):
+        """ntfs-3g is a process: mounted from the agent's service it would end with the agent."""
+        usb_root = os.path.join(self.tmp, "usb")
+        entry = {"device": "/dev/sda1", "disk": "/dev/sda", "label": "STICK", "fstype": "ntfs", "size": 1,
+                 "model": "", "mountpoint": None, "mounted_elsewhere": False, "supported": True}
+        calls = []
+        account = mock.Mock(pw_uid=1001, pw_gid=1001)
+        with mock.patch.object(agent, "USB_ROOT", usb_root), \
+                mock.patch.object(agent, "usb_entries", lambda: [entry]), \
+                mock.patch.object(agent.pwd, "getpwnam", lambda name: account), \
+                mock.patch.object(agent, "systemd_available", lambda: True), \
+                mock.patch.object(agent, "run", lambda argv, **kw: calls.append(argv) or (0, "")):
+            reply = self.request("usb.mount", {"device": "/dev/sda1"})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(calls[0][:2], ["systemd-run", "--scope"])
+        self.assertIn("ntfs-3g", calls[0])
+        self.assertEqual(calls[0][-2:], ["/dev/sda1", os.path.join(usb_root, "STICK")])
 
 
 if __name__ == "__main__":

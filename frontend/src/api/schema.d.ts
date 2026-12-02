@@ -141,6 +141,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stats
+         * @description Exact statistics of every sample in [t0, t1] (the plots only hold bucket means for older
+         *     data, whose spread is far smaller than the samples' own).
+         */
+        get: operations["stats_api_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/storage": {
         parameters: {
             query?: never;
@@ -737,7 +758,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Network */
+        /**
+         * Network
+         * @description Access point, internet uplink and connected nodes. The AP passphrase only for the admin.
+         */
         get: operations["network_api_system_network_get"];
         put?: never;
         post?: never;
@@ -755,7 +779,11 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set Ap */
+        /**
+         * Set Ap
+         * @description Change the AP. The agent reverts it after `revert_in` s unless confirmed; nodes commit new
+         *     credentials as soon as they reconnect, so before that revert they are given the old ones back.
+         */
         put: operations["set_ap_api_system_ap_put"];
         post?: never;
         delete?: never;
@@ -1663,6 +1691,41 @@ export interface operations {
                 t0: number;
                 t1: number;
                 points?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stats_api_stats_get: {
+        parameters: {
+            query: {
+                ch: string;
+                t0: number;
+                t1: number;
             };
             header?: never;
             path?: never;

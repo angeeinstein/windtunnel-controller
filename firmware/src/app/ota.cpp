@@ -27,7 +27,7 @@ std::atomic<bool> g_busy{false};
 esp_timer_handle_t g_confirm_timer = nullptr;
 
 struct Job {
-  double id;
+  link::ReplyTo re;  // the reply comes minutes later, maybe after a reconnect
   std::string url, sha256, version;
   int size;
 };
@@ -126,7 +126,7 @@ void task(void* arg) {
   if (!s.ok()) {
     ESP_LOGE(TAG, "update failed: %s", s.msg.c_str());
     progress("error", 0, j->size, s.msg.c_str());
-    link::reply_error(j->id, s);
+    link::reply_error(j->re, s);
     g_busy = false;
   } else {
     progress("done", j->size, j->size);
@@ -134,7 +134,7 @@ void task(void* arg) {
     cJSON_AddStringToObject(r, "version", j->version.c_str());
     cJSON_AddNumberToObject(r, "bytes", j->size);
     cJSON_AddBoolToObject(r, "rebooting", true);
-    link::reply_ok(j->id, r);
+    link::reply_ok(j->re, r);
     ESP_LOGW(TAG, "update written and verified, rebooting");
     vTaskDelay(pdMS_TO_TICKS(1000));  // let the reply and event go out
     esp_restart();
@@ -191,15 +191,15 @@ const char* image_state() {
   }
 }
 
-void start(double id, const cJSON* args) {
+void start(const link::ReplyTo& re, const cJSON* args) {
   const cJSON* url = cJSON_GetObjectItemCaseSensitive(args, "url");
   const cJSON* sha = cJSON_GetObjectItemCaseSensitive(args, "sha256");
   const cJSON* size = cJSON_GetObjectItemCaseSensitive(args, "size");
   const cJSON* ver = cJSON_GetObjectItemCaseSensitive(args, "version");
   if (!cJSON_IsString(url) || !cJSON_IsString(sha) || !cJSON_IsNumber(size))
-    return link::reply_error(id, Status::Error(err::kInvalidArgs, "url, sha256 and size are required"));
+    return link::reply_error(re, Status::Error(err::kInvalidArgs, "url, sha256 and size are required"));
   Job* j = new Job;
-  j->id = id;
+  j->re = re;
   j->url = url->valuestring;
   j->sha256 = sha->valuestring;
   if (j->sha256.rfind("sha256:", 0) == 0) j->sha256.erase(0, 7);
@@ -224,12 +224,12 @@ void start(double id, const cJSON* args) {
     bad = Status::Error(err::kBusy, "an update is already running");
   if (!bad.ok()) {
     delete j;
-    return link::reply_error(id, bad);
+    return link::reply_error(re, bad);
   }
   if (xTaskCreatePinnedToCore(task, "ota", 8192, j, tasks::kPrioOta, nullptr, tasks::kCoreNet) != pdPASS) {
     g_busy = false;
     delete j;
-    link::reply_error(id, Status::Error(err::kHwError, "cannot start the update task"));
+    link::reply_error(re, Status::Error(err::kHwError, "cannot start the update task"));
   }
 }
 

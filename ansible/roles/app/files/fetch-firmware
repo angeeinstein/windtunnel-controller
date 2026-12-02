@@ -9,9 +9,13 @@ each image against manifest.json in the zip, and only then unpacked to
 <firmware dir>/<version>/ (with the zip beside it). Versions already there are kept, so
 an older version is still there after a rollback.
 
+It runs as root, so <firmware dir> must be a folder only root can change (the apply makes
+/var/lib/windtunnel-firmware so): everything is staged and unpacked inside it, and a
+folder another account could change could be swapped for a link meanwhile.
+
 Prints one line: present, missing (--check), downloaded, or "not downloaded: <why>".
 Exit code 0 also when offline: the caller decides how loud to be. 3: a file did not match
-its checksum (nothing was kept).
+its checksum (nothing was kept), or <firmware dir> is not root's own.
 """
 
 import hashlib
@@ -19,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.request
@@ -51,6 +56,15 @@ def main(argv):
         return 2
     version, root, release = args
     target = os.path.join(root, version)
+    if not check:
+        try:
+            info = os.lstat(root)
+        except OSError as error:
+            print(f"not downloaded: {error}")
+            return 3
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            print(f"not downloaded: {root} must be a folder that only root can change")
+            return 3
     if os.path.isfile(os.path.join(target, "manifest.json")):
         print("present")
         return 0
@@ -77,7 +91,6 @@ def main(argv):
         print(f"not downloaded: {name} does not match its SHA-256 in SHA256SUMS")
         return 3
 
-    os.makedirs(root, exist_ok=True)
     partial = tempfile.mkdtemp(prefix=f".{version}.", dir=root)
     try:
         zip_path = os.path.join(partial, name)

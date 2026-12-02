@@ -11,8 +11,10 @@ Status I2cBus::configure(const ComponentConfig& cfg, Context& ctx) {
   freq_hz_ = static_cast<uint32_t>(cfg.params.integer("freq_hz"));
   i2c_master_bus_config_t bc = {};
   bc.i2c_port = -1;  // any free controller
-  bc.sda_io_num = static_cast<gpio_num_t>(cfg.pins.at("sda"));
-  bc.scl_io_num = static_cast<gpio_num_t>(cfg.pins.at("scl"));
+  sda_ = cfg.pins.at("sda");
+  scl_ = cfg.pins.at("scl");
+  bc.sda_io_num = static_cast<gpio_num_t>(sda_);
+  bc.scl_io_num = static_cast<gpio_num_t>(scl_);
   bc.clk_source = I2C_CLK_SRC_DEFAULT;
   bc.glitch_ignore_cnt = 7;
   bc.flags.enable_internal_pullup = cfg.params.flag("pullup");
@@ -29,6 +31,12 @@ void I2cBus::stop() {
     i2c_del_master_bus(bus_);
     bus_ = nullptr;
   }
+  // i2c_del_master_bus() leaves the pins as they were, internal pull-ups
+  // included; a released pin floats. (Also after a failed configure: the
+  // driver may have set the pins up before it failed.)
+  if (sda_ >= 0) release_pin(sda_);
+  if (scl_ >= 0) release_pin(scl_);
+  sda_ = scl_ = -1;
   report_stopped();
 }
 

@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Sequence, SequenceStatus, SequenceStep } from '../api/models';
-import { cssVar, dur, fmt, vback, vconv, vunit } from '../lib/format';
+import { cssVar, dur, fmt, vconv, vunit } from '../lib/format';
 import { useLoad } from '../lib/hooks';
+import { pauseProgram, stepText, stopProgram } from '../lib/program';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
 import { confirmDialog, keypad } from '../ui/dialogs';
@@ -12,17 +13,40 @@ import { toast } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const seqDur = (s: { steps: SequenceStep[] }) => s.steps.reduce((a, b) => a + b.dur, 0);
-const stepTxt = (st: SequenceStep) =>
-  st.type === 'hold' ? `Hold ${fmt(vconv(st.v), 1)} ${vunit()}` : `Ramp ${fmt(vconv(st.from), 1)} → ${fmt(vconv(st.to), 1)} ${vunit()}`;
 
 type Draft = Omit<Sequence, 'id'> & { id: number | null };
+
+/** An open editor outlives the screen: going to another screen (or Back) and returning
+    brings the draft back, as a mail app keeps a draft. */
+let kept: { selId: number | null; edit: Draft | null; base: string } = { selId: null, edit: null, base: '' };
 
 export function SequencesView() {
   const [data, reload] = useLoad(() => api.get('/api/sequences'));
   const status = useLive((s) => s.sequence);
   const maxV = useLive((s) => s.control?.max_airspeed ?? 30);
-  const [selId, setSelId] = useState<number | null>(null);
-  const [edit, setEdit] = useState<Draft | null>(null);
+  const [selId, setSelId] = useState<number | null>(() => kept.selId);
+  const [edit, setEdit] = useState<Draft | null>(() => kept.edit);
+  // the program as it was when editing started, to tell whether the draft has changes
+  const [base, setBase] = useState(() => kept.base);
+  useEffect(() => {
+    kept = { selId, edit, base };
+  }, [selId, edit, base]);
+  const startEdit = (d: Draft) => {
+    setEdit(d);
+    setBase(JSON.stringify(d));
+  };
+  /** Leave the editor: asks first when the draft has changes. */
+  const leaveEdit = (then: () => void) => {
+    if (!edit || JSON.stringify(edit) === base) then();
+    else
+      confirmDialog(
+        'Discard changes?',
+        edit.id === null ? 'The new program has not been saved.' : `Your changes to “${edit.name}” have not been saved.`,
+        'Discard',
+        then,
+        'danger',
+      );
+  };
   const seqs = data?.sequences ?? [];
   const sel = seqs.find((s) => s.id === selId) ?? seqs[0] ?? null;
 
@@ -65,7 +89,7 @@ export function SequencesView() {
             <div className="ph">
               <h2>Programs</h2>
               <span className="sp" />
-              <button className="btn sm" onClick={() => setEdit({ id: null, name: 'New program', end: 'stop', steps: [{ type: 'hold', v: 10, dur: 30 }] })}>
+              <button className="btn sm" onClick={() => leaveEdit(() => startEdit({ id: null, name: 'New program', end: 'stop', steps: [{ type: 'hold', v: 10, dur: 30 }] }))}>
                 <Icon name="plus" />
                 New
               </button>
@@ -86,10 +110,12 @@ export function SequencesView() {
                       key={s.id}
                       className={!edit && sel?.id === s.id ? 'sel' : ''}
                       style={{ cursor: 'pointer' }}
-                      onClick={() => {
-                        setSelId(s.id);
-                        setEdit(null);
-                      }}
+                      onClick={() =>
+                        leaveEdit(() => {
+                          setSelId(s.id);
+                          setEdit(null);
+                        })
+                      }
                     >
                       <td>
                         <b>{s.name}</b>
@@ -130,7 +156,7 @@ export function SequencesView() {
                 <h2>{edit ? (edit.id === null ? 'New program' : 'Edit program') : shown.name}</h2>
                 <span className="sp" />
                 {!edit && sel ? (
-                  <button className="btn sm" onClick={() => setEdit(JSON.parse(JSON.stringify(sel)) as Draft)}>
+                  <button className="btn sm" onClick={() => startEdit(JSON.parse(JSON.stringify(sel)) as Draft)}>
                     <Icon name="edit" />
                     Edit
                   </button>
@@ -160,7 +186,7 @@ export function SequencesView() {
                       ) : (
                         <>
                           <span>{st.type === 'hold' ? 'Hold' : 'Ramp'}</span>
-                          <span>{stepTxt(st)}</span>
+                          <span>{stepText(st)}</span>
                           <span className="num muted">
                             {act && act.index === i ? `${fmt(act.t_in, 0)} / ` : ''}
                             {st.dur} s
@@ -209,7 +235,7 @@ export function SequencesView() {
                         </button>
                       ) : null}
                       <span style={{ flex: 1 }} />
-                      <button className="btn" onClick={() => setEdit(null)}>
+                      <button className="btn" onClick={() => leaveEdit(() => setEdit(null))}>
                         Cancel
                       </button>
                       <button className="btn pri" disabled={!edit.steps.length || !edit.name.trim()} onClick={() => void save()}>
@@ -221,11 +247,11 @@ export function SequencesView() {
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     {act ? (
                       <>
-                        <button className="btn lg" onClick={() => void api.post('/api/sequences/pause', { body: { paused: !act.paused } }).catch(fail)}>
+                        <button className="btn lg" onClick={() => pauseProgram(!act.paused)}>
                           <Icon name={act.paused ? 'play' : 'pause'} />
                           {act.paused ? 'Resume' : 'Pause'}
                         </button>
-                        <button className="btn lg danger" onClick={() => void api.post('/api/sequences/stop').then(() => toast('Program stopped'), fail)}>
+                        <button className="btn lg danger" onClick={stopProgram}>
                           <Icon name="stop" />
                           Stop program
                         </button>
@@ -262,12 +288,12 @@ function StepEditor({ st, maxV, onChange, onDelete }: { st: SequenceStep; maxV: 
   const speed = (f: 'v' | 'from' | 'to', cur: number) =>
     keypad({
       title: 'Airspeed',
-      unit: vunit(),
-      value: vconv(cur),
+      speed: true,
+      value: cur,
       min: 0,
-      max: Math.round(vconv(maxV)),
+      max: maxV,
       dig: 1,
-      onOk: (v) => onChange({ ...st, [f]: Math.round(vback(v) * 100) / 100 } as SequenceStep),
+      onOk: (v) => onChange({ ...st, [f]: Math.round(v * 100) / 100 } as SequenceStep),
     });
   return (
     <>
@@ -319,6 +345,7 @@ function Profile({ steps, status }: { steps: SequenceStep[]; status: SequenceSta
   const box = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const theme = useLive((s) => s.display.theme);
+  const vu = useLive((s) => s.display.vunit);
   const maxV = useLive((s) => s.control?.max_airspeed ?? 30);
   useEffect(() => {
     const b = box.current!;
@@ -386,7 +413,8 @@ function Profile({ steps, status }: { steps: SequenceStep[]; status: SequenceSta
     const ro = new ResizeObserver(draw);
     ro.observe(b);
     return () => ro.disconnect();
-  }, [steps, status, theme, maxV]);
+    // vu: vunit() and vconv() read the unit setting
+  }, [steps, status, theme, maxV, vu]);
   return (
     <div style={{ height: 150, position: 'relative' }} ref={box}>
       <canvas ref={cv} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />

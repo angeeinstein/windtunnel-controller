@@ -112,6 +112,53 @@ def test_node_handshake_and_adoption(client):
             ws.receive_text()
 
 
+def test_nan_targets_are_refused(client):
+    """min(limit, nan) is the limit: a NaN target must never reach the controller."""
+    with client.websocket_connect("/api/ui/ws") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text('{"t":"target","axis":"fan","value":NaN}')
+        ws.send_text('{"t":"target","axis":"airspeed","value":"nan"}')
+        ws.send_text('{"t":"target","axis":"fan","value":null}')
+        ws.send_text('{"t":"target","axis":"fan","value":12}')  # the socket is still served
+        for _ in range(30):
+            if json.loads(ws.receive_text()).get("control", {}).get("manual") == 12:
+                break
+    control = client.get("/api/state").json()["control"]
+    assert control["manual"] == 12 and control["target"] < 30
+    r = client.put("/api/control/target", content='{"fan": NaN}', headers={"content-type": "application/json"})
+    assert r.status_code == 422
+    r = client.patch("/api/constants", content='{"aoa": Infinity}', headers={"content-type": "application/json"})
+    assert r.status_code == 422
+
+
+def test_malformed_node_messages_do_not_break_the_api(client):
+    core = client.app.state.core
+    token = core.node_token
+    known = "sha256:" + "a" * 64
+    core.hub.catalog_cache[known] = [{"driver": "sim", "channels": [{"name": "value"}]}]
+    with client.websocket_connect("/api/nodes/ws") as ws:
+        # no fw, a wrong type for the hashes, then junk, a hostile catalogue and a NaN event
+        ws.send_text(json.dumps({"t": "hello", "device_id": "wt-00000000000a", "token": token, "catalog_hash": known,
+                                 "config_hash": 5}))
+        assert json.loads(ws.receive_text())["t"] == "welcome"
+        ws.send_text("[1, 2]")
+        ws.send_text(json.dumps({"t": "event", "kind": "catalog", "data": {"drivers": [{"title": "x"}]}}))
+        ws.send_text('{"t":"event","kind":"component.error","data":{"v":NaN,"device_id":"wt-ffffffffffff"}}')
+        ws.send_text(json.dumps({"t": "event", "kind": "config.applied", "data": "x"}))
+        assert client.get("/api/nodes").status_code == 200
+        assert client.get("/api/state").status_code == 200
+        with client.websocket_connect("/api/ui/ws") as ui:
+            assert json.loads(ui.receive_text())["t"] == "snapshot"
+    assert core.hub.catalog_cache[known] == [{"driver": "sim", "channels": [{"name": "value"}]}]
+    # a new node is listed only while it is connected
+    assert all(n["device_id"] != "wt-00000000000a" for n in client.get("/api/nodes").json()["nodes"])
+
+
+def test_huge_ids_and_times_are_refused(client):
+    assert client.get("/api/history", params={"ch": "airspeed", "t0": 0, "t1": 10**20}).status_code == 422
+    assert client.patch(f"/api/runs/{10**20}", json={"name": "x"}).status_code == 422
+
+
 def test_ui_ws_snapshot_and_stop(client):
     client.post("/api/control/start", json={"mode": "manual"})
     with client.websocket_connect("/api/ui/ws") as ws:
@@ -327,10 +374,11 @@ def test_provisioning_image_is_private(tmp_path: Path):
     from windtunnel.app import Core
 
     core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
-    assert core.settings.firmware_dir not in core.prov_path.parents
-    make_provisioning_image(core.prov_path, ssid="windtunnel", psk="secretpass", server="10.42.0.1", token="t" * 32)
-    assert core.prov_path.stat().st_mode & 0o777 == 0o600
-    assert core.prov_path.parent.stat().st_mode & 0o777 == 0o700
+    prov = core.prov_path("job1")
+    assert core.settings.firmware_dir not in prov.parents and prov != core.prov_path("job2")
+    make_provisioning_image(prov, ssid="windtunnel", psk="secretpass", server="10.42.0.1", token="t" * 32)
+    assert prov.stat().st_mode & 0o777 == 0o600
+    assert prov.parent.stat().st_mode & 0o777 == 0o700
 
 
 def test_job_following_survives_an_agent_restart(monkeypatch):
@@ -442,3 +490,78 @@ def test_offline_node_config_is_checked_and_reported_as_saved(client):
     assert client.get("/api/nodes").status_code == 200
     assert client.delete("/api/nodes/wt-7").status_code == 200
     assert not any(n["device_id"] == "wt-7" for n in client.get("/api/nodes").json()["nodes"])
+
+
+def test_update_and_repair_wait_for_the_fan_to_stop(client):
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    client.post("/api/control/start", json={"mode": "manual"})
+    for path in ("/api/system/update/install", "/api/system/repair", "/api/system/rollback"):
+        r = client.post(path)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "tunnel_running"
+    client.post("/api/control/stop")
+    assert client.post("/api/system/repair").status_code == 200
+
+
+def test_exact_stats_over_stored_samples(client):
+    """The plots hold bucket means for older data; /api/stats gives the samples' real spread."""
+    core = client.app.state.core
+    from windtunnel.channels import Channel
+
+    core.store.define(Channel("test.v", "Test", "m/s", 2, "derived", "Test"))
+    t0 = 1_700_000_000_000_000
+    rows = [(t0 + i * 10_000, (1.0 if i % 2 else -1.0), 0) for i in range(1000)]  # mean 0, sd 1
+    cid = core.db.define_channel("test.v", "Test", "m/s", "derived")
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)", [(cid, *r) for r in rows])
+    st = client.get("/api/stats", params={"ch": "test.v", "t0": t0, "t1": t0 + 10_000_000}).json()["stats"]["test.v"]
+    assert st["n"] == 1000 and abs(st["mean"]) < 1e-9 and abs(st["sd"] - 1.0) < 1e-9
+    assert st["min"] == -1.0 and st["max"] == 1.0
+
+
+def test_two_nodes_adopted_at_once_get_different_aliases(tmp_path):
+    """Both adoptions wait for their node's config reply; they must not both take "pitot"."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    for did in ("wt-00000000000b", "wt-00000000000c"):
+        hub.sessions[did] = SimpleNamespace(hello={"fw": {"version": "1.0.1"}, "catalog_hash": None}, adopted=False, state={})
+
+    async def slow_command(device_id, op, args=None, timeout=10.0):
+        await asyncio.sleep(0.01)
+
+    hub.command = slow_command  # type: ignore[method-assign]
+
+    async def both():
+        return await asyncio.gather(hub.adopt("wt-00000000000b", "Pitot 1", "pitot"),
+                                    hub.adopt("wt-00000000000c", "Pitot 2", "pitot"))
+
+    a, b = asyncio.run(both())
+    assert a["alias"] != b["alias"]
+
+
+def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
+    """The Pi's clock stepped back a few seconds: the nodes are ahead until they sync again. Their
+    samples are re-timed to the receive time, not dropped as "from the future"."""
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+    from windtunnel.clock import now_us
+    from windtunnel.sim.nodes import CATALOG, CATALOG_HASH
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    did = "wt-00000000000d"
+    hub.catalog_cache[CATALOG_HASH] = CATALOG
+    hub.ensure_adopted(did, "Pitot", "pitot")
+    core.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (CATALOG_HASH, did))
+    hub._define_channels(did)
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0)
+    key = f"{hub.alias_of(did)}.sdp.dp"
+    for ahead_s in (0.5, 3.0):
+        hub._ingest(sess, {"t": "data", "t0": now_us() + int(ahead_s * 1e6),
+                           "ch": {"sdp.dp": {"dt": [0, 10_000], "v": [1.0, 2.0], "st": [0, 0]}}})
+    assert sess.drops == 0
+    assert len(core.store.range(key, 0, now_us() + 10**7)) == 4

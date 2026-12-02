@@ -140,7 +140,10 @@ class Formula:
         if not toks:
             raise FormulaError("The formula is empty")
         p = _Parser(toks)
-        self.tree = p.expr()
+        try:
+            self.tree = p.expr()
+        except RecursionError as e:
+            raise FormulaError("The formula is nested too deeply") from e
         if p.peek() is not None:
             raise FormulaError(f"Unexpected '{p.peek()[1]}'")
         self.names = sorted(self._names(self.tree) - set(CONSTANTS))
@@ -157,7 +160,7 @@ class Formula:
             v = self._ev(self.tree, env)
             # e.g. (-1)^0.5 is complex in Python: not a measurement value
             return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else None
-        except (ZeroDivisionError, ValueError, OverflowError, TypeError):
+        except (ZeroDivisionError, ValueError, OverflowError, TypeError, RecursionError):
             return None
 
     def _ev(self, n: Node, env: Mapping[str, float | None]) -> float | None:

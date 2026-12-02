@@ -6,7 +6,11 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 **Nothing has run on the Pi, on a real ESP32 or on the tunnel yet.**
 
 * Node firmware **1.0.0 is released** (GitHub release `fw-v1.0.0`, made on the Releases page);
-  the Pi's download script fetched and verified it.
+  the Pi's download script fetched and verified it. `firmware/VERSION` now pins **1.0.1** (the
+  fixes from the December review): its release `fw-v1.0.1` is made after that pull request is
+  merged; until then apply says the firmware could not be fetched.
+* A review by five separate reviewers (one per area) found about 50 bugs, all fixed with tests
+  where they can run here; what is not a plain bug is collected in [08-ideas.md](08-ideas.md).
 * The first real install, the **demo profile in a Proxmox container**, is being tried
   (2026-12-02). Before that the installer had only run as dry runs.
 
@@ -14,10 +18,10 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 
 | Part | How |
 |---|---|
-| Backend | 84 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, and a full end-to-end run in demo mode with simulated nodes. ruff clean. |
+| Backend | 99 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, and a full end-to-end run in demo mode with simulated nodes. ruff clean. |
 | Frontend | eslint + `tsc` + Vite build clean. Every screen and the main flows were clicked through in headless Chromium against the demo backend at 1920×1080 and 400×860: airspeed/fan control, slider live update, keypad, STOP, plots (pan/zoom/readout), runs, USB export (simulated), PIN, node configure/adopt/flash/OTA (simulated), sequences, formulas, calibration, theme/units. 1 h of 100 Hz data in two plots draws at about 20 ms per frame with 4× CPU slowdown. |
-| Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (57 % of an OTA slot). 1353 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
-| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 25 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
+| Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (57 % of an OTA slot). 1399 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
+| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 29 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
 
 ## On-site checklist (first install)
 

@@ -20,9 +20,11 @@
 #include "codecs.hpp"
 #include "config.hpp"
 #include "json_fmt.hpp"
+#include "json_limits.hpp"
 #include "sample.hpp"
 #include "sha256.hpp"
 #include "simgen.hpp"
+#include "ws_message.hpp"
 
 using namespace wt;
 
@@ -524,6 +526,109 @@ static void test_codecs() {
   CHECK(sdp_decode(f, &dp, &t) == SdpDecode::CrcError);
 }
 
+static void test_ws_message() {
+  using R = MessageAssembler::Result;
+  MessageAssembler a(10);
+  // one frame in one event
+  CHECK(a.feed(1, "{}", 2, 0, 2, true) == R::Complete);
+  CHECK_EQ(a.message(), std::string("{}"));
+  // one frame in two events
+  CHECK(a.feed(1, "[1,", 3, 0, 5, true) == R::Incomplete);
+  CHECK(a.feed(1, "2]", 2, 3, 5, true) == R::Complete);
+  CHECK_EQ(a.message(), std::string("[1,2]"));
+  // a fragmented message: text frame without FIN, then a continuation frame
+  CHECK(a.feed(1, "[3,", 3, 0, 3, false) == R::Incomplete);
+  CHECK(a.feed(0, "4]", 2, 0, 2, true) == R::Complete);
+  CHECK_EQ(a.message(), std::string("[3,4]"));
+
+  // Too large: dropped once, and the rest of the same frame is not a message.
+  CHECK(a.feed(1, "[\"aaaaaaa", 9, 0, 16, true) == R::Incomplete);
+  CHECK(a.feed(1, "aaaa", 4, 9, 16, true) == R::TooLarge);
+  CHECK(a.feed(1, "a\"]", 3, 13, 16, true) == R::Incomplete);  // tail: discarded, not dispatched
+  CHECK(a.feed(1, "{}", 2, 0, 2, true) == R::Complete);         // the next message is fine
+  CHECK_EQ(a.message(), std::string("{}"));
+  // ... also across the continuation frames of a fragmented message
+  CHECK(a.feed(1, "[1,2,3,", 7, 0, 7, false) == R::Incomplete);
+  CHECK(a.feed(0, "4,5,6", 5, 0, 5, false) == R::TooLarge);
+  CHECK(a.feed(0, "7,8", 3, 0, 3, false) == R::Incomplete);
+  CHECK(a.feed(0, "]", 1, 0, 1, true) == R::Incomplete);
+  CHECK(a.feed(0, "{}", 2, 0, 2, true) == R::Incomplete);  // stray continuation: ignored
+  // a message that overflows in its final chunk leaves nothing to discard
+  CHECK(a.feed(1, "[\"aaaaaaaaaaa\"]", 15, 0, 15, true) == R::TooLarge);
+  CHECK(a.feed(1, "[]", 2, 0, 2, true) == R::Complete);
+  // a new connection forgets a partial message
+  CHECK(a.feed(1, "[1,", 3, 0, 5, true) == R::Incomplete);
+  a.reset();
+  CHECK(a.feed(1, "2]", 2, 3, 5, true) == R::Incomplete);
+  // empty messages are not handed on
+  CHECK(a.feed(1, "", 0, 0, 0, true) == R::Incomplete);
+}
+
+// Depth and number of values of a parsed tree (what cJSON recursed and allocated).
+static void tree_shape(const cJSON* o, int depth, int* max_depth, size_t* values) {
+  ++*values;
+  if (!cJSON_IsObject(o) && !cJSON_IsArray(o)) return;
+  if (depth > *max_depth) *max_depth = depth;
+  for (const cJSON* c = o->child; c; c = c->next) tree_shape(c, depth + 1, max_depth, values);
+}
+
+static void test_json_limits() {
+  auto shape = [](const std::string& s) { return json::shape(s.data(), s.size()); };
+  json::Shape s = shape("{\"t\":\"set\",\"v\":{\"aoa.angle\":7.5}}");
+  CHECK_EQ(s.depth, 2);
+  CHECK_EQ(s.values, size_t(4));
+  CHECK_EQ(shape("1").depth, 0);
+  CHECK_EQ(shape("1").values, size_t(1));
+  // brackets, commas and escaped quotes inside strings do not count
+  s = shape("[\"a\\\"[{,\",\"]]]\\\\\",{}]");
+  CHECK_EQ(s.depth, 2);
+  CHECK_EQ(s.values, size_t(5));  // array, 2 strings, {} (+1 for a member it might have)
+
+  // depth: 16 levels pass, 17 do not
+  CHECK(json::within_limits(shape(std::string(16, '[') + std::string(16, ']'))));
+  CHECK(!json::within_limits(shape(std::string(17, '[') + std::string(17, ']'))));
+  CHECK(!json::within_limits(shape(std::string(2000, '{'))));  // unclosed counts as well
+  // many small values (heap): 20 KiB of zeros
+  std::string zeros = "[0";
+  while (zeros.size() < 20 * 1024 - 2) zeros += ",0";
+  zeros += "]";
+  CHECK(!json::within_limits(shape(zeros)));
+
+  // The bound is never below what cJSON really does.
+  for (const char* f : {"fixtures/force_balance.json", "fixtures/pitot.json", "fixtures/large_numbers.json"}) {
+    std::string text = read_file(f);
+    Json j(text);
+    CHECK(j.p != nullptr);
+    int depth = 0;
+    size_t values = 0;
+    tree_shape(j.p, 1, &depth, &values);
+    json::Shape sh = shape(text);
+    CHECK_EQ(sh.depth, depth);
+    CHECK(sh.values >= values);
+  }
+
+  // The largest legitimate message fits with room to spare: a config.set with the
+  // maximum number of components, each with every pin and parameter and a failsafe.
+  std::string comps;
+  for (size_t i = 0; i < kMaxComponents; ++i) {
+    const DriverSpec& d = catalog()[i % catalog().size()];
+    if (!comps.empty()) comps += ",";
+    comps += "{\"id\":\"component_" + std::to_string(i) + "\",\"driver\":\"" + d.driver + "\",\"version\":1,\"pins\":{";
+    for (size_t k = 0; k < d.pins.size(); ++k) comps += (k ? ",\"" : "\"") + d.pins[k].name + "\":21";
+    comps += "},\"params\":{";
+    for (size_t k = 0; k < d.params.size(); ++k) comps += (k ? ",\"" : "\"") + d.params[k].name + "\":1";
+    comps += "},\"uses\":{\"bus\":\"i2c\"},\"failsafe\":{\"timeout_ms\":1000,\"action\":\"value\",\"value\":0}}";
+  }
+  std::string cmd = "{\"t\":\"cmd\",\"id\":12345,\"op\":\"config.set\",\"args\":{\"config\":{\"schema\":1,"
+                    "\"name\":\"Force balance\",\"batch_ms\":100,\"components\":[" + comps + "]}}}";
+  json::Shape big = shape(cmd);
+  CHECK(json::within_limits(big));
+  CHECK(big.depth <= 6);
+  CHECK(big.values * 2 <= json::kMaxValues);
+  Json parsed(cmd);
+  CHECK(parsed.p != nullptr);
+}
+
 static void test_simgen() {
   SimGen s(SimGen::Wave::Sine, 2, 1, 4, 0);
   CHECK(std::fabs(s.value(1.0) - 3.0) < 1e-9);
@@ -566,6 +671,7 @@ int main(int argc, char** argv) {
       {"ring", test_ring},               {"batch", test_batch},
       {"lease", test_lease},             {"actuator_math", test_actuator_math},
       {"codecs", test_codecs},           {"simgen", test_simgen},
+      {"ws_message", test_ws_message},   {"json_limits", test_json_limits},
   };
   for (auto& t : tests) {
     int before = g_failures;

@@ -38,6 +38,7 @@ config or template.
   * The node reconnects with backoff: 1 s, 2 s, 5 s, then every 10 s.
   * Actuator failsafes ([below](#actuators-and-safety)) do not depend on reconnect timing.
 * Maximum message size: 16 KiB. The node splits larger data batches.
+* Messages to the node nest at most 16 levels deep and hold at most 1024 values; the node ignores larger ones before parsing them (a full config needs 6 levels and fewer than 300 values).
 
 ## Message envelope
 
@@ -219,6 +220,7 @@ when a batch fills up:
   * `disable`: stop driving the output.
 
   The node then emits `event` `actuator.failsafe`. A new `set` resumes normal operation.
+* Setpoints count only within a session: a `set` that reaches the node before it has handled `welcome` is ignored (the next one is applied).
 * The fan is **not** a node actuator: it is driven directly by the Pi. Node actuators are things like the AoA servo or future steppers.
 
 ## OTA update

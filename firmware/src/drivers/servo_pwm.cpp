@@ -94,7 +94,7 @@ class ServoPwm : public Driver {
     return true;
   }
 
-  void actuate(int64_t now_us, float dt_s) override {
+  void actuate(int64_t mono_us, int64_t unix_us, float dt_s) override {
     if (driving_) {
       float next = rate_limit(pos_, target_, rate_, dt_s);
       if (next != pos_) {
@@ -102,9 +102,9 @@ class ServoPwm : public Driver {
         write();
       }
     }
-    if (now_us - last_report_ >= kReportUs) {
-      last_report_ = now_us;
-      push(cmd_, {now_us, driving_ ? pos_ : NAN, kStOk});
+    if (mono_us - last_report_ >= kReportUs) {
+      last_report_ = mono_us;
+      push(cmd_, {unix_us, driving_ ? pos_ : NAN, kStOk});
     }
   }
 

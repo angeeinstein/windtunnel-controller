@@ -139,16 +139,16 @@ std::string name() {
   return g_name;
 }
 
-void set_from_command(double id, const cJSON* config) {
+void set_from_command(const link::ReplyTo& re, const cJSON* config) {
   if (!cJSON_IsObject(config)) {
-    link::reply_error(id, Status::Error(err::kInvalidArgs, "args.config must be an object"));
+    link::reply_error(re, Status::Error(err::kInvalidArgs, "args.config must be an object"));
     return;
   }
   Outcome o = apply(config);
   if (!o.status.ok()) {
-    link::reply_error(id, o.status, issues_to_json(o.errors));
+    link::reply_error(re, o.status, issues_to_json(o.errors));
   } else {
-    link::reply_ok(id, result_json(o));
+    link::reply_ok(re, result_json(o));
   }
   if (o.changed || !o.status.ok()) emit_applied(o);
 }

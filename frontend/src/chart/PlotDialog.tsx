@@ -1,6 +1,7 @@
 /* Full-screen plot (mockup WT.openChart): channel picker, the chart, statistics of the visible
    range, export of the visible range. */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api/client';
 import { Icon } from '../lib/icons';
 import { chanUnit, fmt } from '../lib/format';
 import { seriesStore } from '../store/series';
@@ -10,6 +11,14 @@ import { openOverlay, type Close } from '../ui/overlay-store';
 import { ChartPanel } from './ChartPanel';
 import type { TimeChart } from './TimeChart';
 import { openExport } from '../views/ExportDialog';
+
+interface ExactStats {
+  n: number;
+  mean: number | null;
+  sd: number | null;
+  min: number | null;
+  max: number | null;
+}
 
 export function openPlot(keys: string[], range?: [number, number] | null, span?: number): void {
   openOverlay((close) => <PlotDialog close={close} keys={keys} range={range ?? null} span={span ?? 120} />);
@@ -61,6 +70,41 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
   const c = chart.current;
   const t1 = c ? c.end() : 0;
   const t0 = c ? c.start() : 0;
+
+  // Older data is held as bucket means, whose spread is far smaller than the samples' own: for
+  // channels whose visible range includes such buckets the statistics come from the tunnel
+  // computer, over every stored sample (at most every 5 s while the view moves). Results are
+  // shown only for the range they were computed for (within 2 % of the span, so a live view that
+  // moves on keeps them between requests); otherwise "…".
+  const approxKeys = c ? sel.filter((k) => seriesStore.get(k).stats(t0, t1).approx) : [];
+  const us0 = Math.round(t0 * 1e6);
+  const us1 = Math.round(t1 * 1e6);
+  const want = approxKeys.length ? `${approxKeys.join(',')}|${us0}|${us1}` : '';
+  const [exact, setExact] = useState<{ t0: number; t1: number; stats: Record<string, ExactStats> | null } | null>(null);
+  const lastFetch = useRef(0);
+  const seq = useRef(0);
+  useEffect(() => {
+    if (!want) return;
+    const [ch, a, b] = want.split('|');
+    const wait = Math.max(400, lastFetch.current + 5000 - Date.now());
+    const tm = window.setTimeout(() => {
+      lastFetch.current = Date.now();
+      const mine = ++seq.current;
+      void api
+        .get('/api/stats', { query: { ch, t0: Number(a), t1: Number(b) } })
+        .then((r) => {
+          // an older request that answers late must not replace a newer result
+          if (mine === seq.current) setExact({ t0: Number(a), t1: Number(b), stats: (r as { stats: Record<string, ExactStats> }).stats });
+        })
+        .catch(() => {
+          if (mine === seq.current) setExact({ t0: Number(a), t1: Number(b), stats: null }); // shown as "—"
+        });
+    }, wait);
+    return () => window.clearTimeout(tm);
+  }, [want]);
+  // A live view moves on by up to one refresh (5 s at each end) before the next result arrives.
+  const tolerance = 0.02 * Math.max(1, us1 - us0) + (c?.live ? 12e6 : 0);
+  const exactFits = !!exact && Math.abs(exact.t0 - us0) + Math.abs(exact.t1 - us1) <= tolerance;
 
   return (
     <Modal
@@ -125,19 +169,23 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
                 const ch = channels[k];
                 const { unit, factor } = chanUnit(ch);
                 const dig = ch?.digits ?? 2;
-                const x = c ? seriesStore.get(k).stats(t0, t1) : null;
-                const ap = x?.approx ? '≈ ' : '';
+                const local = c ? seriesStore.get(k).stats(t0, t1) : null;
+                const failed = !!local?.approx && exactFits && exact?.stats === null;
+                const ex = local?.approx && exactFits ? exact?.stats?.[k] : undefined;
+                // exact numbers, or "…" while they are computed (never the buckets' spread)
+                const x = local && !local.approx ? local : ex && ex.n ? { ...ex, mean: ex.mean!, sd: ex.sd!, min: ex.min!, max: ex.max! } : null;
+                const waiting = !!local?.approx && !ex && !failed;
                 return (
                   <tr key={k}>
                     <td>
                       <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: '50%', background: `var(${ch?.color || '--muted'})`, marginRight: 8 }} />
                       {ch?.label ?? k} <span className="muted">{unit}</span>
                     </td>
-                    <td className="r num">{x && x.n ? ap + fmt(x.mean * factor, dig) : '—'}</td>
-                    <td className="r num">{x && x.n ? ap + fmt(x.sd * factor, dig + 1) : '—'}</td>
-                    <td className="r num">{x && x.n ? fmt(x.min * factor, dig) : '—'}</td>
-                    <td className="r num">{x && x.n ? fmt(x.max * factor, dig) : '—'}</td>
-                    <td className="r num">{x ? (x.approx ? `${x.n} bins` : x.n) : '—'}</td>
+                    <td className="r num">{x && x.n ? fmt(x.mean * factor, dig) : waiting ? '…' : '—'}</td>
+                    <td className="r num">{x && x.n ? fmt(x.sd * factor, dig + 1) : waiting ? '…' : '—'}</td>
+                    <td className="r num">{x && x.n ? fmt(x.min * factor, dig) : waiting ? '…' : '—'}</td>
+                    <td className="r num">{x && x.n ? fmt(x.max * factor, dig) : waiting ? '…' : '—'}</td>
+                    <td className="r num">{x ? x.n : waiting ? '…' : '—'}</td>
                   </tr>
                 );
               })}
@@ -145,8 +193,8 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
           </table>
         </div>
         <div className="muted" style={{ fontSize: 14 }}>
-          Drag to move through time · pinch or mouse wheel to zoom · tap for values · double-tap to return to live. Statistics are for the visible time range
-          {sel.some((k) => c && seriesStore.get(k).stats(t0, t1).approx) ? '; ≈ marks values computed from stored averages (older data)' : ''}.
+          Drag to move through time · pinch or mouse wheel to zoom · tap for values · double-tap to return to live. Statistics are for every sample in the
+          visible time range.
         </div>
       </div>
     </Modal>

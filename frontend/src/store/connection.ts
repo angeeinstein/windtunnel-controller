@@ -7,6 +7,10 @@ import { emitEvent, live, setChannels, setConn, setLive } from './live';
 import { seriesStore } from './series';
 
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
+/** The server sends a state frame 10 times a second. Without any message for this long the link
+    is stuck (a socket can stay open while nothing arrives): reconnect rather than show frozen
+    values as live. */
+const STALL_MS = 3000;
 
 class Connection {
   private ws: WebSocket | null = null;
@@ -17,12 +21,26 @@ class Connection {
   private started = false;
   private channelTimer = 0;
   private version: string | null = null;
+  private lastMsg = 0;
+  private lastTick = 0;
+  private stallTimer: number | undefined;
 
   start(): void {
     if (this.started) return;
     this.started = true;
     this.connect();
     this.pingTimer = window.setInterval(() => this.send({ t: 'ping' }), 10_000);
+    this.stallTimer = window.setInterval(() => {
+      const now = Date.now();
+      // This check itself came late (the page was busy, or asleep): messages that arrived
+      // meanwhile may still be queued behind it, so it cannot tell a stall. Start counting anew.
+      if (now - this.lastTick > 2000) this.lastMsg = now;
+      this.lastTick = now;
+      if (this.ws?.readyState === WebSocket.OPEN && now - this.lastMsg > STALL_MS && document.visibilityState === 'visible') {
+        setConn('closed');
+        this.reconnectNow();
+      }
+    }, 1000);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && (!this.ws || this.ws.readyState > 1)) this.reconnectNow();
     });
@@ -32,6 +50,7 @@ class Connection {
     this.started = false;
     window.clearTimeout(this.timer);
     window.clearInterval(this.pingTimer);
+    window.clearInterval(this.stallTimer);
     this.ws?.close();
   }
 
@@ -71,8 +90,10 @@ class Connection {
     if (live().conn !== 'open') setConn('connecting');
     ws.onopen = () => {
       this.attempt = 0;
+      this.lastMsg = Date.now();
     };
     ws.onmessage = (ev) => {
+      this.lastMsg = Date.now();
       let msg: ServerMsg;
       try {
         msg = JSON.parse(ev.data as string) as ServerMsg;

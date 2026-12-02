@@ -1,10 +1,12 @@
 #include "node_status.hpp"
 
 #include <atomic>
+#include <mutex>
 
 #include "clock.hpp"
 #include "components.hpp"
 #include "config_service.hpp"
+#include "driver.hpp"
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_task_wdt.h"
@@ -48,23 +50,37 @@ constexpr int64_t kStateEveryUs = 5000000;
 constexpr int64_t kStateMinGapUs = 250000;
 
 int g_led = -1;
-std::atomic<bool> g_led_enabled{false};
+// The LED pin may be handed to a component (gpio_out on GPIO 2, say). The
+// status task checks and writes under this lock, and the hand-over takes it,
+// so once led_enable(false) has returned the status task no longer touches
+// the pin.
+std::mutex g_led_mu;
+bool g_led_enabled = false;  // guarded by g_led_mu
+bool g_led_on = false;       // guarded by g_led_mu
 std::atomic<bool> g_dirty{true};
 std::atomic<int64_t> g_identify_until{0};
 
+int led_level(bool on) { return (on != kLedActiveLow) ? 1 : 0; }
+
 void led_set(bool on) {
-  if (g_led_enabled) gpio_set_level(gpio_num_t(g_led), (on != kLedActiveLow) ? 1 : 0);
+  std::lock_guard<std::mutex> l(g_led_mu);
+  g_led_on = on;
+  if (g_led_enabled) gpio_set_level(gpio_num_t(g_led), led_level(on));
 }
 
 void led_enable(bool en) {
   if (g_led < 0) return;
+  std::lock_guard<std::mutex> l(g_led_mu);
   if (en && !g_led_enabled) {
-    gpio_reset_pin(gpio_num_t(g_led));
-    gpio_set_direction(gpio_num_t(g_led), GPIO_MODE_OUTPUT);
+    gpio_set_level(gpio_num_t(g_led), led_level(g_led_on));  // level first, then drive
+    gpio_config_t c = {};
+    c.pin_bit_mask = 1ULL << g_led;
+    c.mode = GPIO_MODE_OUTPUT;  // no pulls
+    gpio_config(&c);
     g_led_enabled = true;
   } else if (!en && g_led_enabled) {
     g_led_enabled = false;
-    gpio_reset_pin(gpio_num_t(g_led));
+    release_pin(g_led);  // floating, like any released pin (gpio_reset_pin would pull it up)
   }
 }
 

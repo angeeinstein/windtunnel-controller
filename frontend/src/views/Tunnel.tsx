@@ -1,13 +1,14 @@
 /* Tunnel screen (mockup WT.views.tunnel): fan control column, two live plots, value cards. */
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api, errorMessage } from '../api/client';
-import type { ControllerStateName } from '../api/models';
+import type { ControllerStateName, SequenceStatus } from '../api/models';
 import { ChartPanel } from '../chart/ChartPanel';
 import { openPlot } from '../chart/PlotDialog';
 import { loadSources, nodeDown } from '../lib/channels';
 import { chanUnit, dur, fmt, time, vback, vconv, vunit } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
+import { isProgramRun, pauseProgram, stepText, stopProgram } from '../lib/program';
 import { connection } from '../store/connection';
 import { serverNow, setLive, useLive } from '../store/live';
 import { confirmDialog, keypad } from '../ui/dialogs';
@@ -56,19 +57,27 @@ export function TunnelView() {
 // ---------------------------------------------------------------- fan control
 function FanControl() {
   const control = useLive((s) => s.control)!;
+  // Without the live link the shown state may be old: nothing starts or changes the fan then
+  // (the header STOP and "Stop fan" still try).
+  const online = useLive((s) => s.conn === 'open');
+  // a running program sets the target itself: the setpoint controls are locked meanwhile
+  const program = useLive((s) => s.sequence);
+  const locked = !!program;
   const [localMode, setLocalMode] = useState<UiMode>(savedMode);
   const mode: UiMode = control.mode === 'stopped' ? localMode : control.mode;
   const air = mode === 'airspeed';
   const kmh = vunit() === 'km/h';
-  // value the operator is setting, shown until the server has taken it over
-  const [pending, setPending] = useState<{ v: number; at: number } | null>(null);
+  // value the operator is setting (m/s or %), shown until the server has taken it over
+  const [pending, setPending] = useState<{ si: number; at: number } | null>(null);
   const lastSend = useRef(0);
   const sendTimer = useRef<number | undefined>(undefined);
   const saveTimer = useRef<number | undefined>(undefined);
 
-  const server = air ? vconv(control.target) : control.manual;
+  const server = air ? control.target : control.manual;
   const now = Date.now();
-  const cur = pending && (now - pending.at < 1500 || Math.abs(pending.v - server) > 1e-6 && now - pending.at < 3000) ? pending.v : server;
+  const curSi = pending && (now - pending.at < 1500 || (Math.abs(pending.si - server) > 1e-6 && now - pending.at < 3000)) ? pending.si : server;
+  // shown in the selected unit; everything kept is in m/s, so a unit change shows at once
+  const cur = air ? vconv(curSi) : curSi;
 
   const vmax = air ? vconv(control.max_airspeed) : 100;
   const step = air ? (kmh ? 0.5 : 0.1) : 1;
@@ -98,15 +107,26 @@ function FanControl() {
     if (delay) saveTimer.current = window.setTimeout(put, delay);
     else put();
   };
-  const toSi = (v: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, vback(v))) * 100) / 100 : Math.round(Math.min(100, Math.max(0, v))));
-  const setVal = (v: number) => {
-    const si = toSi(v);
-    setPending({ v: air ? vconv(si) : si, at: Date.now() });
+  /** m/s (or %) within the limits, from m/s (or %). */
+  const clampSi = (si: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, si)) * 100) / 100 : Math.round(Math.min(100, Math.max(0, si))));
+  /** From a value shown on screen (the selected unit, or %). */
+  const toSi = (v: number) => clampSi(air ? vback(v) : v);
+  // A keypad opened (or a drag begun) before a program started must not change its target.
+  const programRuns = () => {
+    if (!useLive.getState().sequence) return false;
+    toast('A program is running: it sets the airspeed. Stop the program first.', 'err');
+    return true;
+  };
+  const setSi = (si: number) => {
+    if (programRuns()) return;
+    si = clampSi(si);
+    setPending({ si, at: Date.now() });
     save(si);
   };
   const drag = (v: number) => {
+    if (useLive.getState().sequence) return;
     const si = toSi(v);
-    setPending({ v, at: Date.now() });
+    setPending({ si, at: Date.now() });
     sendLive(si);
     save(si, 400);
   };
@@ -142,32 +162,32 @@ function FanControl() {
         </span>
       </div>
       <div className="pb">
+        {program ? <ProgramStrip program={program} /> : null}
         <div className="seg" role="group" aria-label="Control mode">
-          <button className={air ? 'on' : ''} onClick={() => switchMode('airspeed')}>
+          <button className={air ? 'on' : ''} disabled={locked || !online} onClick={() => switchMode('airspeed')}>
             Airspeed
           </button>
-          <button className={!air ? 'on' : ''} onClick={() => switchMode('manual')}>
+          <button className={!air ? 'on' : ''} disabled={locked || !online} onClick={() => switchMode('manual')}>
             Fan power
           </button>
         </div>
         <div>
           <div className="label">{air ? 'Target airspeed' : 'Fan power (open loop)'}</div>
           <div
-            className="target"
-            tabIndex={0}
+            className={`target ${locked ? 'locked' : ''}`}
+            tabIndex={locked ? -1 : 0}
             role="button"
             aria-label="Enter value"
+            aria-disabled={locked || !online}
             data-testid="target"
             onClick={() =>
-              keypad({
-                title: air ? 'Target airspeed' : 'Fan power',
-                unit: air ? vunit() : '%',
-                value: cur,
-                min: 0,
-                max: air ? Math.round(vmax) : 100,
-                dig: air ? 1 : 0,
-                onOk: setVal,
-              })
+              online &&
+              !locked &&
+              keypad(
+                air
+                  ? { title: 'Target airspeed', speed: true, value: curSi, min: 0, max: control.max_airspeed, dig: 1, onOk: setSi }
+                  : { title: 'Fan power', unit: '%', value: curSi, min: 0, max: 100, dig: 0, onOk: setSi },
+              )
             }
             onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLElement).click()}
           >
@@ -175,9 +195,11 @@ function FanControl() {
               {fmt(cur, air ? 1 : 0)}
             </span>
             <span className="u">{air ? vunit() : '%'}</span>
-            <span className="e">
-              <Icon name="edit" />
-            </span>
+            {locked ? null : (
+              <span className="e">
+                <Icon name="edit" />
+              </span>
+            )}
           </div>
         </div>
         <div>
@@ -190,6 +212,7 @@ function FanControl() {
             max={vmax}
             step={step}
             value={cur}
+            disabled={locked || !online}
             style={{ '--p': `${p}%` } as CSSProperties}
             onChange={(e) => drag(Number(e.target.value))}
           />
@@ -203,7 +226,7 @@ function FanControl() {
         </div>
         <div className="steps">
           {steps.map((d) => (
-            <button key={d} className="btn" onClick={() => setVal(cur + d)}>
+            <button key={d} className="btn" disabled={locked || !online} onClick={() => setSi(toSi(cur + d))}>
               {d > 0 ? '+' : '−'}
               {fmt(Math.abs(d), Math.abs(d) < 1 ? 1 : 0)}
             </button>
@@ -212,7 +235,7 @@ function FanControl() {
         <div className="runrow">
           <button
             className="btn go lg"
-            disabled={running || !!control.hold}
+            disabled={running || !!control.hold || !online}
             title={control.hold ? `${control.hold}…` : undefined}
             onClick={() =>
               void api.post('/api/control/start', { body: { mode } }).then((c) => {
@@ -247,6 +270,40 @@ function FanControl() {
         </div>
       </div>
     </section>
+  );
+}
+
+/** The running program on the fan control panel: what it does now, pause and stop. */
+function ProgramStrip({ program: p }: { program: SequenceStatus }) {
+  const left = Math.max(0, p.total - p.elapsed);
+  return (
+    <div className="progstrip" data-testid="program-strip">
+      <div role="status">
+        Program <b>{p.name}</b> · step {p.index + 1} of {p.steps} · {stepText(p.step)}
+        {p.paused ? (
+          <>
+            {' '}
+            <span className="pill warn">paused</span>
+          </>
+        ) : null}
+      </div>
+      <div className="bar" aria-hidden="true">
+        <i style={{ width: `${Math.min(100, (p.elapsed / (p.total || 1)) * 100)}%` }} />
+      </div>
+      <div className="muted num" style={{ fontSize: 14 }}>
+        {dur(left)} left. The program sets the airspeed, so the controls below are locked until it ends or you stop it.
+      </div>
+      <div className="runrow">
+        <button className="btn" onClick={() => pauseProgram(!p.paused)}>
+          <Icon name={p.paused ? 'play' : 'pause'} />
+          {p.paused ? 'Resume' : 'Pause'}
+        </button>
+        <button className="btn danger" onClick={stopProgram}>
+          <Icon name="stop" />
+          Stop program
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -319,6 +376,7 @@ function NowPanel() {
 // ---------------------------------------------------------------- measurement
 function Measurement() {
   const run = useLive((s) => s.run);
+  const program = useLive((s) => s.sequence);
   const control = useLive((s) => s.control)!;
   const aoa = useLive((s) => s.constants?.aoa);
   const now = useNow(1000);
@@ -359,18 +417,27 @@ function Measurement() {
                   since {time(run.t0 / 1e6)} · {dur((now + useLive.getState().clockOffset) / 1000 - run.t0 / 1e6)}
                 </div>
               </div>
-              <button
-                className="btn"
-                onClick={() =>
-                  void api.post('/api/runs/end').then(() => {
-                    setLive({ run: null });
-                    toast('Run saved');
-                  }, fail)
-                }
-              >
-                <Icon name="stop" />
-                End run
-              </button>
+              {isProgramRun(run, program) ? (
+                // the program's own run: it ends with the program (Stop program above)
+                <span className="muted" style={{ fontSize: 14, textAlign: 'right' }}>
+                  Ends with
+                  <br />
+                  the program
+                </span>
+              ) : (
+                <button
+                  className="btn"
+                  onClick={() =>
+                    void api.post('/api/runs/end').then(() => {
+                      setLive({ run: null });
+                      toast('Run saved');
+                    }, fail)
+                  }
+                >
+                  <Icon name="stop" />
+                  End run
+                </button>
+              )}
             </div>
           ) : (
             <button

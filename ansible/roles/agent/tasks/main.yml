@@ -73,6 +73,7 @@
       WT_ADMIN_USER={{ wt_user }}
       WT_PROFILE={{ wt_profile }}
       WT_ESPTOOL=/opt/windtunnel/agent/venv/bin/esptool
+      WT_FIRMWARE_DIR=/var/lib/windtunnel-firmware
     mode: "0644"
   notify: Restart the agent
 

@@ -21,7 +21,8 @@ safe: install, update and repair are the same step. Recorded data lives in
 | Agent | `/opt/windtunnel/agent/` | Service `windtunnel-agent.service` (root), socket `/run/windtunnel-agent/agent.sock` |
 | Settings for the backend | `/etc/windtunnel/config.toml` | Written by apply; change `config/local.yml` instead |
 | Secrets | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`; made once; `./windtunnel info` shows the passphrase |
-| Data | `/var/lib/windtunnel/` | Database, node firmware images (`firmware/<version>/`) |
+| Data | `/var/lib/windtunnel/` | Database and everything else the backend records. Owner `windtunnel`; nothing running as root writes in there. |
+| Node firmware | `/var/lib/windtunnel-firmware/<version>/` | Downloaded by apply (as root); the backend reads and serves it |
 | Agent jobs | `/var/lib/windtunnel-agent/jobs/` | Record and log of every update, repair and flash |
 
 The roles (in `ansible/roles/`) and which profile uses them:
@@ -154,7 +155,13 @@ the installer as that user (not root).
   UI offers to update the nodes over the air.
 
 Only one update, repair or setup runs at a time, whether it was started in a terminal
-or from the UI. A second one says so and stops.
+or from the UI. A second one says so and stops. The UI also refuses to start one (or a
+restart) while a node is being flashed.
+
+If an apply fails halfway (often: no internet for a download), the running version
+stays as it was where possible: downloads and the web UI build come before anything is
+copied into place. Whatever was already changed is still restarted, so a Repair after
+the cause is fixed finishes the job.
 
 ## Rolling back
 
@@ -165,10 +172,12 @@ active before the last update and applies it. The checkout is then not on a bran
 * `./windtunnel update` returns to the newest version of the branch;
 * `./windtunnel rollback` again returns to where the rollback started.
 
-Rolling back changes the software only. Recorded data stays; if the newer version
-had already changed the database layout, the older one may not read it (see the
-backend's migration notes). Older node firmware versions are kept in
-`/var/lib/windtunnel/firmware/`, so the nodes can be rolled back from the UI too.
+Rolling back changes the software only. Recorded data stays. If the newer version
+had already changed the database layout, the older backend refuses to start on it
+rather than write into a layout it does not know: the System screen is then not
+reachable, `./windtunnel logs` says so, and `./windtunnel update` brings the newer
+version back. Older node firmware versions are kept in
+`/var/lib/windtunnel-firmware/`, so the nodes can be rolled back from the UI too.
 
 ## The agent
 
@@ -184,14 +193,15 @@ argument; nothing is passed through a shell.
 | `uplink.status`, `uplink.list`, `uplink.join`, `uplink.forget` | The internet uplink: state (none, connected, internet), saved and visible networks of the USB Wi-Fi stick |
 | `ap.get`, `ap.set`, `ap.confirm` | The access point's name, passphrase and channel (undone after 3 minutes unless confirmed) |
 | `usb.list`, `usb.mount`, `usb.eject` | USB sticks for the export (FAT32, exFAT, NTFS), mounted at `/run/windtunnel/usb/<label>` for the backend |
-| `serial.list`, `serial.flash` | Nodes plugged into the Pi's USB; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job, with images from `/var/lib/windtunnel/` only |
+| `serial.list`, `serial.flash` | Nodes plugged into the Pi's USB; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job. Images come only from `/var/lib/windtunnel-firmware/` or are files the backend made in `/var/lib/windtunnel/` (the provisioning image); links are not followed, and esptool gets copies the agent made first. |
 | `time.set` | Sets the clock by hand, only while it is not synchronised |
 | `system.reboot`, `system.shutdown` | 3 seconds later, so the answer still reaches the UI |
 | `job.status`, `job.log`, `job.list` | Progress and log of jobs |
 
-**Jobs** (updates, repairs, rollbacks, flashing) run in their own transient systemd
-unit `windtunnel-job-<id>`, so they keep running when the backend and the agent
-restart during an update. Their record and log are in `/var/lib/windtunnel-agent/jobs/`
+**Jobs** (updates, repairs, rollbacks, flashing) run one at a time, each in its own
+transient systemd unit `windtunnel-job-<id>`, so they keep running when the backend and
+the agent restart during an update. While one runs, the agent refuses another job and
+a restart or shutdown. Their record and log are in `/var/lib/windtunnel-agent/jobs/`
 (the newest 30 are kept).
 
 For testing on the machine: `sudo python3 /opt/windtunnel/agent/windtunnel_agent.py call ping`

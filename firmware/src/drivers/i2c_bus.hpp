@@ -19,6 +19,7 @@ class I2cBus : public Driver {
 
  private:
   i2c_master_bus_handle_t bus_ = nullptr;
+  int sda_ = -1, scl_ = -1;  // claimed pins, -1 when none
   uint32_t freq_hz_ = 400000;
 };
 

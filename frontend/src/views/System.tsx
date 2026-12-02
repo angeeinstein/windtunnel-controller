@@ -7,9 +7,9 @@ import { uplinkName } from '../ui/uplink';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { setLive, useLive } from '../store/live';
-import { adminAction, changePin, confirmDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
+import { adminAction, changePin, confirmDialog, infoDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 
@@ -80,13 +80,45 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
       }
     }, 'Checking for updates needs the admin PIN.');
 
-  const runJob = (path: '/api/system/update/install' | '/api/system/rollback' | '/api/system/repair', why: string) =>
-    adminAction(async () => {
-      const j: Job = await api.post(path);
-      useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
-      setFullLog(null);
-      setJobId(j.id);
+  /** Install, Repair and Roll back restart the tunnel software, which stops the fan and ends an
+      open run: refused while the fan or a program runs, confirmed otherwise. */
+  const runJob = (kind: JobKind) => {
+    const [title, text, ok, path, why] = JOBS[kind];
+    requireAdmin(() => {
+      const blocked = restartBlocked();
+      if (blocked) {
+        infoDialog(title, blocked);
+        return;
+      }
+      const run = useLive.getState().run;
+      confirmDialog(
+        title,
+        <>
+          {text}
+          {run ? (
+            <>
+              {' '}
+              <b>The run “{run.name}” ends.</b>
+            </>
+          ) : null}
+        </>,
+        ok,
+        () => {
+          const now = restartBlocked();
+          if (now) {
+            infoDialog(title, now);
+            return;
+          }
+          adminAction(async () => {
+            const j: Job = await api.post(path);
+            useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
+            setFullLog(null);
+            setJobId(j.id);
+          }, why);
+        },
+      );
     }, why);
+  };
 
   const v = sys?.version;
   const log = fullLog ?? job?.log ?? [];
@@ -155,7 +187,7 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
           <button
             className="btn pri"
             disabled={!upd?.behind || job?.state === 'running'}
-            onClick={() => runJob('/api/system/update/install', 'Installing updates needs the admin PIN.')}
+            onClick={() => runJob('install')}
           >
             <Icon name="lock" />
             Install update
@@ -163,23 +195,12 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
           <button
             className="btn"
             disabled={job?.state === 'running'}
-            onClick={() =>
-              requireAdmin(
-                () =>
-                  confirmDialog(
-                    'Roll back',
-                    'Returns to the version that was installed before the last update and applies it. Measurement data and settings stay.',
-                    'Roll back',
-                    () => runJob('/api/system/rollback', 'Rolling back needs the admin PIN.'),
-                  ),
-                'Rolling back needs the admin PIN.',
-              )
-            }
+            onClick={() => runJob('rollback')}
           >
             <Icon name="lock" />
             Roll back
           </button>
-          <button className="btn" disabled={job?.state === 'running'} onClick={() => runJob('/api/system/repair', 'Repair needs the admin PIN.')}>
+          <button className="btn" disabled={job?.state === 'running'} onClick={() => runJob('repair')}>
             <Icon name="lock" />
             Repair
           </button>
@@ -195,6 +216,29 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
       </div>
     </section>
   );
+}
+
+type JobKind = 'install' | 'repair' | 'rollback';
+type JobPath = '/api/system/update/install' | '/api/system/repair' | '/api/system/rollback';
+const RESTART = 'The tunnel software restarts at the end; the screens reconnect by themselves. Measurement data and settings stay.';
+const JOBS: Record<JobKind, [title: string, text: string, ok: string, path: JobPath, why: string]> = {
+  install: ['Install update', `Installs the update. ${RESTART}`, 'Install', '/api/system/update/install', 'Installing updates needs the admin PIN.'],
+  repair: ['Repair', `Sets up the installed version again, as the installer does. ${RESTART}`, 'Repair', '/api/system/repair', 'Repair needs the admin PIN.'],
+  rollback: [
+    'Roll back',
+    `Returns to the version that was installed before the last update and applies it. ${RESTART}`,
+    'Roll back',
+    '/api/system/rollback',
+    'Rolling back needs the admin PIN.',
+  ],
+};
+
+/** Why the tunnel software must not restart now, or null. */
+function restartBlocked(): string | null {
+  const { control, sequence } = useLive.getState();
+  if (sequence) return `Stop the program “${sequence.name}” first: the tunnel software restarts, and that stops the fan in the middle of the program.`;
+  if (control && control.mode !== 'stopped') return 'Stop the fan first: the tunnel software restarts, and that stops the fan.';
+  return null;
 }
 
 function NetworkPanel({ net, reload }: { net: NetworkInfo | null; reload: () => void }) {
@@ -303,14 +347,17 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
       onDone();
       toast('New network settings kept');
     }, 'Changing the network needs the admin PIN.');
+  const dismiss = useDismiss(close);
+  const changed = revert === null && (ssid !== net.ap.ssid || psk !== '' || channel !== net.ap.channel);
   return (
     <Modal
       title="Tunnel network"
       close={close}
+      unsaved={changed ? 'Discard the network settings you entered?' : null}
       footer={
         revert === null ? (
           <>
-            <button className="btn" onClick={close}>
+            <button className="btn" onClick={dismiss}>
               Cancel
             </button>
             <button className="btn pri" disabled={!ssid.trim() || psk.length < 8} onClick={apply}>
@@ -381,12 +428,14 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
     setSaved(n.saved);
     onDone();
   };
+  const dismiss = useDismiss(close);
   return (
     <Modal
       title="Internet uplink"
       close={close}
+      unsaved={ssid.trim() || psk ? 'Discard the network you typed? It has not been added.' : null}
       footer={
-        <button className="btn pri" onClick={close}>
+        <button className="btn pri" onClick={dismiss}>
           Close
         </button>
       }
@@ -556,6 +605,7 @@ function TimeDialog({ close }: { close: Close }) {
     <Modal
       title="Set time by hand"
       close={close}
+      form
       footer={
         <>
           <button className="btn" onClick={close}>

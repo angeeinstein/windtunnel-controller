@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import heapq
 import json
 import logging
+import math
 import queue
 import shutil
 import sqlite3
@@ -59,8 +61,17 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+class SchemaTooNew(RuntimeError):
+    pass
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > len(SCHEMA):
+        # e.g. after a rollback over a database change: this code does not know the newer tables
+        # and would write into them blindly. Nothing is changed; the newer version reads it again.
+        raise SchemaTooNew(f"The database was written by a newer version (database version {version}, this "
+                           f"version knows up to {len(SCHEMA)}). Go back to the newer version: ./windtunnel update")
     if version and conn.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
         # A database made without incremental auto-vacuum is converted once. VACUUM can only
         # change the setting outside WAL mode.
@@ -86,6 +97,18 @@ class Database:
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self.lock:
             return self.conn.execute(sql, tuple(params))
+
+    def atomic(self, statements: list[tuple[str, Iterable[Any]]]) -> None:
+        """Several statements as one transaction: all of them or none (e.g. on a power cut)."""
+        with self.lock:
+            self.conn.execute("BEGIN")
+            try:
+                for sql, params in statements:
+                    self.conn.execute(sql, tuple(params))
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+            self.conn.execute("COMMIT")
 
     def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
         with self.lock:
@@ -169,18 +192,36 @@ class Database:
             "AND st IN (0,1) GROUP BY b ORDER BY b", (bucket, bucket, cid, t0, t1))
         return [(r[0] + bucket // 2, r[1], r[2], r[3]) for r in rows]
 
+    def stats(self, key: str, t0: int, t1: int) -> dict:
+        """Count, mean, standard deviation, min and max of the stored valid values in [t0, t1]."""
+        cid = self._channel_ids.get(key)
+        if cid is None:
+            return {"n": 0, "mean": None, "sd": None, "min": None, "max": None}
+        n, mean, mean2, mn, mx = self.read(
+            "SELECT COUNT(v), AVG(v), AVG(v*v), MIN(v), MAX(v) FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? "
+            "AND st IN (0,1) AND v IS NOT NULL", (cid, t0, t1))[0]
+        sd = math.sqrt(max(0.0, mean2 - mean * mean)) if n else None
+        return {"n": n, "mean": mean, "sd": sd, "min": mn, "max": mx}
+
     def samples(self, keys: list[str], t0: int, t1: int) -> Iterable[tuple[str, int, float | None, int]]:
         ids = {self._channel_ids[k]: k for k in keys if k in self._channel_ids}
         if not ids:
             return []
-        # A dedicated read connection so long exports never hold the shared lock.
+        # A dedicated read connection so long exports never hold the shared lock. One cursor per
+        # channel reads in primary-key order (channel_id, t), and the streams are merged by time:
+        # ORDER BY t over several channels would first sort the whole range in a temporary table
+        # (for "everything", about the size of the database).
         conn = connect(self.path)
         try:
-            marks = ",".join("?" * len(ids))
-            cur = conn.execute(f"SELECT channel_id,t,v,st FROM samples WHERE channel_id IN ({marks}) "
-                               f"AND t BETWEEN ? AND ? ORDER BY t", (*ids.keys(), t0, t1))
-            for cid, t, v, st in cur:
-                yield ids[cid], t, v, st
+            streams = [conn.execute("SELECT t,v,st FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? ORDER BY t",
+                                    (cid, t0, t1)) for cid in ids]
+            def tagged(i: int, cur: sqlite3.Cursor) -> Iterable[tuple[int, int, float | None, int]]:
+                for t, v, st in cur:
+                    yield t, i, v, st
+
+            keys = list(ids.values())
+            for t, i, v, st in heapq.merge(*(tagged(i, cur) for i, cur in enumerate(streams))):
+                yield keys[i], t, v, st
         finally:
             conn.close()
 
@@ -238,7 +279,7 @@ class SampleWriter(threading.Thread):
         self.closing = False
         self._acc: dict[int, _Window] = {}
         self._acc_sec: dict[int, int] = {}
-        self.last_retention = 0.0
+        self.last_retention = -math.inf  # the first check runs at once (monotonic starts near 0 at boot)
 
     def put(self, cid: int, t: int, v: float | None, st: int) -> None:
         if self.idle and cid in self.compact:

@@ -9,7 +9,7 @@ reduced to what the wind tunnel needs.
 1. **The repository is the system.** Every setting on the Pi (packages, boot config, network, kiosk, services, the application) is described in this repository and applied with **Ansible**, running locally on the Pi. Anything changed by hand is put back by the next apply, or is not managed.
 2. **Install = update = repair.** One idempotent `apply` converges the Pi to the checked-out version. Running it again is always safe, including offline (no downloads are needed if nothing changed).
 3. **Device-specific settings** live in `config/local.yml` (not in git): WiFi country, timezone, the branch to track, options. **Generated secrets** live in `/etc/windtunnel/secrets/` (root only): AP passphrase, node token, first admin password, session key. They are made once by apply and shown by `./windtunnel info`.
-4. **Application data lives outside the checkout**, in `/var/lib/windtunnel/` (database, calibrations, node configs, firmware cache), so updates and re-clones never touch it.
+4. **Application data lives outside the checkout**, in `/var/lib/windtunnel/` (database, calibrations, node configs), so updates and re-clones never touch it. The backend owns that folder, and nothing running as root writes, chmods or chowns anything inside it: what root manages for the backend (the node firmware) has a folder of root's own.
 5. **Native services, no Docker** (D36).
 
 ## Base installation
@@ -52,7 +52,7 @@ started from a terminal or from the UI (same mechanism as the Outpost).
 | `base` | Packages, hostname `windtunnel`, timezone, locale. `config.txt`: **hardware PWM on GPIO12** (`dtoverlay=pwm,pin=12,func=4`), RTC battery charging (`dtparam=rtc_bbat_vchg=…`, only when `wt_rtc_rechargeable: true`). journald size limits. **chrony**: internet pools when available, serving time on the AP (`allow 10.42.0.0/24`, `local stratum 10`). |
 | `network` | NetworkManager profiles:<br>• `wt-ap` on the built-in radio: AP, `10.42.0.1/24`, 2.4 GHz channel 6, country `AT`, `ipv4.never-default`, DHCP/DNS through shared mode;<br>• the **uplink**: any second WiFi adapter (USB stick) joins saved networks such as the phone hotspot; USB tethering (`usb0`) connects automatically;<br>• forwarding from the AP to the uplink is **off** by default (option `wt_ap_share_internet`);<br>• avahi `windtunnel.local`, and DNS on the AP answering `windtunnel` → 10.42.0.1. |
 | `kiosk` | Auto-login of the desktop user, Chromium in **kiosk mode** on `http://localhost/` (labwc autostart), no screen blanking, hidden cursor, a restart watchdog for the browser. |
-| `app` | System user `windtunnel` (groups for PWM/GPIO and USB serial). Backend in a **venv with locked dependencies**, run as the systemd service `windtunnel.service` on port 80 (capability `CAP_NET_BIND_SERVICE`, not root). **Frontend build** (see below). **Node firmware images** fetched into `/var/lib/windtunnel/firmware/` (see below). Database migrations run at startup. |
+| `app` | System user `windtunnel` (groups for PWM/GPIO and USB serial). Backend in a **venv with locked dependencies**, run as the systemd service `windtunnel.service` on port 80 (capability `CAP_NET_BIND_SERVICE`, not root). **Frontend build** (see below). **Node firmware images** fetched into `/var/lib/windtunnel-firmware/` (see below). Database migrations run at startup. |
 | `agent` | `windtunnel-agent.service` (root), see below |
 
 ## Privileged actions: the agent
@@ -82,7 +82,7 @@ the UI streams them live and reconnects when the backend comes back.
 ## Build artifacts
 
 * **Frontend:** built **on the Pi during apply**, and only when the frontend sources or lockfile changed. It uses Node.js from Debian and `npm ci && npm run build`; Vite builds take well under a minute on a Pi 5. The last build is kept, so a repair works offline.
-* **Node firmware:** the ESP-IDF toolchain is too heavy for the Pi. **CI builds the firmware** and publishes the images as GitHub release assets on tags `fw-v*`. The file `firmware/VERSION` in the repo pins the version the backend expects. Apply downloads and verifies (SHA-256) that version into `/var/lib/windtunnel/firmware/` once, keeping previous versions for rollback. The UI then offers to update the nodes ([node-protocol](node-protocol.md#ota-update)).
+* **Node firmware:** the ESP-IDF toolchain is too heavy for the Pi. **CI builds the firmware** and publishes the images as GitHub release assets on tags `fw-v*`. The file `firmware/VERSION` in the repo pins the version the backend expects. Apply downloads and verifies (SHA-256) that version into `/var/lib/windtunnel-firmware/` once, keeping previous versions for rollback. That folder belongs to root (the download is unpacked only there); the backend reads it and serves it at `/firmware/`. The UI then offers to update the nodes ([node-protocol](node-protocol.md#ota-update)).
 
 ### Releasing a firmware version
 

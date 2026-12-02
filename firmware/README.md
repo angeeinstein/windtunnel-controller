@@ -38,7 +38,8 @@ from it and is not committed.
 
 The pure logic in `src/core/` (config validation, catalogue JSON, canonical
 JSON and hash, data batching, ring buffer, failsafe lease, rate limiting,
-sensor decoding, signal generator) builds with the system `g++`:
+sensor decoding, signal generator, message reassembly, JSON size limits)
+builds with the system `g++`:
 
 ```sh
 cd firmware/test_host
@@ -154,7 +155,11 @@ should match them.
 * URL `ws://<host>:<port>/api/nodes/ws`, text frames with JSON only. `hello`
   advertises `"encodings": ["json"]`; a `welcome.encoding` other than `json`
   is logged and ignored. The server must not fragment a message over several
-  WebSocket frames; messages up to 20 KiB are accepted.
+  WebSocket frames; messages up to 20 KiB are accepted. A message nested
+  more than 16 levels deep or with more than 1024 values (objects, arrays,
+  strings, numbers) is ignored before it is parsed, so that it cannot
+  overflow the stack or use up the heap; a `config.set` with 16 components
+  needs 6 levels and fewer than 300 values. A larger message is dropped whole.
 * Discovery, one candidate per attempt: provisioned `server` → DHCP gateway
   (same port) → mDNS `windtunnel.local` (same port). Backoff after a failed
   attempt: 1, 2, 5, then every 10 s; after a session ends the first retry is
@@ -182,6 +187,11 @@ As in the spec, with these details:
 * `server_time_us` sets the node clock if SNTP has not synced yet (so sample
   timestamps are plausible right away; `state.time_source` is then
   `"welcome"`). SNTP then runs against the same host, re-syncing every 10 min.
+  The first SNTP result steps the clock. After that, a correction under
+  100 ms is slewed (the clock runs up to 1/64 faster or slower until it is
+  right), so sample timestamps never jump or go backwards; a larger one steps
+  the clock at once. `time_offset_us` is the
+  last correction.
 * `adopted`: an un-adopted node keeps running but sends **no `data`**. A
   `config.set` also marks the node adopted for the rest of the connection, so
   adoption does not need a reconnect.
@@ -344,6 +354,10 @@ Shape as in the spec, plus:
 * Every `set` message (including `{}`) renews the lease of all actuators that
   are active. An actuator in failsafe only resumes with a `set` that carries
   a value for it.
+* `set` counts only within a session. One that arrives before the node has
+  handled `welcome` (the server sends them right behind it after a
+  reconnect) is ignored; the next one is applied like any other, so a servo
+  that held its position in failsafe moves on rate-limited.
 * Limits are applied on the node: servo angles are clamped to
   min_deg..max_deg and rate-limited by `max_rate_deg_s`; gpio_out treats
   values ≥ 0.5 as 1.
@@ -376,6 +390,12 @@ Unknown `op` → `unsupported`. While an OTA update runs, `config.set`,
 `component.action`, `ota.start`, `wifi.set`, `node.reboot` and
 `node.factory_reset` answer `busy`. Commands are handled one at a time in
 arrival order.
+
+A reply goes back only on the connection its command came on, because the
+server numbers commands per connection (from 1 again after a reconnect). A
+command still waiting when its connection closes is dropped unhandled, and a
+reply whose connection has closed (for example `ota.start` finishing after a
+reconnect) is not sent.
 
 ### OTA
 

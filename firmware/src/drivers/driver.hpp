@@ -58,14 +58,17 @@ class Driver {
   virtual Status action(const std::string& name, const Params& args, cJSON* result);
 
   // Actuators. set_output() takes an already limited value; it returns
-  // false for an unknown channel. actuate() runs at 100 Hz on core 1.
+  // false for an unknown channel. actuate() runs at 100 Hz on core 1; it
+  // schedules by `mono_us` (monotonic) and timestamps samples with `unix_us`,
+  // which can step when the clock is set.
   virtual bool set_output(const std::string& channel, float value) {
     (void)channel;
     (void)value;
     return false;
   }
-  virtual void actuate(int64_t now_us, float dt_s) {
-    (void)now_us;
+  virtual void actuate(int64_t mono_us, int64_t unix_us, float dt_s) {
+    (void)mono_us;
+    (void)unix_us;
     (void)dt_s;
   }
   virtual void failsafe(FailsafeAction action, float value) {

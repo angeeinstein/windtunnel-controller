@@ -79,6 +79,56 @@ class Ring:
         self.v[i] = math.nan if v is None else v
         self.s[i] = st
 
+    def snapshot(self) -> Ring:
+        """A consistent copy to read from another thread while the event loop pushes. Each array
+        copy is one C call (under the GIL); a push in between changes start or n, so the copy is
+        taken again."""
+        r = Ring.__new__(Ring)
+        r.cap = self.cap
+        for _ in range(20):
+            start, n = self.start, self.n
+            r.t, r.v, r.s = array("q", self.t), array("d", self.v), array("b", self.s)
+            if (self.start, self.n) == (start, n):
+                break
+        r.start, r.n = start, n
+        return r
+
+    def range_copy(self, t0: int, t1: int) -> list[Sample]:
+        """Samples in [t0, t1], read consistently from another thread while the event loop
+        pushes. Only the range is copied (the whole ring of a fast channel is millions of
+        entries): the bounds are found and the slices copied, and if a push came in between
+        (start or n changed) it is done again. After many tries, the whole ring is copied."""
+        for _ in range(50):
+            start, n, cap = self.start, self.n, self.cap
+
+            def time_at(j: int, start: int = start, cap: int = cap) -> int:
+                return self.t[(start + j) % cap]
+
+            lo, hi = 0, n
+            while lo < hi:
+                m = (lo + hi) // 2
+                if time_at(m) < t0:
+                    lo = m + 1
+                else:
+                    hi = m
+            j0, hi = lo, n
+            while lo < hi:
+                m = (lo + hi) // 2
+                if time_at(m) <= t1:
+                    lo = m + 1
+                else:
+                    hi = m
+            count, a = lo - j0, (start + j0) % cap
+            parts = [(a, min(cap, a + count))]
+            if a + count > cap:
+                parts.append((0, a + count - cap))
+            ts = [x for p, q in parts for x in self.t[p:q]]
+            vs = [x for p, q in parts for x in self.v[p:q]]
+            ss = [x for p, q in parts for x in self.s[p:q]]
+            if (self.start, self.n) == (start, n):
+                return [(t, None if math.isnan(v) else v, s) for t, v, s in zip(ts, vs, ss, strict=True)]
+        return list(self.snapshot().iter_range(t0, t1))
+
     def _idx(self, j: int) -> int:
         return (self.start + j) % self.cap
 
@@ -244,9 +294,13 @@ class ChannelStore:
         t1 = t_end if t_end is not None else now_us()
         return stats_of(ring.iter_range(t1 - int(window_s * US), t1), window_s)
 
-    def range(self, key: str, t0: int, t1: int) -> list[Sample]:
+    def range(self, key: str, t0: int, t1: int, from_thread: bool = False) -> list[Sample]:
+        """Samples in [t0, t1]. Outside the event loop pass from_thread=True: the buffer is then
+        copied first (reading it while the loop pushes would skip or mix up samples)."""
         ring = self.rings.get(key)
-        return list(ring.iter_range(t0, t1)) if ring else []
+        if ring is None:
+            return []
+        return ring.range_copy(t0, t1) if from_thread else list(ring.iter_range(t0, t1))
 
     def buffer_start(self, key: str) -> int | None:
         ring = self.rings.get(key)

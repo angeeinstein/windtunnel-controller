@@ -9,12 +9,14 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
 from .export import FrameWriter, export_channels, file_name, free_path, preview, write_csv
@@ -51,16 +53,29 @@ def get_state(request: Request, c: Core = Depends(core)) -> dict:
     return c.ui.snapshot(request.cookies.get("wt_admin"))
 
 
-class StartBody(BaseModel):
+# Integers SQLite can hold: larger ones would fail deep in a query with a 500.
+MAX_INT = 2**62
+Micros = Annotated[int, Query(ge=0, le=MAX_INT)]  # a time in µs since 1970
+RowId = Annotated[int, PathParam(ge=1, le=MAX_INT)]
+
+
+class Body(BaseModel):
+    """Every request body: NaN and infinity are refused (JSON parsing accepts them, and a NaN
+    passes every comparison-based limit)."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+class StartBody(Body):
     mode: Literal["manual", "airspeed"]
 
 
-class TargetBody(BaseModel):
+class TargetBody(Body):
     airspeed: float | None = Field(None, ge=0, le=60)
     fan: float | None = Field(None, ge=0, le=100)
 
 
-class ModeBody(BaseModel):
+class ModeBody(Body):
     mode: Literal["manual", "airspeed"]
 
 
@@ -107,7 +122,7 @@ def controller_settings(c: Core = Depends(core)) -> dict:
     return c.control.settings_dict()
 
 
-class ControllerBody(BaseModel):
+class ControllerBody(Body):
     kp: float | None = Field(None, ge=0, le=50)
     ki: float | None = Field(None, ge=0, le=20)
     feedforward: bool | None = None
@@ -127,7 +142,7 @@ async def put_controller_settings(body: ControllerBody, c: Core = Depends(core))
 
 # ---------------------------------------------------------------- data
 @router.get("/channels")
-def channels(c: Core = Depends(core)) -> list[dict]:
+async def channels(c: Core = Depends(core)) -> list[dict]:  # in the event loop: no channel changes meanwhile
     return [ch.meta() for ch in c.store.channels.values()]
 
 
@@ -135,15 +150,36 @@ MAX_HISTORY_CHANNELS = 32  # as many as a client may subscribe to live (ui_hub.M
 
 
 @router.get("/history")
-def history(ch: str, t0: int, t1: int, points: int = Query(1500, ge=10, le=10000), c: Core = Depends(core)) -> dict:
+def history(ch: str, t0: Micros, t1: Micros, points: int = Query(1500, ge=10, le=10000), c: Core = Depends(core)) -> dict:
     out: dict[str, list] = {}
     for key in [k for k in ch.split(",") if k][:MAX_HISTORY_CHANNELS]:
         start = c.store.buffer_start(key)
         if start is not None and t0 >= start:
-            out[key] = _bucket(c.store.range(key, t0, t1), t0, t1, points)
+            out[key] = _bucket(c.store.range(key, t0, t1, from_thread=True), t0, t1, points)  # runs in the threadpool
         else:
             out[key] = [list(r) for r in c.db.history(key, t0, t1, points)]
     return {"t0": t0, "t1": t1, "series": out}
+
+
+@router.get("/stats")
+async def stats(ch: str, t0: Micros, t1: Micros, c: Core = Depends(core)) -> dict:
+    """Exact statistics of every sample in [t0, t1] (the plots only hold bucket means for older
+    data, whose spread is far smaller than the samples' own)."""
+    keys = [k for k in ch.split(",") if k][:MAX_HISTORY_CHANNELS]
+
+    def compute() -> dict:
+        c.writer.flush()  # include the samples still on their way to the database
+        out = {}
+        for key in keys:
+            start = c.store.buffer_start(key)
+            if start is not None and t0 >= start:
+                st = stats_of(c.store.range(key, t0, t1, from_thread=True), (t1 - t0) / US)
+                out[key] = {"n": st.n, "mean": st.mean, "sd": st.sd, "min": st.min, "max": st.max}
+            else:
+                out[key] = c.db.stats(key, t0, t1)
+        return out
+
+    return {"t0": t0, "t1": t1, "stats": await asyncio.to_thread(compute)}
 
 
 def _bucket(rows: list, t0: int, t1: int, points: int) -> list:
@@ -175,20 +211,20 @@ def storage(c: Core = Depends(core)) -> dict:
 
 
 @router.get("/overview")
-def overview(t0: int, t1: int, points: int = Query(800, ge=50, le=4000), c: Core = Depends(core)) -> dict:
+def overview(t0: Micros, t1: Micros, points: int = Query(800, ge=50, le=4000), c: Core = Depends(core)) -> dict:
     """Airspeed over a long range for the Data timeline."""
     return {"airspeed": [list(r) for r in c.db.history("airspeed", t0, t1, points)]}
 
 
 # ---------------------------------------------------------------- runs
-class RunBody(BaseModel):
+class RunBody(Body):
     name: str = Field(min_length=1, max_length=120)
     notes: str = Field("", max_length=4000)
-    t0: int | None = None
-    t1: int | None = None
+    t0: int | None = Field(None, ge=0, le=MAX_INT)
+    t1: int | None = Field(None, ge=0, le=MAX_INT)
 
 
-class RunPatch(BaseModel):
+class RunPatch(Body):
     name: str | None = Field(None, min_length=1, max_length=120)
     notes: str | None = Field(None, max_length=4000)
     keep: bool | None = None
@@ -219,7 +255,7 @@ async def end_run(c: Core = Depends(core)) -> dict:
 
 
 @router.patch("/runs/{run_id}")
-async def patch_run(run_id: int, body: RunPatch, c: Core = Depends(core)) -> dict:
+async def patch_run(run_id: RowId, body: RunPatch, c: Core = Depends(core)) -> dict:
     r = c.runs.update(run_id, body.name, body.notes, body.keep)
     if not r:
         raise fail(404, "not_found", "No such run")
@@ -227,7 +263,7 @@ async def patch_run(run_id: int, body: RunPatch, c: Core = Depends(core)) -> dic
 
 
 @router.delete("/runs/{run_id}")
-async def delete_run(run_id: int, c: Core = Depends(core)) -> dict:
+async def delete_run(run_id: RowId, c: Core = Depends(core)) -> dict:
     c.runs.delete(run_id)
     return {}
 
@@ -238,7 +274,7 @@ def constants(c: Core = Depends(core)) -> dict:
     return c.deriver.constants_dict()
 
 
-class ConstantsBody(BaseModel):
+class ConstantsBody(Body):
     model: str | None = Field(None, max_length=120)
     aoa: float | None = Field(None, ge=-90, le=90)
     chord: float | None = Field(None, gt=0, le=5)
@@ -261,7 +297,7 @@ def formulas(c: Core = Depends(core)) -> dict:
     return {"formulas": c.deriver.formula_rows(), "names": c.deriver.env_names()}
 
 
-class FormulaTest(BaseModel):
+class FormulaTest(Body):
     key: str = "test"
     expression: str = Field(max_length=500)
 
@@ -278,7 +314,7 @@ async def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
     return {"ok": True, "value": f.evaluate(env), "names": f.names}
 
 
-class FormulaBody(BaseModel):
+class FormulaBody(Body):
     label: str = Field(min_length=1, max_length=60)
     unit: str = Field("", max_length=20)
     expression: str = Field(min_length=1, max_length=500)
@@ -362,7 +398,7 @@ async def tare_balance(c: Core = Depends(core)) -> dict:
     return {"tare": {k: v["tare"] for k, v in cal["cells"].items()}}
 
 
-class CaptureBody(BaseModel):
+class CaptureBody(Body):
     kind: Literal["airspeed", "balance"]
     cell: str | None = None
     seconds: float = Field(5.0, ge=1, le=30)
@@ -380,7 +416,7 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
     return {"mean": st.mean, "sd": st.sd, "n": st.n}
 
 
-class CalibrationBody(BaseModel):
+class CalibrationBody(Body):
     kind: Literal["airspeed", "balance"]
     points: list[tuple[float, float]] = Field(min_length=2, max_length=200)
     cell: str | None = None
@@ -433,7 +469,7 @@ def _today() -> str:
 
 
 # ---------------------------------------------------------------- sequences
-class SequenceBody(BaseModel):
+class SequenceBody(Body):
     name: str
     end: Literal["stop", "hold"] = "stop"
     steps: list[dict[str, Any]]
@@ -453,7 +489,7 @@ async def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
 
 
 @router.put("/sequences/{seq_id}")
-async def update_sequence(seq_id: int, body: SequenceBody, c: Core = Depends(core)) -> dict:
+async def update_sequence(seq_id: RowId, body: SequenceBody, c: Core = Depends(core)) -> dict:
     try:
         return c.sequences.save(seq_id, body.model_dump())
     except (ValueError, KeyError, TypeError) as e:
@@ -461,13 +497,13 @@ async def update_sequence(seq_id: int, body: SequenceBody, c: Core = Depends(cor
 
 
 @router.delete("/sequences/{seq_id}")
-async def delete_sequence(seq_id: int, c: Core = Depends(core)) -> dict:
+async def delete_sequence(seq_id: RowId, c: Core = Depends(core)) -> dict:
     c.sequences.delete(seq_id)
     return {}
 
 
 @router.post("/sequences/{seq_id}/start")
-async def start_sequence(seq_id: int, c: Core = Depends(core)) -> dict:
+async def start_sequence(seq_id: RowId, c: Core = Depends(core)) -> dict:
     try:
         c.sequences.start(seq_id)
     except ValueError as e:
@@ -475,7 +511,7 @@ async def start_sequence(seq_id: int, c: Core = Depends(core)) -> dict:
     return {"status": c.sequences.status()}
 
 
-class PauseBody(BaseModel):
+class PauseBody(Body):
     paused: bool
 
 
@@ -511,7 +547,7 @@ def node_catalog(device_id: str, c: Core = Depends(core)) -> dict:
     return {"drivers": c.hub.catalog(device_id)}
 
 
-class IdentifyBody(BaseModel):
+class IdentifyBody(Body):
     seconds: int = Field(10, ge=1, le=120)
 
 
@@ -520,7 +556,7 @@ async def identify(device_id: str, body: IdentifyBody, c: Core = Depends(core)) 
     return await _node(c.hub.command(device_id, "node.identify", {"seconds": body.seconds}))
 
 
-class ActionBody(BaseModel):
+class ActionBody(Body):
     component: str
     action: str
     args: dict[str, Any] = {}
@@ -531,7 +567,7 @@ async def node_action(device_id: str, body: ActionBody, c: Core = Depends(core))
     return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=45))
 
 
-class AdoptBody(BaseModel):
+class AdoptBody(Body):
     name: str = Field(min_length=1, max_length=60)
     template: str
 
@@ -541,7 +577,7 @@ async def adopt(device_id: str, body: AdoptBody, c: Core = Depends(core)) -> dic
     return await _node(c.hub.adopt(device_id, body.name, body.template))
 
 
-class ConfigBody(BaseModel):
+class ConfigBody(Body):
     config: dict[str, Any]
 
 
@@ -551,7 +587,7 @@ async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) 
     return {"ok": True, "applied": applied}
 
 
-class RenameBody(BaseModel):
+class RenameBody(Body):
     name: str = Field(min_length=1, max_length=60)
 
 
@@ -573,7 +609,7 @@ async def reboot_node(device_id: str, c: Core = Depends(core)) -> dict:
     return await _node(c.hub.command(device_id, "node.reboot", {"delay_ms": 300}))
 
 
-class OtaBody(BaseModel):
+class OtaBody(Body):
     ids: list[str]
 
 
@@ -613,7 +649,7 @@ async def serial_ports(c: Core = Depends(core)) -> dict:
         raise fail(503, "agent", str(e)) from e
 
 
-class FlashBody(BaseModel):
+class FlashBody(Body):
     port: str
     name: str = Field("", max_length=60)
 
@@ -625,12 +661,13 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
         raise fail(409, "no_firmware", "No node firmware image is installed on this system.")
 
     async def run(job: Any) -> dict:
-        images = c.flash_images(fw, body.name)
+        prov = c.prov_path(job.id)
+        images = c.flash_images(fw, body.name, prov)
         try:
             res = await c.agent.call("serial.flash", {"port": body.port, "images": images})
             code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
         finally:
-            c.prov_path.unlink(missing_ok=True)  # it holds the AP passphrase and the node token
+            prov.unlink(missing_ok=True)  # it holds the AP passphrase and the node token
         if code != 0:
             raise RuntimeError("Flashing failed. Check the cable and hold BOOT while it connects.")
         if c.agent.simulated and c.sim_spawn:
@@ -661,6 +698,11 @@ async def update_check(c: Core = Depends(core)) -> dict:
 
 
 def _agent_job(c: Core, action: str, title: str) -> dict:
+    if c.control.mode != "stopped" or c.sequences.active:
+        # The job restarts the backend, which stops the fan and cuts a program short.
+        raise fail(409, "tunnel_running", f"Stop the fan first: {title.lower()} restarts the control software, "
+                                          "which stops the fan.")
+
     async def run(job: Any) -> dict:
         res = await c.agent.call(action)
         code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
@@ -701,7 +743,7 @@ async def network(request: Request, c: Core = Depends(core)) -> dict:
     return {"ap": ap, "uplink": up, "saved": saved, "clients": [n for n in c.hub.summary() if n["online"]]}
 
 
-class ApBody(BaseModel):
+class ApBody(Body):
     ssid: str = Field(min_length=1, max_length=32)
     psk: str = Field(min_length=8, max_length=63)
     channel: int = Field(6, ge=1, le=13)
@@ -737,7 +779,7 @@ async def confirm_ap(c: Core = Depends(core)) -> dict:
     return res
 
 
-class UplinkBody(BaseModel):
+class UplinkBody(Body):
     ssid: str = Field(min_length=1, max_length=32)
     psk: str = Field("", max_length=63)
 
@@ -752,7 +794,7 @@ async def uplink_forget(ssid: str, c: Core = Depends(core)) -> dict:
     return await _agent(c, "uplink.forget", {"ssid": ssid})
 
 
-class TimeBody(BaseModel):
+class TimeBody(Body):
     iso: str
 
 
@@ -763,7 +805,7 @@ async def set_time(body: TimeBody, c: Core = Depends(core)) -> dict:
     return res
 
 
-class PowerBody(BaseModel):
+class PowerBody(Body):
     action: Literal["restart", "shutdown"]
 
 
@@ -778,7 +820,7 @@ def get_display(c: Core = Depends(core)) -> dict:
     return c.db.get_setting("display", {"theme": "auto", "vunit": "m/s", "decimal": "."})
 
 
-class DisplayBody(BaseModel):
+class DisplayBody(Body):
     theme: Literal["auto", "light", "dark"] = "auto"
     vunit: Literal["m/s", "km/h"] = "m/s"
     decimal: Literal[".", ","] = "."
@@ -800,7 +842,7 @@ async def usb(c: Core = Depends(core)) -> dict:
     return {"devices": devices}
 
 
-class DeviceBody(BaseModel):
+class DeviceBody(Body):
     device: str
 
 
@@ -819,10 +861,10 @@ async def usb_insert(c: Core = Depends(core)) -> dict:
     return await usb(c)
 
 
-class ExportBody(BaseModel):
-    run_id: int | None = None
-    t0: int | None = None
-    t1: int | None = None
+class ExportBody(Body):
+    run_id: int | None = Field(None, ge=1, le=MAX_INT)
+    t0: int | None = Field(None, ge=0, le=MAX_INT)
+    t1: int | None = Field(None, ge=0, le=MAX_INT)
     last_minutes: int | None = Field(None, ge=1, le=100000)
     everything: bool = False
     include_raw: bool = False
@@ -858,6 +900,10 @@ def export_preview(body: ExportBody, c: Core = Depends(core)) -> dict:
 
 @router.post("/export")
 async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
+    if not body.device and not c.agent.simulated:
+        # Only the demo offers the file as a download; on the tunnel an export goes to a stick
+        # (files left on the SSD would only fill it, and retention then deletes measurements).
+        raise fail(400, "no_device", "Choose the USB stick to export to.")
     # A run that just ended may still have samples queued or in the writer's open batch.
     await asyncio.to_thread(c.writer.flush)
     t0, t1, name = _export_range(body, c)
@@ -904,7 +950,7 @@ def export_download(name: str, c: Core = Depends(core)) -> FileResponse:
 
 
 # ---------------------------------------------------------------- auth
-class PinBody(BaseModel):
+class PinBody(Body):
     pin: str = Field(min_length=4, max_length=8, pattern=r"^\d+$")
 
 

@@ -3,19 +3,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { AirspeedCalibration, CalibrationsResponse, ControllerSettings } from '../api/models';
-import { cssVar, dateTime, fmt } from '../lib/format';
+import { cssVar, dateTime, fmt, vconv, vunit } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { onEvent, setLive, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const cellName = (c: string) => (c.charAt(0).toUpperCase() + c.slice(1)).replace(/_/g, ' ');
 const poly = (coeffs: number[], s: number) => coeffs.reduce((a, c, i) => a + c * Math.pow(s, i), 0);
 const RHO = 1.2;
 const vOf = (dp: number) => Math.sqrt((2 * Math.max(0, dp)) / RHO);
+/** An airspeed in the selected unit, e.g. "10.8 km/h". */
+const speed = (v: number, dig: number) => `${fmt(vconv(v), dig)} ${vunit()}`;
+const discardPoints = (n: number) => (n ? `Discard ${n} captured ${n === 1 ? 'point' : 'points'}?` : null);
 
 /** Least squares y = a·x + b·x² (through the origin), as the backend fits it. */
 function fitQuad(pts: [number, number][]): [number, number] | null {
@@ -109,7 +112,7 @@ export function CalibrationView() {
           <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Curve cal={A} now={values[cal.sources.dp]?.fresh ? values[cal.sources.dp].v : null} />
             <div className="code">
-              {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ),   ρ = p_amb / (287.05 · T)`}
+              {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ)      (v in m/s)\nρ = 100 · p_amb / (287.05 · T)      (p_amb in hPa, × 100 gives Pa; T in K)`}
             </div>
             <dl className="kv">
               <dt>Calibrated</dt>
@@ -121,7 +124,11 @@ export function CalibrationView() {
               <dt>Tubing</dt>
               <dd>{A.tubing}. Changing tubes or the Prandtl tube needs a new calibration.</dd>
               <dt>Accuracy</dt>
-              <dd>{acc === null ? 'not enough points above 3 m/s' : `±${fmt(acc, 2)} m/s above 3 m/s (fit residuals); below 3 m/s low confidence`}</dd>
+              <dd>
+                {acc === null
+                  ? `not enough points above ${speed(3, vunit() === 'km/h' ? 1 : 0)}`
+                  : `±${speed(acc, 2)} above ${speed(3, vunit() === 'km/h' ? 1 : 0)} (fit residuals); below that low confidence`}
+              </dd>
               <dt>Zero offset</dt>
               <dd className="num">{fmt(A.zero_offset, 3)} Pa (zero with the fan stopped on the Tunnel screen)</dd>
             </dl>
@@ -208,11 +215,11 @@ export function CalibrationView() {
                   <dt>Feedforward</dt>
                   <dd>{ctl.feedforward ? 'on' : 'off'}</dd>
                   <dt>Setpoint ramp</dt>
-                  <dd className="num">{fmt(ctl.ramp, 1)} m/s per s</dd>
+                  <dd className="num">{speed(ctl.ramp, 1)} per s</dd>
                   <dt>Max airspeed</dt>
-                  <dd className="num">{fmt(ctl.max_airspeed, 1)} m/s</dd>
+                  <dd className="num">{speed(ctl.max_airspeed, 1)}</dd>
                   <dt>Steady within</dt>
-                  <dd className="num">±{fmt(ctl.tolerance, 2)} m/s</dd>
+                  <dd className="num">±{speed(ctl.tolerance, 2)}</dd>
                   <dt>No screen</dt>
                   <dd>{ctl.operator_timeout_s > 0 ? `the fan stops after ${fmt(ctl.operator_timeout_s, 0)} s without a connected screen` : 'the fan keeps running'}</dd>
                 </dl>
@@ -370,6 +377,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
   const [reference, setReference] = useState(cal.airspeed.reference);
   const [tubing, setTubing] = useState(cal.airspeed.tubing);
   const output = useLive((s) => s.control?.output ?? 0);
+  const program = useLive((s) => s.sequence?.name ?? null);
   const { busy, capture } = useCapture();
   const z = cal.airspeed.zero_offset;
   const fit = pts.length >= 3 ? fitQuad(pts.map(([s, p]) => [s - z, p])) : null;
@@ -387,13 +395,16 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
       toast(`Airspeed calibration saved (largest residual ${fmt(Math.max(0, ...res.map(Math.abs)), 1)} Pa)`);
     }, 'A new airspeed calibration needs the admin PIN.');
   };
+  const dismiss = useDismiss(close);
+  const edited = reference !== cal.airspeed.reference || tubing !== cal.airspeed.tubing;
   return (
     <Modal
       title="New airspeed calibration"
       close={close}
+      unsaved={discardPoints(pts.length) ?? (edited ? 'Discard the reference and tubing you entered?' : null)}
       footer={
         <>
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button className="btn pri" onClick={save}>
@@ -409,7 +420,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 35, 50, 65, 80].map((u) => (
-            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} onClick={() => fanAt(u)}>
+            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => fanAt(u)}>
               Fan {u} %
             </button>
           ))}
@@ -417,7 +428,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
             Stop
           </button>
           <span className="muted num" style={{ fontSize: 14 }}>
-            now {fmt(output, 0)} %
+            now {fmt(output, 0)} %{program ? ` · program “${program}” is running` : ''}
           </span>
         </div>
         <PointTable pts={pts} setPts={setPts} xHead="Sensor s [Pa]" yHead="Reference [Pa]" xDig={2} />
@@ -545,13 +556,16 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
       setAll((a) => ({ ...a, [cell]: [] }));
     }, 'Calibrating the balance needs the admin PIN.');
   };
+  const dismiss = useDismiss(close);
+  const unsavedPts = Object.values(all).reduce((a, p) => a + p.length, 0);
   return (
     <Modal
       title="Calibrate force balance"
       close={close}
+      unsaved={discardPoints(unsavedPts)}
       footer={
         <>
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Close
           </button>
           <button className="btn pri" onClick={save}>
@@ -618,12 +632,13 @@ function TuneDialog({ close, initial, onChanged }: { close: Close; initial: Cont
       setS(r);
       onChanged();
     }, 'Controller tuning needs the admin PIN.');
-  const rows: [TuneKey, string, string, number, number, number][] = [
-    ['kp', 'Kp', '%/(m/s)', 0, 50, 2],
-    ['ki', 'Ki', '', 0, 20, 2],
-    ['ramp', 'Setpoint ramp', 'm/s per s', 0.2, 20, 1],
-    ['max_airspeed', 'Max airspeed', 'm/s', 5, 40, 1],
-    ['tolerance', 'Steady within ±', 'm/s', 0.05, 5, 2],
+  // [key, name, unit, min, max, decimals, an airspeed (m/s, shown in the selected unit)]
+  const rows: [TuneKey, string, string, number, number, number, boolean][] = [
+    ['kp', 'Kp', '%/(m/s)', 0, 50, 2, false],
+    ['ki', 'Ki', '%/(m·s⁻¹·s)', 0, 20, 2, false],
+    ['ramp', 'Setpoint ramp', `${vunit()} per s`, 0.2, 20, 1, true],
+    ['max_airspeed', 'Max airspeed', vunit(), 5, 40, 1, true],
+    ['tolerance', 'Steady within ±', vunit(), 0.05, 5, 2, true],
   ];
   return (
     <Modal
@@ -637,13 +652,18 @@ function TuneDialog({ close, initial, onChanged }: { close: Close; initial: Cont
     >
       {s ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {rows.map(([k, n, u, mn, mx, dg]) => (
+          {rows.map(([k, n, u, mn, mx, dg, sp]) => (
             <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span style={{ flex: 1 }}>
                 {n} <span className="muted">{u}</span>
               </span>
-              <button className="btn num" onClick={() => keypad({ title: n, unit: u, value: s[k], min: mn, max: mx, dig: dg, onOk: (v) => put({ [k]: v }) })}>
-                {fmt(s[k], dg)}
+              <button
+                className="btn num"
+                onClick={() =>
+                  keypad({ title: n, unit: u, speed: sp, value: s[k], min: mn, max: mx, dig: dg, onOk: (v) => put({ [k]: sp ? Math.round(v * 1e4) / 1e4 : v }) })
+                }
+              >
+                {fmt(sp ? vconv(s[k]) : s[k], dg)}
               </button>
             </div>
           ))}
@@ -653,6 +673,7 @@ function TuneDialog({ close, initial, onChanged }: { close: Close; initial: Cont
           </label>
           <div className="note" style={{ fontSize: 14 }}>
             Tip: change one gain at a time and watch the airspeed plot after a setpoint step. Changes apply immediately.
+            {vunit() !== 'm/s' ? ' Kp and Ki are per m/s, whatever airspeed unit is selected.' : ''}
           </div>
         </div>
       ) : (

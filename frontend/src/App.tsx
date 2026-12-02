@@ -1,6 +1,6 @@
 /* App shell (mockup wt-app.js): header with status chips, clock, admin lock and STOP;
    navigation rail (bottom bar on phones); the screens; dialogs and toasts. */
-import { useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { api, errorMessage } from './api/client';
 import { Icon, type IconName } from './lib/icons';
 import { fmt, time, vconv, vunit } from './lib/format';
@@ -53,8 +53,20 @@ export function stopAll(): void {
 function Header() {
   const admin = useAdmin();
   const simulated = useLive((s) => s.simulated);
+  // Dialogs keep clear of the header (--top-h), and STOP stays above their backdrop, so one
+  // tap on STOP stops the fan whatever is open.
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty('--top-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   return (
-    <header className="top">
+    <header className="top" ref={ref}>
       <div className="brand">
         <Icon name="logo" />
         <div>
@@ -164,12 +176,18 @@ function Banners() {
   const [dismissed, setDismissed] = useState<number | null>(null);
   const now = useNow(500);
   const disc = conn !== 'open' && now - since > 1500;
+  // While the link is down every shown value is the last one received: the whole screen marks
+  // them as old (styles: body.conn-lost), and the fan controls are disabled.
+  const lost = disc && ready;
+  useEffect(() => {
+    document.body.classList.toggle('conn-lost', lost);
+  }, [lost]);
   return (
     <>
       {disc ? (
         <div className="banner disc" role="alert">
           <span className="spin" />
-          <span>{ready ? 'Connection to the tunnel computer lost. Reconnecting…' : 'Connecting to the tunnel computer…'}</span>
+          <span>{ready ? 'Connection to the tunnel computer lost. The values shown are the last ones received. Reconnecting…' : 'Connecting to the tunnel computer…'}</span>
         </div>
       ) : alarm && alarm.t !== dismissed ? (
         <div className="banner" id="alarm" role="alert">
@@ -186,8 +204,10 @@ function Banners() {
 export function App() {
   const route = useHashRoute('tunnel');
   const ready = useLive((s) => s.ready);
-  const vu = useLive((s) => s.display.vunit);
-  const dec = useLive((s) => s.display.decimal);
+  // fmt(), vconv() and vunit() read the display settings when called, so a change re-renders
+  // everything below. Screens and dialogs keep their own state: what they hold is in SI units.
+  useLive((s) => s.display.vunit);
+  useLive((s) => s.display.decimal);
   const name = VIEWS[route] ? route : 'tunnel';
   const View = VIEWS[name];
   return (
@@ -198,7 +218,7 @@ export function App() {
         <main id="view">
           {ready ? (
             <ErrorBoundary key={name}>
-              <View key={`${name}|${vu}|${dec}`} />
+              <View />
             </ErrorBoundary>
           ) : (
             <div className="page">

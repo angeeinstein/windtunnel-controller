@@ -77,8 +77,9 @@ class Deriver:
                                 (kind, now_us(), json.dumps(asdict(default))))
 
     def save_calibration(self, kind: str, data: dict) -> None:
-        self.db.execute("UPDATE calibrations SET active=0 WHERE kind=?", (kind,))
-        self.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))
+        # One transaction: a power cut in between must not leave no active calibration.
+        self.db.atomic([("UPDATE calibrations SET active=0 WHERE kind=?", (kind,)),
+                        ("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))])
         self.db.event("calibration.changed", {"kind": kind})
         self._load_calibrations()
 
@@ -91,7 +92,7 @@ class Deriver:
         d(Channel("tair", "Air temperature", "°C", 1, "derived", "Flow", color="--temp", max_age_ms=1000,
                   description="Pitot node sensor temperature"), rate_hz=100)
         d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
-                  description="p_amb / (R · T)"), rate_hz=100)
+                  description="100 · p_amb / (R · T): p_amb in hPa, × 100 gives Pa; T in K"), rate_hz=100)
         for key, label, unit, digits, color in (("lift", "Lift", "N", 3, "--lift"), ("drag", "Drag", "N", 3, "--drag"),
                                                 ("moment", "Pitching moment", "N·m", 4, "--moment")):
             d(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500,
@@ -159,11 +160,17 @@ class Deriver:
 
     def save_formula(self, key: str, label: str, unit: str, expression: str, digits: int) -> None:
         self.check_formula(key, expression)
-        old = self.db.query("SELECT unit FROM formulas WHERE key=?", (key,))
-        if old and old[0]["unit"] != unit and self.db.has_samples(key):
-            # A channel has one unit for all its stored values: relabelling them would be wrong.
-            raise FormulaError(f"'{key}' already has recorded values in {old[0]['unit'] or 'no unit'}. "
-                               "For another unit, create a new formula with its own key.")
+        # Stored values keep the meaning they were recorded with. The channels table labels them
+        # (also after their formula was deleted), so the checks look there.
+        known = self.db.query("SELECT unit FROM channels WHERE key=?", (key,))
+        if known and self.db.has_samples(key):
+            if not self.db.query("SELECT 1 FROM formulas WHERE key=?", (key,)):
+                raise FormulaError(f"'{key}' was used by a deleted formula and still has recorded values under "
+                                   "that name. Choose another key.")
+            if known[0]["unit"] != unit:
+                # A channel has one unit for all its stored values: relabelling them would be wrong.
+                raise FormulaError(f"'{key}' already has recorded values in {known[0]['unit'] or 'no unit'}. "
+                                   "For another unit, create a new formula with its own key.")
         self.db.execute("INSERT INTO formulas(key,label,unit,expression,digits) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE "
                         "SET label=excluded.label, unit=excluded.unit, expression=excluded.expression, digits=excluded.digits",
                         (key, label, unit, expression, digits))

@@ -1,11 +1,11 @@
 /* Standard dialogs of the mockup: confirm, numeric keypad, admin PIN, text prompt. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
-import { fmt } from '../lib/format';
+import { fmt, vconv, vunit } from '../lib/format';
 import { isAdmin, setLive, useLive } from '../store/live';
 import { connection } from '../store/connection';
 import { Modal } from './Modal';
-import { openOverlay, toast, type Close } from './overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from './overlay-store';
 
 export function confirmDialog(title: string, text: ReactNode, okLabel: string, fn: () => void, cls = 'pri'): void {
   openOverlay((close) => (
@@ -34,6 +34,23 @@ export function confirmDialog(title: string, text: ReactNode, okLabel: string, f
   ));
 }
 
+/** A message that needs no decision, e.g. why something cannot be done now. */
+export function infoDialog(title: string, text: ReactNode): void {
+  openOverlay((close) => (
+    <Modal
+      title={title}
+      close={close}
+      footer={
+        <button className="btn pri" onClick={close}>
+          OK
+        </button>
+      }
+    >
+      <p style={{ margin: 0 }}>{text}</p>
+    </Modal>
+  ));
+}
+
 // ---------------------------------------------------------------- keypad
 export interface KeypadOpts {
   title: string;
@@ -43,15 +60,36 @@ export interface KeypadOpts {
   max?: number;
   dig?: number;
   hint?: string;
+  /** An airspeed: value, min, max and the result are in m/s, and the keypad shows and takes
+      them in the selected airspeed unit (the unit defaults to it). */
+  speed?: boolean;
   onOk: (v: number) => void;
 }
 
 export function keypad(o: KeypadOpts): void {
+  if (o.speed) {
+    // the unit at opening holds for the whole entry, even if the setting changes meanwhile
+    const f = vconv(1);
+    const { value, min, max, onOk } = o;
+    o = {
+      ...o,
+      unit: o.unit ?? vunit(),
+      value: value === null || value === undefined ? value : value * f,
+      min: min === undefined ? undefined : min * f,
+      max: max === undefined ? undefined : max * f,
+      onOk: (v) => onOk(v / f),
+    };
+  }
   openOverlay((close) => <KeypadDialog {...o} close={close} />);
 }
 
-function KeypadDialog({ title, unit = '', value, min = -Infinity, max = Infinity, dig = 1, hint, onOk, close }: KeypadOpts & { close: Close }) {
+function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: rawMax = Infinity, dig = 1, hint, onOk, close }: KeypadOpts & { close: Close }) {
   const dec = useLive((s) => s.display.decimal);
+  // The limits as they can be typed with `dig` decimals (a converted limit such as 0.72 km/h
+  // becomes 0.8): what the range shows is then exactly what is accepted.
+  const p = 10 ** dig;
+  const min = Number.isFinite(rawMin) ? Math.ceil(rawMin * p - 1e-6) / p : rawMin;
+  const max = Number.isFinite(rawMax) ? Math.floor(rawMax * p + 1e-6) / p : rawMax;
   const [s, setS] = useState(value === null || value === undefined || !Number.isFinite(value) ? '' : String(Number(value.toFixed(dig))));
   const [err, setErr] = useState('');
   const key = (k: string) =>
@@ -351,13 +389,15 @@ export function promptText(title: string, label: string, value: string, onOk: (v
 
 function PromptDialog({ close, title, label, value, onOk, hint }: { close: Close; title: string; label: string; value: string; onOk: (v: string) => void; hint?: string }) {
   const [v, setV] = useState(value);
+  const dismiss = useDismiss(close);
   return (
     <Modal
       title={title}
       close={close}
+      unsaved={v.trim() !== value.trim() ? 'Discard the text you typed?' : null}
       footer={
         <>
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button

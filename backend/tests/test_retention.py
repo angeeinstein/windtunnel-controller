@@ -231,3 +231,58 @@ def test_history_does_not_take_the_shared_lock(tmp_path: Path):
         th.start()
         th.join(timeout=5)
     assert result and result[0][0][0][2] == 1.0 and result[0][1] == (5, 5)
+
+
+def test_ring_snapshot_is_consistent_while_samples_arrive():
+    """History reads the live buffer from a worker thread while the event loop pushes."""
+    import threading
+
+    from windtunnel.channels import Ring
+
+    r = Ring(2000)
+    stop = threading.Event()
+
+    def pusher() -> None:
+        t = 0
+        while not stop.is_set():
+            t += 1
+            r.push(t, float(t), 0)
+
+    th = threading.Thread(target=pusher)
+    th.start()
+    try:
+        for _ in range(100):
+            for ts in ([x[0] for x in r.snapshot().iter_range(0, 1 << 60)], [x[0] for x in r.range_copy(0, 1 << 60)]):
+                assert all(b == a + 1 for a, b in zip(ts, ts[1:], strict=False))
+    finally:
+        stop.set()
+        th.join()
+
+
+def test_older_code_refuses_a_newer_database(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from windtunnel.db import SCHEMA, Database, SchemaTooNew
+
+    Database(tmp_path / "w.db").conn.close()
+    conn = sqlite3.connect(tmp_path / "w.db")
+    conn.execute(f"PRAGMA user_version={len(SCHEMA) + 1}")
+    conn.close()
+    with pytest.raises(SchemaTooNew, match="newer version"):
+        Database(tmp_path / "w.db")
+
+
+def test_samples_of_several_channels_come_merged_by_time(tmp_path):
+    from windtunnel.db import Database
+
+    db = Database(tmp_path / "w.db")
+    a = db.define_channel("a", "A", "", "node")
+    b = db.define_channel("b", "B", "", "node")
+    db.conn.executemany("INSERT INTO samples VALUES(?,?,?,0)",
+                        [(a, t, 1.0) for t in range(0, 100, 3)] + [(b, t, 2.0) for t in range(0, 100, 5)])
+    rows = list(db.samples(["a", "b"], 10, 60))
+    assert len(rows) == 17 + 11
+    assert all(x[1] <= y[1] for x, y in zip(rows, rows[1:], strict=False))
+    assert all((key == "a") == (v == 1.0) for key, _t, v, _st in rows)

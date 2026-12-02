@@ -37,6 +37,10 @@ class AgentClient:
             writer.write((json.dumps({"action": action, "args": args or {}}) + "\n").encode())
             await writer.drain()
             line = await asyncio.wait_for(reader.readline(), timeout)
+        except TimeoutError as e:
+            raise AgentError("The system agent did not answer in time") from e
+        except (OSError, ValueError) as e:  # connection lost, or an answer longer than the limit
+            raise AgentError(f"Lost the connection to the system agent ({e})") from e
         finally:
             writer.close()
         try:

@@ -72,3 +72,15 @@ def test_formula_basics():
 def test_formula_rejects(bad):
     with pytest.raises(FormulaError):
         Formula(bad)
+
+
+def test_deeply_nested_formula_is_refused_not_crashing():
+    import pytest
+
+    from windtunnel.formula import Formula, FormulaError
+
+    with pytest.raises(FormulaError, match="nested too deeply"):
+        Formula("(" * 249 + "1" + ")" * 249)
+    assert Formula("((lift / (q * area)))").names == ["area", "lift", "q"]
+    # a long flat sum is not nested, however many terms it has
+    assert Formula("+".join(["q"] * 160)).evaluate({"q": 1.0}) == 160

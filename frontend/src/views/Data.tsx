@@ -10,8 +10,8 @@ import { Icon } from '../lib/icons';
 import { serverNow, useLive } from '../store/live';
 import { confirmDialog } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
-import { openExport, useUsb } from './ExportDialog';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
+import { openExport, UsbProblems, useUsb } from './ExportDialog';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const runEnd = (r: Run) => (r.t1 ?? serverNow() * 1e6) / 1e6;
@@ -168,15 +168,16 @@ export function DataView() {
 function UsbPanel() {
   const { devices, refresh } = useUsb();
   const simulated = useLive((s) => s.simulated);
-  const u = devices[0];
+  const usable = devices.filter((d) => d.present);
+  const unusable = devices.filter((d) => !d.present);
   return (
     <section className="panel">
       <div className="ph">
         <h2>USB stick</h2>
       </div>
-      <div className="pb">
-        {u ? (
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+      <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {usable.map((u) => (
+          <div key={u.device} style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
             <span style={{ width: 40, height: 40, color: 'var(--accent)', display: 'block' }}>
               <Icon name="usb" />
             </span>
@@ -198,18 +199,22 @@ function UsbPanel() {
               Eject
             </button>
           </div>
-        ) : (
-          <>
-            <p className="muted" style={{ margin: '0 0 10px' }}>
-              Plug a USB stick into the touchscreen&apos;s USB port.
-            </p>
+        ))}
+        <UsbProblems devices={unusable} />
+        {!usable.length ? (
+          <div>
+            {!unusable.length ? (
+              <p className="muted" style={{ margin: '0 0 10px' }}>
+                Plug a USB stick into the touchscreen&apos;s USB port.
+              </p>
+            ) : null}
             {simulated ? (
               <button className="btn sm" onClick={() => void api.post('/api/usb/simulate-insert').then(refresh, fail)}>
                 Simulate inserting a stick
               </button>
             ) : null}
-          </>
-        )}
+          </div>
+        ) : null}
       </div>
     </section>
   );
@@ -302,10 +307,13 @@ function RunDialog({ close, run, isNew, onSaved }: { close: Close; run: Run; isN
     );
   };
   const aoa = runAoa(run);
+  const dismiss = useDismiss(close);
+  const changed = name !== run.name || notes !== run.notes || keep !== run.keep;
   return (
     <Modal
       title={isNew ? 'Save selection as run' : 'Edit run'}
       close={close}
+      unsaved={changed ? (isNew ? 'Discard the name and notes you entered? The selection is not saved as a run.' : 'Discard your changes to this run?') : null}
       footer={
         <>
           {!isNew ? (
@@ -313,7 +321,7 @@ function RunDialog({ close, run, isNew, onSaved }: { close: Close; run: Run; isN
               Delete run
             </button>
           ) : null}
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button className="btn pri" onClick={() => void save()}>

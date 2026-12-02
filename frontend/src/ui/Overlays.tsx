@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { closeTop, useOverlays } from './overlay-store';
+import { closeOverlay, dismissTop, OverlayId, useOverlays } from './overlay-store';
 import { ErrorBoundary } from './ErrorBoundary';
 import { Modal } from './Modal';
 
@@ -10,7 +10,7 @@ export function Overlays() {
   useEffect(() => {
     if (!stack.length) return;
     const kd = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeTop();
+      if (e.key === 'Escape') dismissTop();
     };
     document.addEventListener('keydown', kd);
     return () => document.removeEventListener('keydown', kd);
@@ -36,12 +36,9 @@ export function Overlays() {
 function OverlayEntry({ id }: { id: number }) {
   const entry = useOverlays((s) => s.stack.find((e) => e.id === id));
   if (!entry) return null;
-  const close = () => {
-    const st = useOverlays.getState();
-    useOverlays.setState({ stack: st.stack.filter((e) => e.id !== id) });
-    entry.onClose?.();
-  };
+  const close = () => closeOverlay(id);
   return (
+    <OverlayId.Provider value={id}>
     <ErrorBoundary
       fallback={(err) => (
         <Modal title="Something went wrong" close={close}>
@@ -52,5 +49,6 @@ function OverlayEntry({ id }: { id: number }) {
     >
       {entry.render(close)}
     </ErrorBoundary>
+    </OverlayId.Provider>
   );
 }

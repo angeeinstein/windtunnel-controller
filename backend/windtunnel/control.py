@@ -21,15 +21,30 @@ log = logging.getLogger("windtunnel.control")
 
 
 # ---------------------------------------------------------------- fan output
+
+def _finite(value: Any) -> float:
+    """A setpoint as a float. NaN and infinity are refused: min(limit, nan) is the limit, so a
+    NaN would become full power."""
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError("The value must be a finite number")
+    return v
+
 class FanOutput(Protocol):
     simulated: bool
+    ok: bool  # the output can be written (a PWM channel was found and the last write worked)
 
     def set(self, percent: float) -> None: ...
     def safe_off(self) -> None: ...
+    def holding(self) -> bool: ...  # a write failed after a duty other than 0: the pin may keep it
 
 
 class SimulatedFan:
     simulated = True
+    ok = True
+
+    def holding(self) -> bool:
+        return False
 
     def __init__(self, plant: Plant) -> None:
         self.plant = plant
@@ -60,6 +75,7 @@ class PwmSysfs:
         self.ok = False
         self.ch: Path | None = None
         self._next_try = 0.0
+        self.last_duty = 0  # ns, the last duty written successfully
         self._init()
 
     def _find_chip(self) -> Path | None:
@@ -99,7 +115,7 @@ class PwmSysfs:
             self._w(ch / "period", str(self.period_ns))
             self._w(ch / "duty_cycle", "0")
             self._w(ch / "enable", "1")
-            self.ch, self.ok = ch, True
+            self.ch, self.ok, self.last_duty = ch, True, 0
             log.info("Fan PWM on %s, %d Hz", ch, int(1e9 / self.period_ns))
         except OSError as e:
             log.error("PWM init failed (%s); retrying every 5 s", e)
@@ -111,9 +127,12 @@ class PwmSysfs:
             if not self.ok:
                 return
         p = max(0.0, min(100.0, percent))
-        duty = interp(self.lin, p) if self.lin else p
+        # 0 % is always duty 0, whatever the linearisation table says.
+        duty = 0.0 if p <= 0 else (interp(self.lin, p) if self.lin else p)
+        ns = int(self.period_ns * duty / 100.0)
         try:
-            self._w(self.ch / "duty_cycle", str(int(self.period_ns * duty / 100.0)), retries=1)  # type: ignore[operator]
+            self._w(self.ch / "duty_cycle", str(ns), retries=1)  # type: ignore[operator]
+            self.last_duty = ns
         except OSError as e:
             log.error("PWM write failed: %s", e)
             self.ok = False
@@ -121,9 +140,16 @@ class PwmSysfs:
     def safe_off(self) -> None:
         self.set(0.0)
 
+    def holding(self) -> bool:
+        return not self.ok and self.last_duty > 0
+
 
 # ---------------------------------------------------------------- controller
 FF_TABLE = [(v, u) for u, v in FAN_MAP[1:18]]
+
+
+SETTLE_TAU_S = 1.0  # filter time constant of the airspeed's rate of change
+SETTLED_DV = 0.1  # m/s²: below this the airspeed counts as no longer moving
 
 
 def feedforward(v: float, table: list[tuple[float, float]]) -> float:
@@ -142,7 +168,7 @@ class ControllerSettings:
     ramp: float = 2.0         # m/s per s
     max_airspeed: float = 30.0
     tolerance: float = 0.2    # m/s for "steady"
-    integ_band: float = 1.0   # integrate only while |error| < band (integral separation)
+    integ_band: float = 1.0   # m/s: beyond this error the integral waits until the airspeed settles
     slew_up: float = 20.0     # %/s output slew limit
     operator_timeout_s: float = 60.0
     ff_table: list[tuple[float, float]] = field(default_factory=lambda: list(FF_TABLE))
@@ -158,6 +184,8 @@ class AirspeedController:
         self.steady_for = 0.0
         self.limit_for = 0.0
         self.state = "stopped"
+        self.v_prev: float | None = None
+        self.dv = 0.0  # filtered rate of change of the airspeed, m/s²
 
     def reset(self, v_now: float, u_now: float) -> None:
         """Bumpless start: setpoint from the measured airspeed, integrator preloaded to the current output."""
@@ -165,6 +193,7 @@ class AirspeedController:
         ff = feedforward(self.sp, self.cfg.ff_table) if self.cfg.feedforward else 0.0
         self.integ = max(-60.0, min(60.0, u_now - ff))
         self.steady_for = self.limit_for = 0.0
+        self.v_prev, self.dv = None, 0.0
 
     def step(self, target: float, v: float, dt: float, u_prev: float) -> float:
         c = self.cfg
@@ -173,14 +202,27 @@ class AirspeedController:
         stp = c.ramp * dt
         self.sp += d if abs(d) <= stp else (stp if d > 0 else -stp)
         e = self.sp - v
+        if self.v_prev is not None and dt > 0:
+            self.dv += ((v - self.v_prev) / dt - self.dv) * min(1.0, dt / SETTLE_TAU_S)
+        self.v_prev = v
         ff = feedforward(self.sp, c.ff_table) if c.feedforward else 0.0
         u_raw = ff + c.kp * e + self.integ
         at_limit = self.limit_for > 2.0
-        # Integral separation (only near the target) relies on the feedforward to get there; without
-        # feedforward the integral must work over the whole range or the error never shrinks.
-        in_band = abs(e) < c.integ_band or not c.feedforward
-        if in_band and not ((u_raw >= 100 and e > 0) or (u_raw <= 0 and e < 0) or (at_limit and e > 0)):
-            self.integ = max(-60.0, min(60.0, self.integ + c.ki * e * dt))
+        # Integral separation: far from the target the feedforward and the P term do the work, and
+        # integrating while the airspeed still catches up with a setpoint step would only wind up
+        # and overshoot. But the feedforward table comes from a model and will not match the real
+        # fan, which can leave the airspeed stuck outside the band: once the setpoint has stopped
+        # ramping and the airspeed has stopped moving, the integral works there too, with the error
+        # it adds up limited to the band. Without feedforward the integral works everywhere.
+        settled = abs(d) <= 1e-9 and abs(self.dv) < SETTLED_DV
+        if abs(e) < c.integ_band or not c.feedforward:
+            e_i = e
+        elif settled:
+            e_i = max(-c.integ_band, min(c.integ_band, e))
+        else:
+            e_i = 0.0
+        if e_i and not ((u_raw >= 100 and e > 0) or (u_raw <= 0 and e < 0) or (at_limit and e > 0)):
+            self.integ = max(-60.0, min(60.0, self.integ + c.ki * e_i * dt))
         u = max(0.0, min(100.0, ff + c.kp * e + self.integ))
         u = min(u, u_prev + c.slew_up * dt)
         self.limit_for = self.limit_for + dt if (u >= 95 and target - v > 0.3) else 0.0
@@ -215,6 +257,9 @@ class SdNotify:
 
 REVERSED_MS = -1.5  # an airspeed below this is not sensor noise around zero
 REVERSED_S = 1.0  # ... for this long while in airspeed mode: stop
+NO_AIR_OUTPUT = 40.0  # % fan output ...
+NO_AIR_MS = 1.0  # ... with the airspeed below this ...
+NO_AIR_S = 10.0  # ... for this long: no air moves although the fan should be running
 
 
 class ControlService:
@@ -244,6 +289,7 @@ class ControlService:
         self.last_client_seen = monotonic()
         self.sequence_owner: str | None = None
         self.reversed_for = 0.0  # how long the airspeed has read clearly negative in airspeed mode
+        self.no_air_for = 0.0  # how long the fan has run well above idle with no airflow measured
         self.hold: str | None = None  # e.g. "Zeroing": the fan must not start while still air is measured
         self.on_stop: list[Any] = []
         self.on_start: list[Any] = []  # called before the fan starts (the recorder leaves idle compaction)
@@ -282,6 +328,11 @@ class ControlService:
             raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
         if mode == "airspeed" and (self.airspeed_now() or 0.0) < REVERSED_MS:
             raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
+        if not self.fan.ok:
+            self.fan.set(0.0)  # try to set the output up again now
+            if not self.fan.ok:
+                raise ValueError("The fan output is not ready: the PWM channel was not found or cannot be written. "
+                                 "After the first install, restart the Pi once; otherwise see the log.")
         self.reversed_for = 0.0
         for fn in self.on_start:
             fn()
@@ -314,20 +365,35 @@ class ControlService:
         self.fan.set(0.0)
         self.sequence_owner = None
         self.ctl.state = "stopped"
-        self.db.event("control.stop", {"reason": reason, "from": was})
+        self.no_air_for = 0.0
+        self._event("control.stop", {"reason": reason, "from": was})
         for fn in self.on_stop:
-            fn(reason)
+            try:
+                fn(reason)
+            except Exception:  # noqa: BLE001 - one listener must not keep the others from running
+                log.exception("stop listener failed")
 
     def set_target(self, value: float) -> None:
-        self.target = max(0.0, min(self.cfg.max_airspeed, float(value)))
+        self.target = max(0.0, min(self.cfg.max_airspeed, _finite(value)))
 
     def set_manual(self, value: float) -> None:
-        self.manual = max(0.0, min(100.0, float(value)))
+        self.manual = max(0.0, min(100.0, _finite(value)))
 
     def raise_alarm(self, code: str, message: str) -> None:
         self.alarm = {"code": code, "message": message, "t": now_us()}
-        self.db.event("alarm", self.alarm)
-        self.events("alarm.raised", self.alarm)
+        self._event("alarm", self.alarm)
+        try:
+            self.events("alarm.raised", self.alarm)
+        except Exception:  # noqa: BLE001
+            log.exception("alarm broadcast failed")
+
+    def _event(self, kind: str, data: dict) -> None:
+        """Log an event; never fails, so the safety paths (stop, alarms) always run to the end
+        (e.g. with a full disk)."""
+        try:
+            self.db.event(kind, data)
+        except Exception:  # noqa: BLE001
+            log.exception("could not log event %s", kind)
 
     # --- loop ------------------------------------------------------------------------
     def state_dict(self) -> dict:
@@ -370,6 +436,7 @@ class ControlService:
                 if self.alarm and self.alarm.get("code") == "airspeed_lost":
                     self.alarm = None
                 self.output = self.ctl.step(self.target, v, dt, self.output)
+        self._check_airflow(dt)
         # operator watchdog
         if self.ui_clients > 0:
             self.last_client_seen = monotonic()
@@ -378,6 +445,37 @@ class ControlService:
             self.raise_alarm("operator_lost", "No screen connected: the fan was stopped.")
             self.stop("operator_lost")
         self.fan.set(self.output)
+        if not self.fan.ok and self.mode != "stopped":
+            self.raise_alarm("fan_output", "The fan output could not be written: the fan was stopped. See the log.")
+            self.stop("fan_output")
+        if self.fan.holding():
+            # The PWM pin may keep the last duty, and it cannot be written: only the service's
+            # stop hook (pwm-off) can switch it off. Exit, so systemd runs it and restarts us.
+            log.critical("fan PWM cannot be written and may still be on: exiting so pwm-off switches it off")
+            os._exit(70)
+
+    def _check_airflow(self, dt: float) -> None:
+        """The fan runs well above idle but no air moves: a pitot tube came off, or the drive cabinet
+        is not on external setpoint. In airspeed mode the controller would push to 100 % and hold it
+        (and jump when the cabinet is switched over), so it stops; in fan power mode it warns."""
+        v = self.airspeed_now()
+        if self.mode == "stopped" or v is None or self.output < NO_AIR_OUTPUT or v >= NO_AIR_MS:
+            self.no_air_for = 0.0
+            if self.alarm and self.alarm.get("code") == "no_airflow" and self.mode == "manual":
+                self.alarm = None  # the warning (fan power mode) ends with its cause
+            return
+        self.no_air_for += dt
+        if self.no_air_for < NO_AIR_S:
+            return
+        if self.mode == "airspeed":
+            self.raise_alarm("no_airflow", f"The fan output was above {NO_AIR_OUTPUT:.0f} % for {NO_AIR_S:.0f} s but "
+                             "the airspeed stayed near 0: the fan was stopped. Check that the drive cabinet is on "
+                             "external setpoint and that the pitot tubes are connected.")
+            self.stop("no_airflow")
+        elif self.alarm is None or self.alarm.get("code") != "no_airflow":
+            self.raise_alarm("no_airflow", f"The fan output is above {NO_AIR_OUTPUT:.0f} % but the airspeed stays "
+                             "near 0. Check that the drive cabinet is on external setpoint and that the pitot tubes "
+                             "are connected.")
 
     async def run(self) -> None:
         self.sd.notify("READY=1")
