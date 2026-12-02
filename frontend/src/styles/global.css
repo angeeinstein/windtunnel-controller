@@ -39,9 +39,10 @@ button,input,select,textarea{font:inherit;color:inherit}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
 
 /* ---------- shell ---------- */
-.app{height:100%;display:grid;grid-template-columns:96px minmax(0,1fr);grid-template-rows:68px minmax(0,1fr);
+.app{height:100%;display:grid;grid-template-columns:96px minmax(0,1fr);grid-template-rows:68px auto minmax(0,1fr);
+  grid-template-areas:"top top" "banner banner" "nav main";
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));column-gap:16px}
-.top{grid-column:1/-1;display:flex;align-items:center;gap:14px;min-width:0}
+.top{grid-area:top;display:flex;align-items:center;gap:14px;min-width:0}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:19px;letter-spacing:.01em;white-space:nowrap}
 .brand svg{width:34px;height:34px;color:var(--accent)}
 .brand small{display:block;font-weight:500;font-size:12px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
@@ -59,17 +60,18 @@ button,input,select,textarea{font:inherit;color:inherit}
 .lockbtn svg{width:22px;height:22px}
 .lockbtn.open{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
 
-.nav{display:flex;flex-direction:column;gap:6px;padding-block:4px 16px;overflow:auto}
+.nav{grid-area:nav;display:flex;flex-direction:column;gap:6px;padding-block:4px 16px;overflow:auto}
 .nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:11px 4px;border-radius:var(--r);color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;letter-spacing:.02em;position:relative}
 .nav a svg{width:26px;height:26px}
 .nav a.on{background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
 .nav a .lk{position:absolute;top:6px;right:10px;width:12px;height:12px;color:var(--faint)}
 .nav .sep{height:1px;background:var(--line);margin:6px 10px}
-main{min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
+main{grid-area:main;min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
 
 @media (max-width:900px){
   body{overflow:auto}
-  .app{height:auto;min-height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+  .app{height:auto;min-height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto;
+    grid-template-areas:"top" "banner" "main" "nav"}
   /* STOP stays on screen while the page scrolls, and above a dialog's backdrop (the sticky
      header is its own layer, so the whole header sits above it here) */
   .top{flex-wrap:wrap;padding-block:10px;gap:10px;position:sticky;top:0;z-index:55;background:var(--bg)}
@@ -78,10 +80,12 @@ main{min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
   .clock{display:none}
   .btn-stop{height:46px;padding:0 18px;font-size:17px;margin-left:auto}
   .lockbtn{height:46px;width:46px}
-  .nav{position:sticky;bottom:0;flex-direction:row;overflow-x:auto;background:var(--bg);border-top:1px solid var(--line);padding-block:6px calc(6px + env(safe-area-inset-bottom,0px));z-index:5;order:3}
+  .nav{position:sticky;bottom:0;flex-direction:row;overflow-x:auto;background:var(--bg);border-top:1px solid var(--line);padding-block:6px calc(6px + env(safe-area-inset-bottom,0px));z-index:5}
   .nav a{min-width:72px;padding:6px 4px;font-size:12px}
   .nav .sep{display:none}
   main{overflow:visible}
+  /* stays under the sticky header while the page scrolls */
+  .banner{position:sticky;top:var(--top-h,0px);z-index:54;margin-bottom:10px;font-size:15px}
 }
 
 /* ---------- generic pieces ---------- */
@@ -218,7 +222,11 @@ body.conn-lost .live-badge{visibility:hidden}
 .pin-dots i.f{background:var(--fg);border-color:var(--fg)}
 .toasts{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:8px;z-index:60}
 .toast{background:var(--fg);color:var(--bg);padding:12px 16px;border-radius:var(--r-sm);font-weight:600;box-shadow:var(--shadow);max-width:420px}
-.banner{position:fixed;left:50%;top:84px;transform:translateX(-50%);z-index:40;background:var(--crit);color:#fff;padding:12px 18px;border-radius:var(--r);font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,.3);display:flex;gap:12px;align-items:center}
+/* alarm and connection banners (App.tsx Banners): a full-width strip right under the header that
+   pushes the screen down instead of covering it */
+.banner{grid-area:banner;display:flex;gap:12px;align-items:center;min-height:48px;margin:0 calc(-1 * max(16px,env(safe-area-inset-right,0px))) 12px calc(-1 * max(16px,env(safe-area-inset-left,0px)));
+  padding:6px max(16px,env(safe-area-inset-right,0px)) 6px max(16px,env(safe-area-inset-left,0px));background:var(--crit);color:#fff;font-weight:700}
+.banner>span:not(.spin){flex:1}
 .series-pick{display:flex;flex-wrap:wrap;gap:8px}
 .series-pick label{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid var(--line);border-radius:999px;font-size:14px;cursor:pointer;background:var(--panel-2)}
 .series-pick input{width:18px;height:18px;accent-color:var(--accent)}
@@ -234,7 +242,7 @@ html,body{margin:0}
 #root{height:100%}
 a{color:var(--accent)}
 .banner.disc{background:var(--warn);color:#fff}
-.banner.disc .spin{width:16px;height:16px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite}
+.banner.disc .spin{flex:none;width:16px;height:16px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .toast.err{background:var(--crit);color:#fff}
 .chip.demo{background:var(--warn-soft);border-color:var(--warn);color:var(--warn);font-weight:600}
@@ -246,7 +254,6 @@ a{color:var(--accent)}
 .compedit{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .field input[type=checkbox]{min-height:0}
 @media (max-width:900px){
-  .banner{top:auto;bottom:calc(84px + env(safe-area-inset-bottom,0px));max-width:calc(100% - 32px)}
   .toasts{bottom:calc(84px + env(safe-area-inset-bottom,0px));left:16px;right:16px}
   .toast{max-width:none}
 }

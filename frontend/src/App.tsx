@@ -187,6 +187,8 @@ function Banners() {
   useEffect(() => {
     document.body.classList.toggle('conn-lost', lost);
   }, [lost]);
+  // A strip under the header (styles: .banner): it pushes the screen down rather than cover
+  // the controls below it.
   return (
     <>
       {disc ? (
@@ -220,6 +222,7 @@ export function App() {
     <>
       <div className="app" id="app">
         <Header />
+        <Banners />
         <Nav cur={parent?.[0] ?? name} />
         <main id="view">
           {ready ? (
@@ -239,7 +242,6 @@ export function App() {
           )}
         </main>
       </div>
-      <Banners />
       <Overlays />
     </>
   );

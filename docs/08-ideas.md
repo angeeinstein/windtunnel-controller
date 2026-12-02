@@ -114,8 +114,6 @@ as "don't change this". These are therefore questions, not recommendations:
   less than a pixel wide. *Proposal:* zoom and presets ("Today", "Last hour", a run), like
   Grafana's time picker.
 * **Small things:**
-  * the "connection lost" message could be a full-width strip under the header rather than a
-    box over the plot controls;
   * the program step list repeats itself ("Hold | Hold 5.0 m/s");
   * the node configuration could show I²C addresses in hex ("0x26 (38)") as the datasheet
     does, and flag duplicate pins and input-only pins (GPIO 34–39) as outputs right away;
