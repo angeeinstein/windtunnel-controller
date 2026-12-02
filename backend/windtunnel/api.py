@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .clock import US, now_us
+from .config import AP_ADDRESS
 from .export import FrameWriter, export_channels, file_name, preview, write_csv
 from .formula import FormulaError
 from .nodes import TEMPLATES, NodeError
@@ -674,11 +675,18 @@ async def repair(c: Core = Depends(core)) -> dict:
 
 @router.get("/system/network")
 async def network(request: Request, c: Core = Depends(core)) -> dict:
-    ap = dict(await _agent(c, "ap.get"))
+    """Access point, internet uplink and connected nodes. The AP passphrase only for the admin."""
+    agent_ap = await _agent(c, "ap.get")
+    ap = {k: v for k, v in agent_ap.items() if k != "psk"}
+    ap["address"] = AP_ADDRESS
     if c.auth.valid(request.cookies.get("wt_admin")):
-        ap["psk"] = c.ap_credentials()[1]
+        ap["psk"] = agent_ap.get("psk", "")
     up = await _agent(c, "uplink.status")
-    return {"ap": ap, "uplink": up, "clients": [n for n in c.hub.summary() if n["online"]]}
+    try:  # saved uplink networks; fails without NetworkManager or the second adapter
+        saved = (await c.agent.call("uplink.list", {"scan": False})).get("saved", [])
+    except AgentError:
+        saved = []
+    return {"ap": ap, "uplink": up, "saved": saved, "clients": [n for n in c.hub.summary() if n["online"]]}
 
 
 class ApBody(BaseModel):
@@ -691,7 +699,7 @@ async def _nodes_wifi(c: Core, ssid: str, psk: str) -> None:
     """Stage credentials on every connected node (each reverts by itself if it cannot reconnect)."""
     for did in list(c.hub.sessions):
         try:
-            await c.hub.command(did, "wifi.set", {"ssid": ssid, "psk": psk, "server": "10.42.0.1"})
+            await c.hub.command(did, "wifi.set", {"ssid": ssid, "psk": psk, "server": AP_ADDRESS})
         except NodeError:
             pass
 
@@ -700,7 +708,8 @@ async def _nodes_wifi(c: Core, ssid: str, psk: str) -> None:
 async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
     """Change the AP. The agent reverts it after `revert_in` s unless confirmed; nodes commit new
     credentials as soon as they reconnect, so before that revert they are given the old ones back."""
-    old_ssid, old_psk = c.ap_credentials()
+    old = await _agent(c, "ap.get")
+    old_ssid, old_psk = str(old.get("ssid", "")), str(old.get("psk", ""))
     await _nodes_wifi(c, body.ssid, body.psk)
     res = await _agent(c, "ap.set", body.model_dump())
     if c.ap_revert_task:
@@ -836,18 +845,18 @@ def _export_range(body: ExportBody, c: Core) -> tuple[int, int, str]:
 @router.post("/export/preview")
 def export_preview(body: ExportBody, c: Core = Depends(core)) -> dict:
     t0, t1, name = _export_range(body, c)
-    keys = export_channels(c.store, c.db, body.include_raw)
-    fw = FrameWriter(c.store, c.db, keys, body.iso_time, body.decimal, name)
+    cols = export_channels(c.db, t0, t1, body.include_raw)
+    fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
     rows_est = max(0, (t1 - t0) // 100_000)
     return {"text": preview(fw, t0, t1), "file": file_name(t0, name), "rows": rows_est, "columns": len(fw.header()),
-            "bytes": rows_est * (len(keys) * 9 + 50)}
+            "bytes": rows_est * (len(cols) * 9 + 50)}
 
 
 @router.post("/export")
 async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
     t0, t1, name = _export_range(body, c)
-    keys = export_channels(c.store, c.db, body.include_raw)
-    fw = FrameWriter(c.store, c.db, keys, body.iso_time, body.decimal, name)
+    cols = export_channels(c.db, t0, t1, body.include_raw)
+    fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
     fname = file_name(t0, name)
 
     async def run(job: Any) -> dict:

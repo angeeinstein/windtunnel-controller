@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Display, Job, NetworkInfo, SystemInfo, UpdateInfo } from '../api/models';
+import { uplinkName } from '../ui/uplink';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { setLive, useLive } from '../store/live';
@@ -98,7 +99,7 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
             <b>{v?.backend ?? '…'}</b>{' '}
             <span className="mono muted">
               {v?.branch ?? upd?.branch ?? ''}
-              {v?.commit || upd?.commit ? ` @ ${v?.commit ?? upd?.commit}` : ''}
+              {v?.commit || upd?.commit ? ` @ ${(v?.commit ?? upd?.commit ?? '').slice(0, 7)}` : ''}
             </span>
             {sys?.mode && sys.mode !== 'hardware' ? <span className="pill warn" style={{ marginLeft: 8 }}>{sys.mode} mode</span> : null}
           </dd>
@@ -106,9 +107,13 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
           <dd>{sys?.firmware?.version ? `${sys.firmware.version} bundled` : 'no image installed'}</dd>
           <dt>Internet</dt>
           <dd>
-            {uplink?.internet ? (
+            {uplink?.state === 'internet' ? (
               <>
-                <span className="pill ok">connected</span> {uplink.kind} → {uplink.network}
+                <span className="pill ok">connected</span> {uplinkName(uplink)}
+              </>
+            ) : uplink?.state === 'connected' ? (
+              <>
+                <span className="pill warn">no internet</span> {uplinkName(uplink)} is connected, but GitHub cannot be reached.
               </>
             ) : (
               <>
@@ -117,13 +122,21 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
             )}
           </dd>
         </dl>
-        {upd && upd.behind ? (
+        {upd?.fetch_error ? (
+          <div className="note warn">
+            Could not check for updates: <span className="mono">{upd.fetch_error}</span>
+          </div>
+        ) : upd && upd.behind ? (
           <div className="note">
-            <b>{upd.behind} updates available</b>
+            <b>
+              {upd.behind} {upd.behind === 1 ? 'update' : 'updates'} available
+            </b>
             {upd.commits.length ? (
               <ul style={{ margin: '6px 0 0', paddingLeft: 20 }}>
-                {upd.commits.map((c, i) => (
-                  <li key={i}>{c}</li>
+                {upd.commits.map((c) => (
+                  <li key={c.commit}>
+                    {c.subject} <span className="muted">· {new Date(c.date).toLocaleDateString('en-GB')}</span>
+                  </li>
                 ))}
               </ul>
             ) : null}
@@ -204,7 +217,7 @@ function NetworkPanel({ net, reload }: { net: NetworkInfo | null; reload: () => 
           <dt>Network name</dt>
           <dd className="mono">{a.ssid}</dd>
           <dt>Password</dt>
-          <dd className="mono">{admin ? <span className="muted">set under Change network</span> : '•••••••• (admin)'}</dd>
+          <dd className="mono">{admin && a.psk ? a.psk : '•••••••• (admin)'}</dd>
           <dt>Pi address</dt>
           <dd className="mono">{a.address} · windtunnel.local</dd>
           <dt>Channel</dt>
@@ -258,8 +271,10 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
   const [ssid, setSsid] = useState(net.ap.ssid);
   const [psk, setPsk] = useState('');
   const [channel, setChannel] = useState(net.ap.channel);
-  const [revert, setRevert] = useState<number | null>(null);
-  const [left, setLeft] = useState(0);
+  // an earlier change that is not confirmed yet: offer to keep it
+  const pending = net.ap.pending;
+  const [revert, setRevert] = useState<number | null>(pending ? Date.now() + pending.revert_in * 1000 : null);
+  const [left, setLeft] = useState(pending?.revert_in ?? 0);
   useEffect(() => {
     if (revert === null) return;
     const iv = window.setInterval(() => setLeft(Math.max(0, Math.round((revert - Date.now()) / 1000))), 500);
@@ -268,7 +283,12 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
   const apply = () =>
     adminAction(async () => {
       const r = await api.put('/api/system/ap', { body: { ssid, psk, channel } });
-      const s = r.revert_in_s ?? 180;
+      if (!r.changed) {
+        toast('Nothing changed');
+        close();
+        return;
+      }
+      const s = r.revert_in ?? 180;
       setRevert(Date.now() + s * 1000);
       setLeft(s);
       onDone();
@@ -350,12 +370,12 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
 }
 
 function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDone: () => void }) {
-  const [saved, setSaved] = useState<string[]>(net.uplink.saved ?? []);
+  const [saved, setSaved] = useState(net.saved);
   const [ssid, setSsid] = useState('');
   const [psk, setPsk] = useState('');
   const refresh = async () => {
     const n = await api.get('/api/system/network');
-    setSaved(n.uplink.saved ?? []);
+    setSaved(n.saved);
     onDone();
   };
   return (
@@ -374,11 +394,11 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
         </p>
         <table className="t">
           <tbody>
-            {saved.map((s) => (
+            {saved.map(({ ssid: s, active }) => (
               <tr key={s}>
                 <td>{s}</td>
                 <td className="r">
-                  <span className="pill">saved</span>{' '}
+                  <span className={`pill ${active ? 'ok' : ''}`}>{active ? 'connected' : 'saved'}</span>{' '}
                   <button
                     className="btn sm danger"
                     onClick={() =>
@@ -420,11 +440,11 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
           disabled={!ssid.trim()}
           onClick={() =>
             adminAction(async () => {
-              await api.post('/api/system/uplink', { body: { ssid: ssid.trim(), psk } });
+              const r = await api.post('/api/system/uplink', { body: { ssid: ssid.trim(), psk } });
               setSsid('');
               setPsk('');
               await refresh();
-              toast('Network saved');
+              toast(r.connected ? 'Network saved and connected' : 'Network saved. The Pi joins it when it is in range.');
             }, 'Changing uplink networks needs the admin PIN.')
           }
         >

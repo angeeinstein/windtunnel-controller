@@ -174,19 +174,32 @@ export interface UsbDevice {
   path: string;
 }
 
+/** The agent's uplink.status: how the Pi reaches the internet (default route). */
 export interface Uplink {
-  kind: string;
-  network: string;
-  connected: boolean;
-  internet: boolean;
-  saved?: string[];
+  state: 'none' | 'connected' | 'internet';
+  device: string | null;
+  /** NetworkManager device type, e.g. "wifi" or "ethernet" (USB tethering) */
+  type: string | null;
+  /** NetworkManager connection name, e.g. "uplink Phone hotspot" */
+  connection: string | null;
+  gateway?: string | null;
 }
 
+export interface UpdateCommit {
+  commit: string;
+  date: string;
+  subject: string;
+}
+
+/** The agent's update.check. `behind` is null when the log could not be read. */
 export interface UpdateInfo {
   branch: string;
   commit: string;
-  behind: number;
-  commits: string[];
+  behind: number | null;
+  commits: UpdateCommit[];
+  detached: boolean;
+  previous: string | null;
+  fetch_error: string | null;
 }
 
 export interface SystemFlags {
@@ -291,9 +304,27 @@ export interface Storage {
 }
 
 export interface NetworkInfo {
-  ap: { ssid: string; channel: number; address: string };
+  ap: {
+    ssid: string;
+    channel: number;
+    address: string;
+    active: boolean;
+    interface: string | null;
+    /** an unconfirmed change: the old settings come back after revert_in s */
+    pending: { revert_in: number } | null;
+    /** only for the admin */
+    psk?: string;
+  };
   uplink: Uplink;
+  saved: { ssid: string; active: boolean }[];
   clients: NodeSummary[];
+}
+
+export interface SerialPort {
+  port: string;
+  by_id: string | null;
+  description: string;
+  usb_id?: string;
 }
 
 export interface ExportPreview {

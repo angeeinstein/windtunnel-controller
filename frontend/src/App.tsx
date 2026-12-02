@@ -18,6 +18,7 @@ import { ChannelsView } from './views/Channels';
 import { CalibrationView } from './views/Calibration';
 import { NodesView } from './views/Nodes';
 import { SystemView } from './views/System';
+import { uplinkName } from './ui/uplink';
 
 type NavItem = [route: string, label: string, icon: IconName, admin?: boolean] | 'sep';
 const NAV: NavItem[] = [
@@ -119,8 +120,8 @@ function Chips() {
         {run ? `Run: ${run.name}` : 'Recording'}
       </span>
       <span className="chip" onClick={() => go('system')}>
-        <i className={`dot ${uplink?.internet ? 'ok' : ''}`} />
-        {uplink?.internet ? `Internet via ${uplink.network || 'uplink'}` : 'Offline'}
+        <i className={`dot ${uplink?.state === 'internet' ? 'ok' : ''}`} />
+        {uplink?.state === 'internet' ? `Internet via ${uplinkName(uplink)}` : 'Offline'}
       </span>
       {simulated ? (
         <span className="chip demo" onClick={() => go('system')} title="Demo mode: the tunnel and the nodes are simulated">

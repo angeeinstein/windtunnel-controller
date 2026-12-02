@@ -181,3 +181,29 @@ def test_fan_cannot_start_while_zeroing(client):
     c.control.hold = None
     assert client.post("/api/control/start", json={"mode": "manual"}).status_code == 200
     client.post("/api/control/stop")
+
+
+def test_network_hides_the_ap_passphrase_without_admin(client):
+    """The agent's ap.get includes the passphrase; only the admin may see it (Codex P1)."""
+    net = client.get("/api/system/network").json()
+    assert "psk" not in net["ap"] and net["ap"]["address"] == "10.42.0.1"
+    assert net["saved"] == [{"ssid": "Phone hotspot", "active": False}]
+    assert net["uplink"]["state"] in ("none", "connected", "internet")
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.get("/api/system/network").json()["ap"]["psk"] == "demo-passphrase"
+
+
+def test_ap_change_reports_the_agents_revert_time(client):
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.put("/api/system/ap", json={"ssid": "wt2", "psk": "new-passphrase", "channel": 6}).json()
+    assert r == {"changed": True, "revert_in": 180}
+    assert client.get("/api/system/network").json()["ap"]["pending"]["revert_in"] > 170
+    assert client.put("/api/system/ap", json={"ssid": "wt3", "psk": "new-passphrase", "channel": 6}).status_code == 503
+    assert client.post("/api/system/ap/confirm").json() == {"confirmed": True}
+    assert client.get("/api/system/network").json()["ap"]["pending"] is None
+
+
+def test_update_check_has_the_agents_shape(client):
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.post("/api/system/update/check").json()
+    assert set(r) >= {"behind", "commits", "branch", "commit", "fetch_error"}

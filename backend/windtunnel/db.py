@@ -103,8 +103,23 @@ class Database:
         self._channel_ids[key] = cid
         return cid
 
-    def known_channel_keys(self) -> dict[str, int]:
-        return dict(self._channel_ids)
+    def define_channel(self, key: str, label: str, unit: str, kind: str, meta: dict | None = None) -> int:
+        """Store or refresh a channel's metadata. The export labels stored data from it, also for
+        channels whose source (a node, a formula) is gone now."""
+        with self.lock:
+            self.conn.execute(
+                "INSERT INTO channels(key,label,unit,kind,meta,created) VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE"
+                " SET label=excluded.label, unit=excluded.unit, kind=excluded.kind, meta=excluded.meta",
+                (key, label, unit, kind, json.dumps(meta or {}), now_us()))
+            cid = self.conn.execute("SELECT id FROM channels WHERE key=?", (key,)).fetchone()[0]
+        self._channel_ids[key] = cid
+        return cid
+
+    def channels_with_data(self, t0: int, t1: int) -> list[dict]:
+        """Stored channels that have samples between t0 and t1 (one index seek per channel)."""
+        rows = self.query("SELECT key,label,unit,kind FROM channels c WHERE EXISTS"
+                          " (SELECT 1 FROM samples s WHERE s.channel_id=c.id AND s.t BETWEEN ? AND ?)", (t0, t1))
+        return [dict(r) for r in rows]
 
     # --- events ---------------------------------------------------------------
     def event(self, kind: str, data: dict | None = None, t: int | None = None) -> None:

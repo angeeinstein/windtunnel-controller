@@ -23,7 +23,7 @@ class AgentClient:
     def __init__(self, socket_path: str) -> None:
         self.path = socket_path
 
-    LONG = {"uplink.join", "update.check", "serial.list", "usb.mount", "usb.eject", "ap.set"}
+    LONG = {"uplink.join", "uplink.list", "update.check", "serial.list", "usb.mount", "usb.eject", "ap.set"}
 
     async def call(self, action: str, args: dict | None = None, timeout: float = 30.0) -> Any:
         if action in self.LONG:
@@ -86,9 +86,14 @@ def normalize_usb(devices: list[dict] | None) -> list[dict]:
 
 
 class SimulatedAgent:
-    """Plausible answers for demo/dev mode. Nothing on the host is changed."""
+    """Demo/dev stand-in for the root agent. Nothing on the host is changed.
+
+    Every answer has exactly the shape of the real agent's (agent/windtunnel_agent.py, contract in
+    docs/spec/conventions.md), so demo mode exercises the same backend and UI code as the Pi.
+    """
 
     simulated = True
+    AP_REVERT_S = 180
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -96,57 +101,91 @@ class SimulatedAgent:
         self.usb_present = True
         self.usb_mounted = False
         self.usb_path = data_dir / "exports"
-        self.uplink = {"kind": "USB WiFi (wlan1)", "network": "Phone hotspot", "connected": False, "internet": False,
-                       "saved": ["Phone hotspot"]}
-        self.ap = {"ssid": "windtunnel", "channel": 6, "address": "10.42.0.1"}
-        self.update = {"branch": "main", "commit": "demo", "behind": 0, "commits": []}
+        self.saved: list[str] = ["Phone hotspot"]
+        self.uplink: dict[str, Any] = {"state": "none", "device": None, "type": None, "connection": None}
+        self.ap = {"ssid": "windtunnel", "channel": 6, "psk": "demo-passphrase"}
+        self.ap_old: dict | None = None
+        self.ap_deadline = 0.0
 
-    def _job(self, lines: list[str]) -> dict:
-        jid = secrets.token_hex(4)
-        self.jobs[jid] = {"started": time.monotonic(), "lines": lines}
+    def _job(self, kind: str, title: str, lines: list[str]) -> dict:
+        jid = f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}-{secrets.token_hex(2)}"
+        self.jobs[jid] = {"started": time.monotonic(), "created": time.time(), "kind": kind, "title": title,
+                          "lines": lines}
         return {"job": jid}
+
+    def _job_view(self, jid: str) -> tuple[dict, str, str]:
+        j = self.jobs.get(jid)
+        if not j:
+            raise AgentError(f"no job {jid}")
+        n = int((time.monotonic() - j["started"]) / 0.5)
+        done = n >= len(j["lines"])
+        text = "".join(line + "\n" for line in j["lines"][:n])
+        summary = {"job": jid, "kind": j["kind"], "title": j["title"], "state": "done" if done else "running",
+                   "exit": 0 if done else None, "created": j["created"],
+                   "finished": j["created"] + 0.5 * len(j["lines"]) if done else None}
+        return summary, text, summary["state"]
+
+    def _ap_expire(self) -> None:
+        if self.ap_old and time.time() >= self.ap_deadline:
+            self.ap, self.ap_old = self.ap_old, None
 
     async def call(self, action: str, args: dict | None = None, timeout: float = 30.0) -> Any:
         args = args or {}
         await asyncio.sleep(0.05)
         if action == "ping":
-            return {"version": "simulated"}
+            return {"version": "simulated", "profile": "demo"}
         if action == "update.check":
-            return self.update
+            return {"behind": 0, "commits": [], "branch": "main", "commit": "0" * 40, "detached": False,
+                    "previous": None, "fetch_error": None}
         if action in ("update.install", "apply", "rollback"):
-            return self._job([f"$ windtunnel {action.replace('update.install', 'update')}",
-                              "Demo mode: nothing is changed on this machine.", "PLAY RECAP: ok=0 changed=0 failed=0",
-                              "✓ Done"])
+            cmd = {"update.install": "update"}.get(action, action)
+            return self._job(cmd, cmd.capitalize(), [f"$ windtunnel {cmd}", "Demo mode: nothing is changed on this machine.",
+                                                     "PLAY RECAP: ok=0 changed=0 failed=0", "✓ Done"])
         if action == "job.status":
-            j = self.jobs.get(args.get("job", ""))
-            if not j:
-                raise AgentError("Unknown job")
-            n = int((time.monotonic() - j["started"]) / 0.5)
-            done = n >= len(j["lines"])
-            return {"state": "done" if done else "running", "exit": 0 if done else None, "log_tail": "\n".join(j["lines"][:n])}
+            summary, text, _ = self._job_view(str(args.get("job", "")))
+            return {**summary, "log_tail": text[-4000:]}
         if action == "job.log":
-            j = self.jobs.get(args.get("job", ""))
-            n = int((time.monotonic() - j["started"]) / 0.5) if j else 0
-            text = "\n".join(j["lines"][:n]) if j else ""
-            return {"text": text[int(args.get("offset", 0)):], "offset": len(text)}
+            _, text, state = self._job_view(str(args.get("job", "")))
+            offset = int(args.get("offset", 0))
+            return {"text": text[offset:], "offset": len(text), "state": state}
+        if action == "job.list":
+            return {"jobs": [self._job_view(j)[0] for j in list(self.jobs)[-20:]]}
         if action == "uplink.status":
-            return self.uplink
+            return dict(self.uplink)
         if action == "uplink.list":
-            return {"saved": self.uplink["saved"]}
+            active = self.uplink.get("connection")
+            return {"adapters": ["wlan1"], "saved": [{"ssid": s, "active": f"uplink {s}" == active} for s in self.saved],
+                    "visible": [{"ssid": "Phone hotspot", "signal": 62, "security": "WPA2", "in_use": False}]
+                    if args.get("scan", True) is not False else []}
         if action == "uplink.join":
-            self.uplink["saved"] = sorted(set(self.uplink["saved"]) | {str(args.get("ssid"))})
-            return {}
+            ssid = str(args.get("ssid", ""))
+            self.saved = sorted(set(self.saved) | {ssid})
+            return {"saved": True, "connected": False, "message": "Demo mode: no network is joined."}
         if action == "uplink.forget":
-            self.uplink["saved"] = [s for s in self.uplink["saved"] if s != args.get("ssid")]
-            return {}
+            found = [s for s in self.saved if s == args.get("ssid")]
+            if not found:
+                raise AgentError(f"no saved network {args.get('ssid')}")
+            self.saved = [s for s in self.saved if s not in found]
+            return {"forgotten": len(found)}
         if action == "ap.get":
-            return self.ap
+            self._ap_expire()
+            pending = {"revert_in": max(0, round(self.ap_deadline - time.time()))} if self.ap_old else None
+            return {**self.ap, "active": True, "interface": "wlan0", "pending": pending}
         if action == "ap.set":
-            self.ap.update({k: args[k] for k in ("ssid", "channel") if k in args})
-            return {"revert_in_s": 180}
+            self._ap_expire()
+            if self.ap_old:
+                raise AgentError("an earlier change of the access point waits for its confirmation (ap.confirm)")
+            new = {**self.ap, **{k: args[k] for k in ("ssid", "psk", "channel") if k in args}}
+            if new == self.ap:
+                return {"changed": False}
+            self.ap_old = dict(self.ap)
+            self.ap, self.ap_deadline = new, time.time() + self.AP_REVERT_S
+            return {"changed": True, "revert_in": self.AP_REVERT_S}
         if action == "ap.confirm":
-            return {}
-        # USB answers have exactly the real agent's shape (agent/windtunnel_agent.py usb_entries).
+            if not self.ap_old:
+                raise AgentError("no access point change is waiting for confirmation")
+            self.ap_old = None
+            return {"confirmed": True}
         if action == "usb.list":
             if not self.usb_present:
                 return {"devices": []}
@@ -161,20 +200,23 @@ class SimulatedAgent:
         if action == "usb.eject":
             self.usb_present = self.usb_mounted = False
             return {"ejected": "/dev/sda"}
-        if action == "usb.simulate_insert":
+        if action == "usb.simulate_insert":  # demo only: the UI's "insert a stick" button
             self.usb_present = True
             return {}
         if action == "serial.list":
-            return {"ports": [{"port": "/dev/ttyUSB0", "description": "Simulated CP2102 USB-UART", "chip": "ESP32-D0WD-V3"}]}
+            name = "usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
+            return {"ports": [{"port": "/dev/ttyUSB0", "by_id": f"/dev/serial/by-id/{name}", "description": name,
+                               "usb_id": "10c4:ea60"}]}
         if action == "serial.flash":
-            return self._job(["esptool.py v4.8 (simulated)", "Connecting....", "Chip is ESP32-D0WD-V3",
+            return self._job("serial-flash", f"Flash the node on {Path(str(args.get('port', ''))).name}",
+                             ["esptool.py v4.8 (simulated)", "Connecting....", "Chip is ESP32-D0WD-V3",
                               "Writing bootloader…", "Writing partition table…", "Writing app…", "Writing provisioning…",
                               "Hash of data verified.", "Hard resetting via RTS pin…"])
         if action == "time.set":
-            return {}
+            return {"time": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}
         if action in ("system.reboot", "system.shutdown"):
-            return {"demo": True}
-        raise AgentError(f"Unknown action {action}")
+            return {"in_seconds": 3}  # demo: nothing happens
+        raise AgentError(f"unknown action {action}")
 
 
 async def follow_agent_job(agent: Any, job_id: str, on_line: Any, poll: float = 0.5, timeout: float = 3600) -> int:

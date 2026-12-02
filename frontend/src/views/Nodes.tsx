@@ -2,7 +2,7 @@
    restart, firmware update, Add node over USB (serial port → flash → new node → adopt). */
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '../api/client';
-import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc } from '../api/models';
+import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, SerialPort } from '../api/models';
 import { dur, fmt } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -635,7 +635,7 @@ function AdoptDialog({ close, deviceId, info, onDone }: { close: Close; deviceId
 
 function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | null; onDone: () => void }) {
   const [step, setStep] = useState(0);
-  const [ports, setPorts] = useState<{ port: string; description?: string; chip?: string }[] | null>(null);
+  const [ports, setPorts] = useState<SerialPort[] | null>(null);
   const [port, setPort] = useState('');
   const [portErr, setPortErr] = useState('');
   const [jobId, setJobId] = useState<string | null>(null);
@@ -703,7 +703,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
                 ) : null}
                 <div className="note">
                   Found <span className="mono">{sel?.port}</span>
-                  {sel?.chip ? ` · ${sel.chip}` : ''}
+                  {sel?.usb_id ? ` · USB ${sel.usb_id}` : ''}
                   {sel?.description ? ` · ${sel.description}` : ''}
                 </div>
               </>

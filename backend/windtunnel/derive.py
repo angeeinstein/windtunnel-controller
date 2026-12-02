@@ -185,14 +185,15 @@ class Deriver:
             for k in ("lift", "drag", "moment"):
                 self.store.add(k, [(now, None, int(St.STALE))])
         env: dict[str, float | None] = dict(self.constant_env())
+        simulated: dict[str, bool] = {}  # per input, so a value cached for one formula keeps its provenance
         for key, f in self.formulas.items():
-            any_sim = False
             for n in f.names:
                 if n in env:
                     continue
                 s = self.store.current(n, now)
                 env[n] = s[1] if s else None
-                any_sim |= bool(s and s[2] == St.SIMULATED)
+                simulated[n] = bool(s and s[2] == St.SIMULATED)
+            any_sim = any(simulated.get(n, False) for n in f.names)
             if any(env.get(n) is None for n in f.names):
                 self.store.add(key, [(now, None, int(St.STALE))])
                 continue
@@ -207,6 +208,7 @@ class Deriver:
             v = f.evaluate(env)
             self.store.add(key, [(now, v, int(St.SIMULATED if any_sim else St.OK) if v is not None else int(St.NOT_COMPUTABLE))])
             env[key] = v
+            simulated[key] = any_sim
 
     async def run(self) -> None:
         while True:

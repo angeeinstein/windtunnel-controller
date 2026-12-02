@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MODES = ("hardware", "demo", "dev")
+AP_ADDRESS = "10.42.0.1"  # the Pi on its own access point (network-and-time.md); nodes connect here
 
 
 @dataclass

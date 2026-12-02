@@ -35,7 +35,7 @@ class Recorder:
             self._on_channel(ch)
 
     def _on_channel(self, ch: Channel) -> None:
-        cid = self.db.channel_id(ch.key, ch.label, ch.unit, ch.kind, ch.meta())
+        cid = self.db.define_channel(ch.key, ch.label, ch.unit, ch.kind, ch.meta())
         if ch.kind == "node":
             self.writer.compact.add(cid)
 

@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .api import router
 from .channels import ChannelStore
-from .config import Settings, load_settings
+from .config import AP_ADDRESS, Settings, load_settings
 from .control import ControlService, PwmSysfs, SimulatedFan
 from .db import Database, SampleWriter
 from .derive import Deriver
@@ -131,7 +131,7 @@ class Core:
         from .provision import make_provisioning_image
         prov_path = self.settings.data_dir / "firmware" / "provisioning.bin"
         ssid, psk = self.ap_credentials()
-        make_provisioning_image(prov_path, ssid=ssid, psk=psk, server="10.42.0.1", token=self.node_token, name=name)
+        make_provisioning_image(prov_path, ssid=ssid, psk=psk, server=AP_ADDRESS, token=self.node_token, name=name)
         images = []
         for img in fw.get("images", []):
             off = img["offset"]

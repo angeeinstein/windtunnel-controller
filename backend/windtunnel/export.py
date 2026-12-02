@@ -9,7 +9,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .channels import ChannelStore
 from .clock import US
 from .db import Database
 
@@ -17,19 +16,20 @@ FRAME_US = 100_000
 DERIVED_ORDER = ["airspeed", "control.setpoint", "fan.output", "q", "tair", "rho", "lift", "drag", "moment"]
 
 
-def export_channels(store: ChannelStore, db: Database, include_raw: bool) -> list[str]:
-    keys = set(db.known_channel_keys())
-    ordered = [k for k in DERIVED_ORDER if k in keys]
-    formulas = sorted(k for k, c in store.channels.items() if c.kind == "formula" and k in keys)
-    raw = sorted(k for k, c in store.channels.items() if c.kind == "node" and k in keys) if include_raw else []
+def export_channels(db: Database, t0: int, t1: int, include_raw: bool) -> list[dict]:
+    """Columns for t0..t1 from the stored channel metadata, so data of nodes that are offline now
+    (or formulas that were removed since) is still exported: derived values in a fixed order,
+    then formulas, then (optionally) the raw node values."""
+    stored = {c["key"]: c for c in db.channels_with_data(t0, t1)}
+    ordered = [stored[k] for k in DERIVED_ORDER if k in stored]
+    formulas = sorted((c for c in stored.values() if c["kind"] == "formula"), key=lambda c: c["key"])
+    raw = sorted((c for c in stored.values() if c["kind"] == "node"), key=lambda c: c["key"]) if include_raw else []
     return ordered + formulas + raw
 
 
-def header_for(store: ChannelStore, key: str) -> str:
-    ch = store.channels.get(key)
-    label = ch.label if ch else key
-    unit = ch.unit if ch else ""
-    return f"{label} [{unit}]" if unit else label
+def header_for(col: dict) -> str:
+    label = col.get("label") or col["key"]
+    return f"{label} [{col['unit']}]" if col.get("unit") else label
 
 
 def file_name(t0: int, run_name: str | None) -> str:
@@ -46,12 +46,13 @@ def _fmt(v: float | None, decimal: str) -> str:
 
 
 class FrameWriter:
-    def __init__(self, store: ChannelStore, db: Database, keys: list[str], iso_time: bool, decimal: str, run_name: str) -> None:
-        self.store, self.db, self.keys, self.iso, self.decimal, self.run = store, db, keys, iso_time, decimal, run_name
+    def __init__(self, db: Database, columns: list[dict], iso_time: bool, decimal: str, run_name: str) -> None:
+        self.db, self.columns, self.iso, self.decimal, self.run = db, columns, iso_time, decimal, run_name
+        self.keys = [c["key"] for c in columns]
         self.sep = ";" if decimal == "," else ","
 
     def header(self) -> list[str]:
-        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", *(header_for(self.store, k) for k in self.keys)]
+        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", *(header_for(c) for c in self.columns)]
 
     def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
         seq_events = self.db.events(t0 - 86400 * US, t1, ["sequence.step"])

@@ -54,7 +54,7 @@ interface ResponseMap {
   'get /api/nodes': M.NodesResponse;
   'get /api/nodes/{device_id}/catalog': { drivers: M.DriverDesc[] };
   'post /api/nodes/ota': M.Job;
-  'get /api/serial-ports': { ports: { port: string; description?: string; chip?: string }[] };
+  'get /api/serial-ports': { ports: M.SerialPort[] };
   'post /api/nodes/flash': M.Job;
   'get /api/system': M.SystemInfo;
   'post /api/system/update/check': M.UpdateInfo;
@@ -62,7 +62,8 @@ interface ResponseMap {
   'post /api/system/rollback': M.Job;
   'post /api/system/repair': M.Job;
   'get /api/system/network': M.NetworkInfo;
-  'put /api/system/ap': { revert_in_s?: number };
+  'put /api/system/ap': { changed: boolean; revert_in?: number };
+  'post /api/system/uplink': { saved: boolean; connected: boolean; message: string };
   'get /api/display': M.Display;
   'put /api/display': M.Display;
   'get /api/usb': { devices: M.UsbDevice[] };

@@ -77,16 +77,27 @@ nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
 
 * One JSON request per connection on the Unix socket, terminated by `\n`: `{"action": "<name>", "args": {…}}`.
 * The response is a single JSON line: `{"ok": true, "result": …}` or `{"ok": false, "error": "…"}`.
-* Long actions return `{"ok": true, "result": {"job": "<id>"}}` and run in a transient systemd unit. `job.status {job}` returns `{state: running|done|failed, exit, log_tail}`, and `job.log {job, offset}` returns new log text.
+* Long actions return `{"ok": true, "result": {"job": "<id>"}}` and run in a transient systemd unit.
+* These result shapes are the contract. The backend's `SimulatedAgent` (demo/dev mode) returns exactly the same shapes, so the demo exercises the same backend and UI code as the Pi.
 
-| Action | Args | Notes |
+| Action | Args | Result |
 |---|---|---|
-| `ping` | – | `{version}` |
-| `update.check` | – | `{behind, commits:[…], branch, commit}` |
-| `update.install` · `apply` · `rollback` | – | Job |
-| `uplink.list` · `uplink.join {ssid, psk}` · `uplink.forget {ssid}` · `uplink.status` | | NetworkManager on the second WiFi adapter / USB tethering |
-| `ap.get` · `ap.set {ssid, psk, channel}` | | `set` is reverted after 180 s unless `ap.confirm` |
-| `usb.list` · `usb.mount {device}` · `usb.eject {device}` | | Mount at `/run/windtunnel/usb/<label>`, owned by `windtunnel` |
-| `serial.list` · `serial.flash {port, images:[{offset, path}]}` | | esptool; job |
-| `time.set {iso}` | | Only when NTP is not synced |
-| `system.reboot` · `system.shutdown` | | Delayed by 3 s |
+| `ping` | – | `{version, profile}` |
+| `job.status` | `{job}` | `{job, kind, title, state: running\|done\|failed, exit, created, finished, log_tail}` |
+| `job.log` | `{job, offset}` | `{text, offset, state}`: the log from `offset` on |
+| `job.list` | – | `{jobs: [job.status without log_tail]}` |
+| `update.check` | – | `{behind (null if unknown), commits: [{commit, date, subject}], branch, commit, detached, previous, fetch_error}` |
+| `update.install` · `apply` · `rollback` | – | `{job}` |
+| `uplink.status` | – | `{state: none\|connected\|internet, device, type, connection, gateway}` (the default route) |
+| `uplink.list` | `{scan}` (default true) | `{adapters, saved: [{ssid, active}], visible: [{ssid, signal, security, in_use}]}` |
+| `uplink.join` | `{ssid, psk}` | `{saved, connected, message}` |
+| `uplink.forget` | `{ssid}` | `{forgotten}` |
+| `ap.get` | – | `{ssid, channel, psk, active, interface, pending: {revert_in} \| null}`. The backend never passes `psk` on without the admin PIN. |
+| `ap.set` | `{ssid, psk, channel}` | `{changed, revert_in}`: reverted after `revert_in` s unless `ap.confirm`; refused while an earlier change waits |
+| `ap.confirm` | – | `{confirmed}` |
+| `usb.list` | – | `{devices: [{device, disk, label, fstype, size (bytes), model, mountpoint, mounted_elsewhere, supported}]}` |
+| `usb.mount` · `usb.eject` | `{device}` | `{mountpoint}` (at `/run/windtunnel/usb/<label>`, owned by `windtunnel`) · `{ejected}` |
+| `serial.list` | – | `{ports: [{port, by_id, description, usb_id}]}` |
+| `serial.flash` | `{port, images: [{offset, path}]}` | `{job}` (esptool) |
+| `time.set` | `{iso}` | `{time}`; only when NTP is not synced |
+| `system.reboot` · `system.shutdown` | – | `{in_seconds}`: delayed by 3 s |
