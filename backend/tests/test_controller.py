@@ -39,3 +39,31 @@ def test_setpoint_ramp_rate():
     for _ in range(20):
         ctl.step(20.0, 0.0, 0.05, 0.0)
     assert abs(ctl.sp - 2.0) < 1e-6
+
+
+def test_reversed_airspeed_stops_the_fan(tmp_path):
+    """Swapped pitot tubes read negative; the controller must not drive the fan up (Codex P1)."""
+    from windtunnel.app import Core
+    from windtunnel.clock import now_us
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    c = core.control
+    core.store.add("airspeed", [(now_us(), 0.0, 0)])
+    c.target = 10.0
+    c.start("airspeed")
+    peak = 0.0
+    for _ in range(60):  # 3 s at 20 Hz with -10 m/s readings
+        core.store.add("airspeed", [(now_us(), -10.0, 0)])
+        c.tick(0.05)
+        peak = max(peak, c.output)
+    assert c.mode == "stopped" and c.alarm["code"] == "airspeed_reversed" and peak < 5
+    import pytest
+
+    with pytest.raises(ValueError, match="swapped"):
+        c.start("airspeed")
+    # near-zero noise is fine
+    core.store.add("airspeed", [(now_us(), -0.4, 0)])
+    c.start("airspeed")
+    c.tick(0.05)
+    assert c.mode == "airspeed"

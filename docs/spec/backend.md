@@ -193,6 +193,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 | Condition | Action |
 |---|---|
 | Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | Output ramps down at 10 %/s to 0, mode → `stopped`, alarm *Airspeed signal lost* |
+| Airspeed below −1.5 m/s for 1 s in `airspeed` mode (swapped pitot tubes) | Output ramps down, mode → `stopped`, alarm *airspeed reads negative*; airspeed mode cannot start while it reads negative |
 | No UI client connected for `operator_timeout` (default 60 s, 0 = off) while running | Ramp down to 0, alarm. The kiosk normally stays connected, so this catches a crashed browser or a lost laptop. |
 | Controller loop stalls | systemd watchdog → restart → `ExecStopPost` sets 0 |
 | Node actuator without fresh setpoints | Node-side failsafe (node protocol) |

@@ -210,6 +210,10 @@ class SdNotify:
                 pass
 
 
+REVERSED_MS = -1.5  # an airspeed below this is not sensor noise around zero
+REVERSED_S = 1.0  # ... for this long while in airspeed mode: stop
+
+
 class ControlService:
     """Owns the fan output. Modes: stopped | manual | airspeed. 20 Hz loop."""
 
@@ -236,6 +240,7 @@ class ControlService:
         self.ui_clients = 0
         self.last_client_seen = monotonic()
         self.sequence_owner: str | None = None
+        self.reversed_for = 0.0  # how long the airspeed has read clearly negative in airspeed mode
         self.hold: str | None = None  # e.g. "Zeroing": the fan must not start while still air is measured
         self.on_stop: list[Any] = []
         self.sd = SdNotify()
@@ -271,6 +276,9 @@ class ControlService:
             raise ValueError(f"{self.hold} is in progress. The fan can start when it is done.")
         if mode == "airspeed" and self.airspeed_now() is None:
             raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
+        if mode == "airspeed" and (self.airspeed_now() or 0.0) < REVERSED_MS:
+            raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
+        self.reversed_for = 0.0
         prev = self.mode
         self.mode = mode
         self.alarm = None
@@ -340,7 +348,19 @@ class ControlService:
                 self.ctl.state = "signal_lost"
                 if self.output <= 0:
                     self.stop("airspeed_lost")
+            elif v < REVERSED_MS:
+                # Clearly negative: the pitot tubes are swapped (or the sensor is wrong). Closed-loop
+                # control would push the fan up without limit; ramp down and stop with a diagnosis.
+                self.reversed_for += dt
+                self.output = max(0.0, self.output - 10.0 * dt)
+                self.ctl.state = "signal_lost"
+                if self.reversed_for >= REVERSED_S:
+                    self.raise_alarm("airspeed_reversed", "The airspeed reads negative while the fan runs: the pitot "
+                                     "tubes are probably swapped. The fan was stopped. Check the tubing, or use fan "
+                                     "power mode.")
+                    self.stop("airspeed_reversed")
             else:
+                self.reversed_for = 0.0
                 if self.alarm and self.alarm.get("code") == "airspeed_lost":
                     self.alarm = None
                 self.output = self.ctl.step(self.target, v, dt, self.output)
