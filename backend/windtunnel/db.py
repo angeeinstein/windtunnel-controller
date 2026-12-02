@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -65,13 +66,43 @@ class SchemaTooNew(RuntimeError):
     pass
 
 
-def migrate(conn: sqlite3.Connection) -> None:
+def backup_before_migration(conn: sqlite3.Connection, path: Path, version: int) -> Path | None:
+    """A copy of the database before an update changes its layout (rare: only when SCHEMA grows),
+    so a rollback to the older version can go back to it. Only the newest such copy is kept, and
+    none is made when the disk would get too full (the update goes on; the log says so)."""
+    folder = path.parent / "backups"
+    size = sum(p.stat().st_size for p in (path, Path(f"{path}-wal")) if p.exists())
+    free = shutil.disk_usage(path.parent).free
+    if free < size * 1.2 + 1_000_000_000:
+        log.warning("no copy of the database before the update: %d MB free, %d MB needed", free >> 20, size >> 20)
+        return None
+    folder.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
+    dest = folder / f"windtunnel_before-v{len(SCHEMA)}_was-v{version}_{stamp}.db"
+    partial = dest.with_name(dest.name + ".partial")
+    target = sqlite3.connect(partial)
+    try:
+        conn.backup(target)
+    finally:
+        target.close()
+    partial.rename(dest)
+    for old in folder.glob("windtunnel_before-*.db"):
+        if old != dest:
+            old.unlink()
+    log.info("database copied to %s before its layout changes", dest)
+    return dest
+
+
+def migrate(conn: sqlite3.Connection, path: Path | None = None) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version > len(SCHEMA):
         # e.g. after a rollback over a database change: this code does not know the newer tables
         # and would write into them blindly. Nothing is changed; the newer version reads it again.
+        hint = f" A copy from before that update is in {path.parent / 'backups'} (deployment guide, Rolling back)." if path else ""
         raise SchemaTooNew(f"The database was written by a newer version (database version {version}, this "
-                           f"version knows up to {len(SCHEMA)}). Go back to the newer version: ./windtunnel update")
+                           f"version knows up to {len(SCHEMA)}). Go back to the newer version: ./windtunnel update.{hint}")
+    if path is not None and 0 < version < len(SCHEMA):
+        backup_before_migration(conn, path, version)
     if version and conn.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
         # A database made without incremental auto-vacuum is converted once. VACUUM can only
         # change the setting outside WAL mode.
@@ -89,7 +120,7 @@ class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.conn = connect(path)
-        migrate(self.conn)
+        migrate(self.conn, path)
         self.lock = threading.Lock()
         self._readers = threading.local()  # per-thread read connections, see read()
         self._channel_ids: dict[str, int] = {r["key"]: r["id"] for r in self.conn.execute("SELECT id,key FROM channels")}

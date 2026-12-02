@@ -18,9 +18,6 @@ here is built yet. The proposals are a suggestion, not decided.
 * **The fan power slider.** A tap anywhere on the slider track jumps to that value, also
   while the fan runs. *Proposal:* while running, only dragging the knob changes the value, so a
   brush with a glove cannot command 90 %.
-* **Airspeed signal lost.** Today the fan ramps down and resumes if the signal comes back
-  before it reaches 0. A flaky Wi-Fi link would make the fan surge up and down. *Question:*
-  should a lost signal always stop the fan?
 * **Overspeed guard.** Stop when the airspeed stays above the maximum plus a margin for a few
   seconds. A fan stronger than the controller's table does overshoot (the controller now still
   settles at the target).
@@ -48,10 +45,6 @@ here is built yet. The proposals are a suggestion, not decided.
 * **Retention and kept runs.** Retention never deletes runs marked "keep". A disk full of
   kept runs would stop all recording. *Proposal:* raise an alarm when only kept data is left to
   delete, and show it on the Data screen.
-* **A backup before updates.** An update that changes the database layout cannot be rolled
-  back: the older version now refuses to start on it and says so. *Proposal:* the update takes
-  a copy of the database first, if the disk has room for it. This touches recorded data, so it
-  is the owner's decision.
 * **Channel history.** A channel's label and unit live in one row per key, so renaming a
   formula or a node template relabels its whole history. *Proposal:* a new channel identity for
   each definition, so old data keeps the label it was recorded with.

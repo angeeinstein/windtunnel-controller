@@ -176,7 +176,20 @@ Rolling back changes the software only. Recorded data stays. If the newer versio
 had already changed the database layout, the older backend refuses to start on it
 rather than write into a layout it does not know: the System screen is then not
 reachable, `./windtunnel logs` says so, and `./windtunnel update` brings the newer
-version back. Older node firmware versions are kept in
+version back.
+
+Such an update first copies the database to `/var/lib/windtunnel/backups/`
+(`windtunnel_before-v<new>_was-v<old>_<date>.db`; only the newest copy is kept, and
+none is made when the disk would get too full). To really go back to the older
+version, put that copy in place after the rollback. Everything recorded since the
+update is then lost from the database, so export it first:
+
+```bash
+sudo systemctl stop windtunnel
+sudo -u windtunnel cp /var/lib/windtunnel/backups/windtunnel_before-*.db /var/lib/windtunnel/windtunnel.db
+sudo rm -f /var/lib/windtunnel/windtunnel.db-wal /var/lib/windtunnel/windtunnel.db-shm
+sudo systemctl start windtunnel
+``` Older node firmware versions are kept in
 `/var/lib/windtunnel-firmware/`, so the nodes can be rolled back from the UI too.
 
 ## The agent

@@ -345,3 +345,35 @@ def test_impossible_fan_curves_are_refused(tmp_path):
     c.start("manual")
     with pytest.raises(ValueError, match="Stop the fan"):
         c.set_linearisation([(50, 4.0), (90, 8.0)])
+
+
+def test_airspeed_signal_lost_holds_the_fan_then_stops(tmp_path):
+    """A short Wi-Fi gap must not stop a run; a lasting one stops the fan for good."""
+    from windtunnel.clock import now_us
+
+    core = _core(tmp_path)
+    c = core.control
+    core.store.add("airspeed", [(now_us(), 0.0, 0)])
+    c.target = 10.0
+    c.start("airspeed")
+    c.output = 50.0
+    reading: list[float | None] = [None]
+    c.airspeed_now = lambda: reading[0]  # type: ignore[method-assign]
+    # 3 s without a reading: the power is held, the fan keeps running
+    held = []
+    for _ in range(60):
+        c.tick(0.05)
+        held.append(c.output)
+    assert c.mode == "airspeed" and set(held) == {50.0} and c.alarm["code"] == "airspeed_lost"
+    # the signal comes back: control continues, the warning goes
+    reading[0] = 9.0
+    c.tick(0.05)
+    assert c.mode == "airspeed" and c.alarm is None
+    # a lasting gap: stopped after 5 s, and it stays stopped when the signal returns
+    reading[0] = None
+    for _ in range(int(5.2 / 0.05)):
+        c.tick(0.05)
+    assert c.mode == "stopped" and "stopped" in c.alarm["message"]
+    reading[0] = 9.0
+    c.tick(0.05)
+    assert c.mode == "stopped"

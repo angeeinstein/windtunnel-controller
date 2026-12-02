@@ -258,6 +258,7 @@ class SdNotify:
 
 REVERSED_MS = -1.5  # an airspeed below this is not sensor noise around zero
 REVERSED_S = 1.0  # ... for this long while in airspeed mode: stop
+SIGNAL_GRACE_S = 5.0  # airspeed signal lost in airspeed mode: the fan holds its power this long, then stops
 NO_AIR_OUTPUT = 40.0  # % fan output ...
 NO_AIR_MS = 1.0  # ... with the airspeed below this ...
 NO_AIR_S = 10.0  # ... for this long: no air moves although the fan should be running
@@ -294,6 +295,7 @@ class ControlService:
         self.last_client_seen = monotonic()
         self.sequence_owner: str | None = None
         self.reversed_for = 0.0  # how long the airspeed has read clearly negative in airspeed mode
+        self.lost_for = 0.0  # how long the airspeed signal has been missing in airspeed mode
         self.no_air_for = 0.0  # how long the fan has run well above idle with no airflow measured
         self.over_for = 0.0  # how long the airspeed has been clearly above the maximum
         self.low_for = 0.0  # how long the airspeed has been far below what the measured fan curve gives
@@ -431,7 +433,7 @@ class ControlService:
         self.fan.set(0.0)
         self.sequence_owner = None
         self.ctl.state = "stopped"
-        self.no_air_for = 0.0
+        self.no_air_for = self.lost_for = 0.0
         self._event("control.stop", {"reason": reason, "from": was})
         for fn in self.on_stop:
             try:
@@ -480,11 +482,16 @@ class ControlService:
         else:
             v = self.airspeed_now()
             if v is None:
-                self.output = max(0.0, self.output - 10.0 * dt)
-                if self.alarm is None or self.alarm.get("code") != "airspeed_lost":
-                    self.raise_alarm("airspeed_lost", "Airspeed signal lost: the fan is ramping down. Check the Pitot node.")
+                # A short gap (Wi-Fi) must not stop a run: the fan holds its power. Only when the
+                # signal stays away does it stop, and then it stays stopped.
+                self.lost_for += dt
                 self.ctl.state = "signal_lost"
-                if self.output <= 0:
+                if self.alarm is None or self.alarm.get("code") != "airspeed_lost":
+                    self.raise_alarm("airspeed_lost", f"Airspeed signal lost: the fan holds its power for up to "
+                                     f"{SIGNAL_GRACE_S:.0f} s. Check the Pitot node.")
+                if self.lost_for >= SIGNAL_GRACE_S:
+                    self.raise_alarm("airspeed_lost", f"The airspeed signal stayed away for {SIGNAL_GRACE_S:.0f} s: "
+                                     "the fan was stopped. Check the Pitot node.")
                     self.stop("airspeed_lost")
             elif v < REVERSED_MS:
                 # Clearly negative: the pitot tubes are swapped (or the sensor is wrong). Closed-loop
@@ -499,6 +506,7 @@ class ControlService:
                     self.stop("airspeed_reversed")
             else:
                 self.reversed_for = 0.0
+                self.lost_for = 0.0
                 if self.alarm and self.alarm.get("code") == "airspeed_lost":
                     self.alarm = None
                 self.output = self.ctl.step(self.target, v, dt, self.output)

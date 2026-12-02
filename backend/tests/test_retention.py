@@ -298,3 +298,25 @@ def test_samples_of_several_channels_come_merged_by_time(tmp_path):
     assert len(rows) == 17 + 11
     assert all(x[1] <= y[1] for x, y in zip(rows, rows[1:], strict=False))
     assert all((key == "a") == (v == 1.0) for key, _t, v, _st in rows)
+
+
+def test_the_database_is_copied_before_its_layout_changes(tmp_path):
+    """Rolling back over a database change needs the old layout: the update copies it first."""
+    import sqlite3
+
+    from windtunnel.db import SCHEMA, Database
+
+    conn = sqlite3.connect(tmp_path / "windtunnel.db")
+    conn.executescript(SCHEMA[0] + "PRAGMA user_version=1;")
+    conn.execute("INSERT INTO runs(name,t0) VALUES('kept run', 1)")
+    conn.commit()
+    conn.close()
+    Database(tmp_path / "windtunnel.db")
+    copies = list((tmp_path / "backups").glob("windtunnel_before-*.db"))
+    assert len(copies) == 1 and "was-v1" in copies[0].name
+    old = sqlite3.connect(copies[0])
+    assert old.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert old.execute("SELECT name FROM runs").fetchone()[0] == "kept run"
+    # a database already at the current layout is not copied again
+    Database(tmp_path / "windtunnel.db")
+    assert len(list((tmp_path / "backups").glob("*.db"))) == 1
