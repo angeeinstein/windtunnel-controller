@@ -21,6 +21,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "json_fmt.hpp"
+#include "json_limits.hpp"
 #include "net.hpp"
 #include "node_status.hpp"
 #include "sampler.hpp"
@@ -61,6 +62,14 @@ MessageAssembler g_rx(kMaxRx);              // WebSocket task only
 // ---- receive ----------------------------------------------------------------
 
 void dispatch(const std::string& text) {
+  // Checked before parsing: cJSON recurses once per nesting level on this
+  // task's stack and allocates every value on the heap.
+  json::Shape shape = json::shape(text.data(), text.size());
+  if (!json::within_limits(shape)) {
+    ESP_LOGW(TAG, "ignoring a message nested %d levels deep with up to %u values (limits: %d levels, %u values)",
+             shape.depth, unsigned(shape.values), json::kMaxDepth, unsigned(json::kMaxValues));
+    return;
+  }
   cJSON* msg = cJSON_ParseWithLength(text.data(), text.size());
   if (!msg || !cJSON_IsObject(msg)) {
     cJSON_Delete(msg);

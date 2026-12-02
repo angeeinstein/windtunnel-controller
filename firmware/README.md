@@ -38,7 +38,8 @@ from it and is not committed.
 
 The pure logic in `src/core/` (config validation, catalogue JSON, canonical
 JSON and hash, data batching, ring buffer, failsafe lease, rate limiting,
-sensor decoding, signal generator) builds with the system `g++`:
+sensor decoding, signal generator, message reassembly, JSON size limits)
+builds with the system `g++`:
 
 ```sh
 cd firmware/test_host
@@ -154,7 +155,11 @@ should match them.
 * URL `ws://<host>:<port>/api/nodes/ws`, text frames with JSON only. `hello`
   advertises `"encodings": ["json"]`; a `welcome.encoding` other than `json`
   is logged and ignored. The server must not fragment a message over several
-  WebSocket frames; messages up to 20 KiB are accepted.
+  WebSocket frames; messages up to 20 KiB are accepted. A message nested
+  more than 16 levels deep or with more than 1024 values (objects, arrays,
+  strings, numbers) is ignored before it is parsed, so that it cannot
+  overflow the stack or use up the heap; a `config.set` with 16 components
+  needs 6 levels and fewer than 300 values. A larger message is dropped whole.
 * Discovery, one candidate per attempt: provisioned `server` → DHCP gateway
   (same port) → mDNS `windtunnel.local` (same port). Backoff after a failed
   attempt: 1, 2, 5, then every 10 s; after a session ends the first retry is
