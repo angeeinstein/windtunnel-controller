@@ -403,8 +403,9 @@ function VoltageWizard({ close, onSaved }: { close: Close; onSaved: () => void }
   const program = useLive((s) => s.sequence?.name ?? null);
   const save = (points: [number, number][] | null) =>
     adminAction(async () => {
+      // stopped first: the backend refuses a new correction while the fan runs (its duty would jump)
+      setLive({ control: await api.post('/api/control/stop') });
       await api.put('/api/control/linearisation', { body: { points } });
-      fanAt(0);
       close();
       onSaved();
       toast(points ? 'Output voltage corrected' : 'Output voltage correction removed');

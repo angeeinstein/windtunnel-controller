@@ -286,3 +286,62 @@ def test_overspeed_stops_and_a_low_airspeed_only_warns(tmp_path):
         core.store.add("airspeed", [(now_us(), 10.5, 0)])
         c.tick(0.05)
     assert c.alarm is None
+
+
+def test_two_warnings_do_not_replace_each_other(tmp_path):
+    """No airflow and "too low" both hold with a tube off: one warning, not 40 alarms a second."""
+    from windtunnel.clock import now_us
+
+    core = _core(tmp_path)
+    c = core.control
+    c.set_fan_curve([(10, 0.5), (30, 5.0), (50, 11.0), (70, 16.5)])
+    raised = []
+    c.events = lambda kind, data: raised.append(kind)
+    c.manual = 60.0
+    c.start("manual")
+    for _ in range(int(40 / 0.05)):
+        core.store.add("airspeed", [(now_us(), 0.05, 0)])
+        c.tick(0.05)
+    assert raised.count("alarm.raised") == 1
+
+
+def test_measurement_stays_below_the_maximum_and_restores_the_preset():
+    import asyncio
+    from types import SimpleNamespace
+
+    from windtunnel.control import measure_fan
+
+    ctl = _FakeControl()
+    ctl.cfg = SimpleNamespace(max_airspeed=12.0)
+    ctl.manual = 35.0  # what the Tunnel screen had
+    pts = asyncio.run(measure_fan(ctl, lambda p, line: None, steps=(20, 40, 50, 60, 80), min_wait=0.03,
+                                  max_wait=1.0, average=0.03, poll=0.05))
+    assert [u for u, _ in pts] == [20, 40, 50]  # 50 % gives 12.5 m/s: no further step
+    assert ctl.mode == "stopped" and ctl.manual == 35.0
+
+
+def test_lowering_the_maximum_while_running_is_not_an_overspeed(tmp_path):
+    from windtunnel.clock import now_us
+
+    core = _core(tmp_path)
+    c = core.control
+    c.manual = 60.0
+    c.start("manual")
+    c.cfg.max_airspeed = 8.0
+    v = 18.0
+    for _ in range(int(8 / 0.05)):  # the airspeed falls towards the new maximum
+        v = max(8.0, v - 1.5 * 0.05)
+        core.store.add("airspeed", [(now_us(), v, 0)])
+        c.tick(0.05)
+    assert c.mode == "manual"
+
+
+def test_impossible_fan_curves_are_refused(tmp_path):
+    c = _core(tmp_path).control
+    for pts in ([(-500, 1), (400, 6), (900, 9)], [(100, 1), (100, 2), (100, 3)], [(10, 1), (20, 2), (30, 500)]):
+        with pytest.raises(ValueError):
+            c.set_fan_curve(pts)
+    c.manual = 30.0
+    c.start("manual")
+    with pytest.raises(ValueError, match="Stop the fan"):
+        c.set_linearisation([(50, 4.0), (90, 8.0)])

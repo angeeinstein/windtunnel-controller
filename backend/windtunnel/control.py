@@ -327,6 +327,11 @@ class ControlService:
     def set_fan_curve(self, points: list[tuple[float, float]]) -> None:
         """Use a measured fan curve [(fan %, airspeed m/s)] for the feedforward. Points where the
         airspeed no longer rises (the tunnel saturates) are left out: the table must be rising."""
+        us = [u for u, _ in points]
+        if any(not (0.0 <= u <= 100.0) for u in us) or len(set(us)) != len(us):
+            raise ValueError("Each fan power must be between 0 and 100 % and appear once")
+        if any(not (0.0 <= v <= 60.0) for _, v in points):
+            raise ValueError("The airspeeds must be between 0 and 60 m/s")
         table: list[tuple[float, float]] = []
         for u, v in sorted(points):
             if v > 0.2 and (not table or v > table[-1][0] + 0.1):
@@ -342,7 +347,10 @@ class ControlService:
 
     def set_linearisation(self, points: list[tuple[float, float]] | None) -> None:
         """From measured pairs (fan power %, volts at the drive's setpoint input): the table that
-        makes "x %" give x % of 10 V. None: straight duty = power again."""
+        makes "x %" give x % of 10 V. None: straight duty = power again. Only while the fan is
+        stopped: a new table would make the running fan's duty jump."""
+        if self.mode != "stopped":
+            raise ValueError("Stop the fan first: the correction changes the output at once")
         if points is None:
             table = None
         else:
@@ -526,7 +534,9 @@ class ControlService:
         if self.mode == "stopped" or v is None:
             self.over_for = self.low_for = 0.0
             return
-        self.over_for = self.over_for + dt if v > self.cfg.max_airspeed + OVERSPEED_MS else 0.0
+        # Not while the airspeed is falling: lowering the maximum while running ramps the setpoint
+        # down, and the airspeed follows with a lag.
+        self.over_for = self.over_for + dt if v > self.cfg.max_airspeed + OVERSPEED_MS and self.dv > -0.3 else 0.0
         if self.over_for >= OVERSPEED_S:
             self.raise_alarm("overspeed", f"The airspeed was above {self.cfg.max_airspeed + OVERSPEED_MS:.0f} m/s "
                              f"(the maximum is {self.cfg.max_airspeed:.0f} m/s): the fan was stopped.")
@@ -537,7 +547,10 @@ class ControlService:
         expected = interp([(u, w) for w, u in self.cfg.ff_table], self.output)
         low = expected >= 3.0 and abs(self.dv) < 0.1 and v < LOW_RATIO * expected
         self.low_for = self.low_for + dt if low else 0.0
-        if self.low_for >= LOW_S and (self.alarm is None or self.alarm.get("code") != "airspeed_low"):
+        warned = self.alarm is not None and self.alarm.get("code") == "airspeed_low"
+        if warned and expected >= 3.0 and v < (LOW_RATIO + 0.1) * expected:
+            return  # hysteresis: the warning stays until the airspeed is clearly back
+        if self.low_for >= LOW_S and self.alarm is None:  # a warning never replaces another alarm
             self.raise_alarm("airspeed_low", f"At {self.output:.0f} % fan power the measured fan curve gives about "
                              f"{expected:.1f} m/s, but the airspeed reads {v:.1f} m/s. Check the pitot tubes for a "
                              "leak or a kink.")
@@ -562,7 +575,7 @@ class ControlService:
                              "the airspeed stayed near 0: the fan was stopped. Check that the drive cabinet is on "
                              "external setpoint and that the pitot tubes are connected.")
             self.stop("no_airflow")
-        elif self.alarm is None or self.alarm.get("code") != "no_airflow":
+        elif self.alarm is None:  # a warning never replaces another alarm
             self.raise_alarm("no_airflow", f"The fan output is above {NO_AIR_OUTPUT:.0f} % but the airspeed stays "
                              "near 0. Check that the drive cabinet is on external setpoint and that the pitot tubes "
                              "are connected.")
@@ -607,10 +620,17 @@ async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] =
     if ctl.airspeed_now() is None:
         raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
     points: list[tuple[float, float]] = []
+    preset = ctl.manual  # the fan power set on the Tunnel screen comes back afterwards
+    limit = getattr(getattr(ctl, "cfg", None), "max_airspeed", math.inf) - 1.5
 
     def still_ours(u: float) -> None:
+        alarm = getattr(ctl, "alarm", None) or {}
+        if alarm.get("code") == "no_airflow":
+            raise MeasurementStopped("No airflow: check that the drive cabinet is on external setpoint and that the "
+                                     "pitot tubes are connected.")
         if ctl.mode != "manual" or abs(ctl.manual - u) > 1e-9:
-            raise MeasurementStopped("The measurement was stopped (STOP, or the fan was changed by hand).")
+            why = f" ({alarm['message']})" if alarm.get("message") else " (STOP, or the fan was changed by hand)"
+            raise MeasurementStopped(f"The measurement was stopped{why}.")
 
     try:
         ctl.set_manual(steps[0])
@@ -619,7 +639,8 @@ async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] =
             ctl.set_manual(u)
             report(i / len(steps), f"Fan {u} %: waiting for the airspeed to settle…")
             t, history = 0.0, []
-            while True:  # settled: the airspeed changed by less than 0.1 m/s over the last 2 s
+            n = max(1, int(1.0 / poll))  # one second of readings
+            while True:  # settled: the 1 s means 2 s apart differ by less than 0.1 m/s
                 await asyncio.sleep(poll)
                 t += poll
                 still_ours(u)
@@ -627,9 +648,11 @@ async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] =
                 if v is None:
                     raise MeasurementStopped("The airspeed reading was lost.")
                 history.append(v)
-                window = int(2.0 / poll)
-                if t >= min_wait and len(history) > window and abs(history[-1] - history[-1 - window]) < 0.1:
-                    break
+                if t >= min_wait and len(history) >= 3 * n:
+                    now_mean = sum(history[-n:]) / n
+                    before = sum(history[-3 * n:-2 * n]) / n
+                    if abs(now_mean - before) < 0.1:
+                        break
                 if t >= max_wait:
                     break
             values = []
@@ -642,7 +665,11 @@ async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] =
             mean = sum(values) / len(values)
             points.append((float(u), mean))
             report((i + 1) / len(steps), f"Fan {u} %: {mean:.2f} m/s")
+            if mean >= limit:  # the next step could pass the maximum airspeed: the curve ends here
+                report(1.0, f"Stopped at {u} %: the next step could exceed the maximum airspeed.")
+                break
     finally:
         if ctl.mode == "manual":
             ctl.stop("fan_measured")
+        ctl.set_manual(preset)
     return points

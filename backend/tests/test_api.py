@@ -619,3 +619,16 @@ def test_export_download_streams_frames_and_every_sample(client):
     assert prev["rows"] == 500 and prev["more"] is False
     # an export to the Pi's own disk is never made: POST /export needs a stick
     assert client.post("/api/export", json=q).status_code == 400
+
+
+def test_zeroing_and_repair_do_not_clear_each_others_hold(client):
+    core = client.app.state.core
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    core.control.hold = "Zeroing the airspeed"
+    r = client.post("/api/system/repair")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "busy"
+    core.control.hold = None
+
+
+def test_export_range_must_not_end_before_it_starts(client):
+    assert client.get("/api/export/download", params={"t0": 2_000_000, "t1": 1_000_000}).status_code == 400

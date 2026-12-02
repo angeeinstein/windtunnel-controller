@@ -10,7 +10,7 @@ import math
 import os
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -416,11 +416,14 @@ def _require_still(c: Core) -> None:
 async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
     """Hold the fan off while still-air readings are taken; the readings are the last `seconds`."""
     _require_still(c)
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
     c.control.hold = what
     try:
         await asyncio.sleep(seconds)
     finally:
-        c.control.hold = None
+        if c.control.hold == what:  # only its own hold
+            c.control.hold = None
     # Belt and braces: the hold blocks starts, but a stop/start from elsewhere must not slip through.
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "The fan was started during the measurement. Nothing was saved.")
@@ -759,11 +762,14 @@ def _agent_job(c: Core, action: str, title: str) -> dict:
         # The job restarts the backend, which stops the fan and cuts a program short.
         raise fail(409, "tunnel_running", f"Stop the fan first: {title.lower()} restarts the control software, "
                                           "which stops the fan.")
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
+    # The fan must not start meanwhile either: the job restarts the backend, which stops it. Set
+    # here, before the job is even scheduled, so no start can slip in between.
+    hold = f"{title} (the control software restarts)"
+    c.control.hold = hold
 
     async def run(job: Any) -> dict:
-        # The fan must not start meanwhile either: the job restarts the backend, which stops it.
-        hold = f"{title} (the control software restarts)"
-        c.control.hold = hold
         try:
             res = await c.agent.call(action)
             code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
@@ -948,6 +954,8 @@ def _export_range(body: ExportBody, c: Core) -> tuple[int, int, str]:
     if body.last_minutes:
         return now_us() - body.last_minutes * 60 * US, now_us(), ""
     if body.t0 is not None and body.t1 is not None:
+        if body.t1 < body.t0:
+            raise fail(400, "invalid_range", "The range ends before it starts.")
         return body.t0, body.t1, ""
     first, last = c.db.data_span()
     return (first or now_us()), (last or now_us()), ""
@@ -993,7 +1001,18 @@ async def export_download(body: Annotated[ExportBody, Query()], c: Core = Depend
                 buf.truncate()
         yield buf.getvalue()
 
-    return StreamingResponse(lines(), media_type="text/csv",
+    async def chunks() -> AsyncIterator[str]:
+        # The rows are read in a worker thread, chunk by chunk. If the browser goes away, the
+        # generator is closed here, which closes its database read at once (Starlette would
+        # leave it open until garbage collection, holding a read snapshot).
+        gen = lines()
+        try:
+            while (chunk := await asyncio.to_thread(next, gen, None)) is not None:
+                yield chunk
+        finally:
+            await asyncio.to_thread(gen.close)
+
+    return StreamingResponse(chunks(), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 

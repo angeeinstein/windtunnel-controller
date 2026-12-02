@@ -172,9 +172,13 @@ class Database:
         self.execute("INSERT INTO events(t,kind,data) VALUES(?,?,?)", (t or now_us(), kind, json.dumps(data or {})))
 
     def events(self, t0: int, t1: int, kinds: list[str] | None = None) -> list[dict]:
-        rows = self.query("SELECT t,kind,data FROM events WHERE t BETWEEN ? AND ? ORDER BY t", (t0, t1))
-        out = [{"t": r["t"], "kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
-        return [e for e in out if not kinds or e["kind"] in kinds]
+        if kinds:
+            marks = ",".join("?" * len(kinds))
+            rows = self.query(f"SELECT t,kind,data FROM events WHERE t BETWEEN ? AND ? AND kind IN ({marks}) ORDER BY t",
+                              (t0, t1, *kinds))
+        else:
+            rows = self.query("SELECT t,kind,data FROM events WHERE t BETWEEN ? AND ? ORDER BY t", (t0, t1))
+        return [{"t": r["t"], "kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
 
     def last_event(self, kind: str, before: int) -> dict | None:
         rows = self.query("SELECT t,kind,data FROM events WHERE kind=? AND t<=? ORDER BY t DESC LIMIT 1", (kind, before))

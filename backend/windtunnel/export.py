@@ -151,7 +151,7 @@ class SampleWriter(_Writer):
             if progress and n % 2000 == 0:
                 progress(min(1.0, (t - t0) / span))
 
-    def count(self, t0: int, t1: int, cap: int = 10_000_000) -> tuple[int, bool]:
+    def count(self, t0: int, t1: int, cap: int = 2_000_000) -> tuple[int, bool]:
         """Rows the export will have, counted up to `cap` (and whether the cap was reached)."""
         return self.db.count_samples(self.keys, t0, t1, cap)
 
