@@ -135,6 +135,9 @@ export function ChannelsView() {
 
 type ConstKey = 'aoa' | 'chord' | 'span' | 'p_amb';
 
+/** Units of the model constants as formulas see them (backend derive.py constant_env). */
+const CONST_UNITS: Record<string, string> = { aoa: '°', chord: 'm', span: 'm', area: 'm²', p_amb: 'hPa' };
+
 function ConstantsPanel() {
   const M = useLive((s) => s.constants);
   if (!M) return null;
@@ -187,8 +190,12 @@ function ConstantsPanel() {
           </tbody>
         </table>
         <p className="muted" style={{ fontSize: 13, margin: '8px 0 0' }}>
-          Constants are saved with every run and can be used in formulas as <span className="mono">area</span>, <span className="mono">chord</span>,{' '}
-          <span className="mono">span</span>, <span className="mono">aoa</span>, <span className="mono">p_amb</span>.
+          Constants are saved with every run and can be used in formulas as{' '}
+          {Object.entries(CONST_UNITS).map(([k, u], i, all) => (
+            <span key={k}>
+              <span className="mono">{k}</span> ({u}){i < all.length - 2 ? ', ' : i === all.length - 2 ? ' and ' : '.'}
+            </span>
+          ))}
         </p>
       </div>
     </section>
@@ -244,7 +251,10 @@ function FormulaDialog({ close, row, names, onSaved }: { close: Close; row: Form
       }),
     'danger');
 
+  const channels = useLive((s) => s.channels);
   const shown = names.filter((n) => !n.includes('.') || n.startsWith('pitot') || n.startsWith('balance'));
+  // formulas compute in the stored units (SI, p_amb in hPa), whatever the display settings
+  const unitOf = (n: string) => CONST_UNITS[n] ?? channels[n]?.unit ?? '';
   return (
     <Modal
       title={isNew ? 'New formula channel' : `Edit ${row.label}`}
@@ -306,14 +316,16 @@ function FormulaDialog({ close, row, names, onSaved }: { close: Close; row: Form
           <input id="f-expr" className="mono" value={expr} onChange={(e) => setExpr(e.target.value)} spellCheck={false} />
         </div>
         <div className="muted" style={{ fontSize: 14 }}>
-          Names you can use:{' '}
+          Names you can use, with their units:{' '}
           {shown.map((x, i) => (
             <span key={x}>
               <span className="mono">{x}</span>
+              {unitOf(x) ? ` (${unitOf(x)})` : ''}
               {i < shown.length - 1 ? ', ' : ''}
             </span>
           ))}
-          . Functions: sqrt, abs, min, max, sin, cos, pi.
+          . Functions: sqrt, abs, min, max, sin, cos, tan, exp, log, atan2, radians, degrees, and the constant pi. The functions sin, cos and tan take radians:
+          write <span className="mono">sin(radians(aoa))</span>.
         </div>
         <div className="note" role="status">
           {!res ? (
