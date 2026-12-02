@@ -42,9 +42,6 @@ def formula_order(formulas: dict[str, Formula]) -> tuple[list[str], set[str]]:
     return order, set(formulas) - done
 
 
-# Derived from the pitot node sample by sample (100 Hz by default): compacted with the raw
-# node channels while the tunnel is idle (D43).
-PER_SAMPLE = ("airspeed", "q", "rho", "tair")
 
 
 class Deriver:

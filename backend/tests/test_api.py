@@ -565,3 +565,35 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
                            "ch": {"sdp.dp": {"dt": [0, 10_000], "v": [1.0, 2.0], "st": [0, 0]}}})
     assert sess.drops == 0
     assert len(core.store.range(key, 0, now_us() + 10**7)) == 4
+
+
+def test_the_fan_cannot_start_while_an_update_runs(client):
+    """The update restarts the backend, which would stop the fan again at once."""
+    import asyncio
+    import threading
+    import time
+
+    core = client.app.state.core
+    gate = threading.Event()  # holds the (simulated) repair job until the test lets it finish
+    real_call = core.agent.call
+
+    async def slow_call(action, args=None, timeout=30.0):
+        if action == "apply":
+            await asyncio.to_thread(gate.wait, 5)
+        return await real_call(action, args, timeout)
+
+    core.agent.call = slow_call
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.post("/api/system/repair").status_code == 200
+    for _ in range(100):
+        if core.control.hold:
+            break
+        time.sleep(0.02)
+    r = client.post("/api/control/start", json={"mode": "manual"})
+    assert r.status_code == 409 and "Repair" in r.json()["error"]["message"]
+    gate.set()
+    for _ in range(200):
+        if not core.control.hold:
+            break
+        time.sleep(0.02)
+    assert core.control.hold is None

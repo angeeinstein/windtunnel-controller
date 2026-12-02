@@ -218,6 +218,18 @@ def test_starting_a_run_or_the_fan_ends_compaction_at_once(tmp_path: Path):
     core.control.stop()
 
 
+def test_every_channel_is_compacted_while_idle(tmp_path: Path):
+    """The 10 Hz channels (fan output, setpoint, forces, coefficients, formulas) also wrote about
+    8 MB per hour while nothing ran."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    ids = {key: core.db.channel_id(key, ch.label, ch.unit, ch.kind, ch.meta()) for key, ch in core.store.channels.items()}
+    for key in ("fan.output", "control.setpoint", "lift", "cl", "airspeed"):
+        assert ids[key] in core.writer.compact, key
+
+
 def test_history_does_not_take_the_shared_lock(tmp_path: Path):
     """Long history reads must not block the event loop's database use (Codex P2)."""
     import threading

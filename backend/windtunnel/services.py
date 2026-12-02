@@ -15,7 +15,6 @@ from .channels import Channel, ChannelStore, Sample
 from .clock import US, monotonic, now_us
 from .control import ControlService
 from .db import Database, SampleWriter
-from .derive import PER_SAMPLE
 
 
 # ---------------------------------------------------------------- recorder
@@ -39,8 +38,10 @@ class Recorder:
 
     def _on_channel(self, ch: Channel) -> None:
         cid = self.db.define_channel(ch.key, ch.label, ch.unit, ch.kind, ch.meta())
-        if ch.kind == "node" or ch.key in PER_SAMPLE:
-            self.writer.compact.add(cid)
+        # Every channel is averaged to 1 s while idle: the node and pitot channels, and also the
+        # 10 Hz ones (fan output, setpoint, forces, coefficients, formulas), which alone wrote about
+        # 8 MB per hour while nothing ran.
+        self.writer.compact.add(cid)
 
     def _on(self, ch: Channel, samples: list[Sample]) -> None:
         cid = self.db.channel_id(ch.key, ch.label, ch.unit, ch.kind, ch.meta())

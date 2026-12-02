@@ -704,8 +704,15 @@ def _agent_job(c: Core, action: str, title: str) -> dict:
                                           "which stops the fan.")
 
     async def run(job: Any) -> dict:
-        res = await c.agent.call(action)
-        code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
+        # The fan must not start meanwhile either: the job restarts the backend, which stops it.
+        hold = f"{title} (the control software restarts)"
+        c.control.hold = hold
+        try:
+            res = await c.agent.call(action)
+            code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
+        finally:
+            if c.control.hold == hold:
+                c.control.hold = None
         if code != 0:
             raise RuntimeError(f"{title} failed (exit code {code})")
         return {"exit": code}

@@ -147,7 +147,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 
 **Volume and retention (D9, D31).**
 * Expected volume is about 300–500 samples/s while nodes stream, which is roughly **40 MB per hour**.
-* **Idle compaction:** while the fan is off, no run is open and no sequence is active, for more than 10 min, the raw node channels and the values derived from them sample by sample (airspeed, q, ρ, air temperature) are stored as **1 s means** instead of full rate (event `recorder.idle_compaction`). Full rate resumes immediately on any start. This keeps a forgotten, powered tunnel from filling the SSD, and nothing is lost while the tunnel is in use.
+* **Idle compaction:** while the fan is off, no run is open and no sequence is active, for more than 10 min, every channel (node channels, derived values, fan output, setpoint, forces, coefficients, formulas) is stored as **1 s means** instead of full rate (event `recorder.idle_compaction`). Full rate resumes immediately on any start. This keeps a forgotten, powered tunnel from filling the SSD, and nothing is lost while the tunnel is in use.
 * **Retention:** the oldest samples are deleted when free space drops below 10 %. Runs marked `keep` are deleted last.
 * The Data screen shows the disk usage.
 
