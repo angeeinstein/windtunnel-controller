@@ -72,7 +72,11 @@
         argv: [/opt/windtunnel/tools/bin/pip, install, --quiet, --disable-pip-version-check, "uv=={{ wt_uv_version }}"]
       changed_when: true
 
-# ---- Backend -------------------------------------------------------------------------------
+# ---- Build: everything that can fail, before anything is copied into /opt ------------------
+#
+# Downloads and the frontend build come first, so a failed apply leaves the running
+# version as it was. Handlers also run when a later task fails (force_handlers in
+# ansible.cfg): what was copied before the failure is restarted all the same.
 
 - name: Look for the backend's lockfile
   ansible.builtin.stat:
@@ -83,6 +87,94 @@
   ansible.builtin.debug:
     msg: backend/uv.lock is missing in {{ wt_checkout }}; the backend is skipped (nothing to install yet).
   when: not app_lock.stat.exists
+
+- name: Install the backend's dependencies
+  when: app_lock.stat.exists
+  block:
+    - name: Fingerprint the backend's dependencies
+      ansible.builtin.stat:
+        path: "{{ wt_checkout }}/backend/{{ item }}"
+        checksum_algorithm: sha256
+      loop: [pyproject.toml, uv.lock]
+      register: app_backend_files
+
+    - name: Read the fingerprint of the installed dependencies
+      ansible.builtin.slurp:
+        src: /opt/windtunnel/venv/.wt-stamp
+      register: app_venv_stamp
+      failed_when: false
+      check_mode: false
+
+    # From the checkout's lockfile, before the backend is copied: without the backend itself
+    # (installed below) and removing nothing (--inexact), so the running backend keeps working.
+    # No restart yet: the backend is restarted once it is installed below.
+    - name: Install the backend's locked dependencies (uv sync --frozen)
+      ansible.builtin.command:
+        argv: [/opt/windtunnel/tools/bin/uv, sync, --frozen, --no-dev, --no-install-project, --inexact,
+               --python, /usr/bin/python3, --directory, "{{ wt_checkout }}/backend"]
+      environment: "{{ app_uv_environment }}"
+      when: not app_venv_current
+      changed_when: true
+
+# Built on the machine (deployment spec, build artifacts) with Debian's Node.js, as the
+# administrator in the checkout, and only when its tracked files changed: the last build
+# stays in frontend/dist, so a repair needs no internet.
+
+- name: Look for the frontend's lockfile
+  ansible.builtin.stat:
+    path: "{{ wt_checkout }}/frontend/package-lock.json"
+  register: app_frontend_lock
+
+- name: Note that the frontend is not in this checkout yet
+  ansible.builtin.debug:
+    msg: frontend/package-lock.json is missing in {{ wt_checkout }}; the frontend is skipped.
+  when: not app_frontend_lock.stat.exists
+
+- name: Build the frontend
+  when: app_frontend_lock.stat.exists
+  block:
+    - name: Install Node.js and npm
+      ansible.builtin.apt:
+        name: [nodejs, npm]
+        state: present
+
+    - name: Fingerprint the frontend's tracked files
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail &&
+          git -c safe.directory='{{ wt_checkout }}' ls-files -z -- frontend
+          | while IFS= read -r -d '' file; do if [ -f "$file" ]; then sha256sum -- "$file"; fi; done
+          | sha256sum | cut -d' ' -f1
+        executable: /bin/bash
+        chdir: "{{ wt_checkout }}"
+      register: app_frontend_hash
+      changed_when: false
+      check_mode: false
+
+    - name: Read the fingerprint of the last build
+      ansible.builtin.slurp:
+        src: "{{ wt_checkout }}/frontend/dist/.wt-source-hash"
+      register: app_frontend_built
+      failed_when: false
+      check_mode: false
+
+    - name: Build the frontend (npm ci && npm run build)
+      ansible.builtin.command:
+        argv: [runuser, -u, "{{ wt_user }}", --, env, "HOME={{ wt_home }}", sh, -c,
+               "npm ci --no-audit --no-fund && npm run build"]
+        chdir: "{{ wt_checkout }}/frontend"
+      when: (app_frontend_built.content | default('') | b64decode | trim) != app_frontend_hash.stdout
+      changed_when: true
+
+    - name: Remember what the build was made from
+      ansible.builtin.copy:
+        dest: "{{ wt_checkout }}/frontend/dist/.wt-source-hash"
+        content: "{{ app_frontend_hash.stdout }}\n"
+        owner: "{{ wt_user }}"
+        mode: "0644"
+      when: not ansible_check_mode
+
+# ---- Deploy: copy the backend and the frontend into /opt ------------------------------------
 
 - name: Deploy the backend
   when: app_lock.stat.exists
@@ -127,33 +219,14 @@
                      'branch': app_git_branch.stdout | trim} | to_nice_json }}\n"
         mode: "0644"
 
-    - name: Fingerprint the backend's dependencies
-      ansible.builtin.stat:
-        path: "{{ wt_checkout }}/backend/{{ item }}"
-        checksum_algorithm: sha256
-      loop: [pyproject.toml, uv.lock]
-      register: app_backend_files
-
-    - name: Read the fingerprint of the installed dependencies
-      ansible.builtin.slurp:
-        src: /opt/windtunnel/venv/.wt-stamp
-      register: app_venv_stamp
-      failed_when: false
-      check_mode: false
-
-    - name: Install the backend's locked dependencies (uv sync --frozen)
+    # The backend itself, linked to /opt/windtunnel/app/backend; what the lockfile no longer
+    # lists is removed now.
+    - name: Install the backend into its environment
       ansible.builtin.command:
         argv: [/opt/windtunnel/tools/bin/uv, sync, --frozen, --no-dev, --python, /usr/bin/python3,
                --directory, /opt/windtunnel/app/backend]
-      environment:
-        UV_PROJECT_ENVIRONMENT: /opt/windtunnel/venv
-        # Kept, so a repair without internet finds the packages it needs.
-        UV_CACHE_DIR: /var/cache/windtunnel/uv
-        UV_PYTHON_DOWNLOADS: never
-        UV_LINK_MODE: copy
-        UV_COMPILE_BYTECODE: "1"
-        UV_NO_PROGRESS: "1"
-      when: (app_venv_stamp.content | default('') | b64decode | trim) != app_venv_wanted
+      environment: "{{ app_uv_environment }}"
+      when: not app_venv_current
       changed_when: true
       notify: Restart the backend
 
@@ -164,77 +237,18 @@
         mode: "0644"
       when: not ansible_check_mode
 
-# ---- Frontend ------------------------------------------------------------------------------
-#
-# Built on the machine (deployment spec, build artifacts) with Debian's Node.js, as the
-# administrator in the checkout, and only when its tracked files changed: the last build
-# stays in frontend/dist, so a repair needs no internet.
-
-- name: Look for the frontend's lockfile
-  ansible.builtin.stat:
-    path: "{{ wt_checkout }}/frontend/package-lock.json"
-  register: app_frontend_lock
-
-- name: Note that the frontend is not in this checkout yet
-  ansible.builtin.debug:
-    msg: frontend/package-lock.json is missing in {{ wt_checkout }}; the frontend is skipped.
-  when: not app_frontend_lock.stat.exists
-
-- name: Build and deploy the frontend
+- name: Copy the built frontend into place
+  ansible.builtin.command:
+    argv: "{{ ['rsync', '--archive', '--delete', '--itemize-changes', '--no-owner', '--no-group',
+               '--chmod=D0755,F0644', '--exclude=.wt-source-hash']
+              + (['--dry-run'] if ansible_check_mode else [])
+              + [wt_checkout ~ '/frontend/dist/', '/opt/windtunnel/app/frontend/'] }}"
+  register: app_frontend_sync
+  changed_when: app_frontend_sync.stdout | trim | length > 0
+  # In a dry run before the first build there is no dist yet.
+  failed_when: app_frontend_sync.rc != 0 and not ansible_check_mode
+  check_mode: false
   when: app_frontend_lock.stat.exists
-  block:
-    - name: Install Node.js and npm
-      ansible.builtin.apt:
-        name: [nodejs, npm]
-        state: present
-
-    - name: Fingerprint the frontend's tracked files
-      ansible.builtin.shell:
-        cmd: >-
-          set -o pipefail &&
-          git -c safe.directory='{{ wt_checkout }}' ls-files -z -- frontend
-          | while IFS= read -r -d '' file; do if [ -f "$file" ]; then sha256sum -- "$file"; fi; done
-          | sha256sum | cut -d' ' -f1
-        executable: /bin/bash
-        chdir: "{{ wt_checkout }}"
-      register: app_frontend_hash
-      changed_when: false
-      check_mode: false
-
-    - name: Read the fingerprint of the last build
-      ansible.builtin.slurp:
-        src: "{{ wt_checkout }}/frontend/dist/.wt-source-hash"
-      register: app_frontend_built
-      failed_when: false
-      check_mode: false
-
-    - name: Build the frontend (npm ci && npm run build)
-      ansible.builtin.command:
-        argv: [runuser, -u, "{{ wt_user }}", --, env, "HOME={{ wt_home }}", sh, -c,
-               "npm ci --no-audit --no-fund && npm run build"]
-        chdir: "{{ wt_checkout }}/frontend"
-      when: (app_frontend_built.content | default('') | b64decode | trim) != app_frontend_hash.stdout
-      changed_when: true
-
-    - name: Remember what the build was made from
-      ansible.builtin.copy:
-        dest: "{{ wt_checkout }}/frontend/dist/.wt-source-hash"
-        content: "{{ app_frontend_hash.stdout }}\n"
-        owner: "{{ wt_user }}"
-        mode: "0644"
-      when: not ansible_check_mode
-
-    - name: Copy the built frontend into place
-      ansible.builtin.command:
-        argv: "{{ ['rsync', '--archive', '--delete', '--itemize-changes', '--no-owner', '--no-group',
-                   '--chmod=D0755,F0644', '--exclude=.wt-source-hash']
-                  + (['--dry-run'] if ansible_check_mode else [])
-                  + [wt_checkout ~ '/frontend/dist/', '/opt/windtunnel/app/frontend/'] }}"
-      register: app_frontend_sync
-      changed_when: app_frontend_sync.stdout | trim | length > 0
-      # In a dry run before the first build there is no dist yet.
-      failed_when: app_frontend_sync.rc != 0 and not ansible_check_mode
-      check_mode: false
 
 # ---- Node firmware -------------------------------------------------------------------------
 #

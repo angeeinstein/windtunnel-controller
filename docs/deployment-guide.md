@@ -158,6 +158,11 @@ Only one update, repair or setup runs at a time, whether it was started in a ter
 or from the UI. A second one says so and stops. The UI also refuses to start one (or a
 restart) while a node is being flashed.
 
+If an apply fails halfway (often: no internet for a download), the running version
+stays as it was where possible: downloads and the web UI build come before anything is
+copied into place. Whatever was already changed is still restarted, so a Repair after
+the cause is fixed finishes the job.
+
 ## Rolling back
 
 `./windtunnel rollback` (or *Roll back* in the UI) checks out the version that was

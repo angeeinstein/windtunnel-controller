@@ -4,6 +4,16 @@
 app_venv_wanted: >-
   {{ (app_backend_files.results | default([]) | map(attribute='stat.checksum', default='') | join('-'))
      ~ '-uv' ~ wt_uv_version ~ '-py' ~ ansible_facts['python_version'] }}
+app_venv_current: "{{ (app_venv_stamp.content | default('') | b64decode | trim) == app_venv_wanted }}"
+# How uv installs into the backend's environment.
+app_uv_environment:
+  UV_PROJECT_ENVIRONMENT: /opt/windtunnel/venv
+  # Kept, so a repair without internet finds the packages it needs.
+  UV_CACHE_DIR: /var/cache/windtunnel/uv
+  UV_PYTHON_DOWNLOADS: never
+  UV_LINK_MODE: copy
+  UV_COMPILE_BYTECODE: "1"
+  UV_NO_PROGRESS: "1"
 # firmware/VERSION, if it holds a plain version.
 app_firmware_text: "{{ app_firmware_version.content | default('') | b64decode | trim }}"
 app_firmware_pinned: >-

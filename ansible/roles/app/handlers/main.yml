@@ -1,11 +1,20 @@
 ---
-- name: Restart the backend
+# Handlers also run when a later task fails (force_handlers in ansible.cfg), so they look
+# for themselves whether the backend is installed: it may not be when the apply stopped early.
+- name: Look for the installed backend before restarting it
+  ansible.builtin.stat:
+    path: /opt/windtunnel/venv/bin/windtunnel-backend
+  register: app_backend_present
+  listen: Restart the backend
+
+- name: Restart the backend service
   ansible.builtin.systemd_service:
     name: windtunnel
     state: restarted
     daemon_reload: true
   # Not in a dry run, and not before the backend is installed (backend/ not there yet).
-  when: not ansible_check_mode and app_backend_installed.stat.exists | default(false)
+  when: not ansible_check_mode and app_backend_present.stat.exists
+  listen: Restart the backend
 
 - name: Apply the PWM permissions
   ansible.builtin.shell:
