@@ -35,7 +35,9 @@ ValidateOptions options() {
   return o;
 }
 
-Outcome apply(const cJSON* cfg) {
+// `retry`: config.set, where the operator may send the stored config again
+// to try it once more in safe mode.
+Outcome apply(const cJSON* cfg, bool retry) {
   Outcome out;
   ValidationResult v = validate_config(cfg, options());
   out.errors = v.errors;
@@ -50,9 +52,11 @@ Outcome apply(const cJSON* cfg) {
     return out;
   }
   out.hash = "sha256:" + sha256_hex(canon);
-  // Unchanged: keep running as is. In safe mode nothing runs, so the same
-  // config is applied again (the operator retries it).
-  if (out.hash == hash() && !safe_mode::active()) return out;
+  // Unchanged: keep running as is. In safe mode nothing runs, and a
+  // config.set with the same config is the operator retrying it, so it is
+  // applied. The same config in welcome is not (the server should not send
+  // it there; if it does, it must not restart the crash loop).
+  if (out.hash == hash() && !(retry && safe_mode::active())) return out;
 
   // Store first, then apply: a config that crashes the node, even while it
   // is being applied, is then the one the node boots with, so the boot-loop
@@ -161,7 +165,7 @@ void set_from_command(const link::ReplyTo& re, const cJSON* config) {
     link::reply_error(re, Status::Error(err::kInvalidArgs, "args.config must be an object"));
     return;
   }
-  Outcome o = apply(config);
+  Outcome o = apply(config, true);
   if (!o.status.ok()) {
     link::reply_error(re, o.status, issues_to_json(o.errors));
   } else {
@@ -170,7 +174,7 @@ void set_from_command(const link::ReplyTo& re, const cJSON* config) {
   if (o.changed || !o.status.ok()) emit_applied(o);
 }
 
-void set_from_welcome(const cJSON* config) { emit_applied(apply(config)); }
+void set_from_welcome(const cJSON* config) { emit_applied(apply(config, false)); }
 
 cJSON* get_json() {
   cJSON* r = cJSON_CreateObject();

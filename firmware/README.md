@@ -364,7 +364,9 @@ After **3 crashes in a row** the node boots in safe mode:
   meanwhile), or `config.set` with the **same** config (the operator retries
   it, e.g. after fixing the wiring; it is applied although its hash is the
   same, `changed: true`). The count then starts from 0, so a config that
-  still crashes brings the node back to safe mode after 3 more crashes.
+  still crashes brings the node back to safe mode after 3 more crashes. A
+  `welcome` that carries the same config as the stored one does not end
+  safe mode (`changed: false`).
 * A restart (`node.reboot`, power cycle) also leaves safe mode and retries
   the stored config. A crash while in safe mode (not caused by the config)
   keeps it in safe mode and counts on.

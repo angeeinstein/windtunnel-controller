@@ -165,7 +165,8 @@ After **3 crashes in a row** the node boots in **safe mode**:
   `welcome` with a config that differs (changed on the server meanwhile), or
   a `config.set` with the **same** config, which a node in safe mode applies
   although its hash is unchanged (a retry, e.g. after fixing the wiring).
-  `node.reboot` also retries the stored config.
+  The same config in `welcome` does not end safe mode. `node.reboot` also
+  retries the stored config.
 
 The firmware's details are in [firmware/README.md → Safe mode](../../firmware/README.md#safe-mode).
 
