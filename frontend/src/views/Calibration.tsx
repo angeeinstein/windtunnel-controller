@@ -9,13 +9,14 @@ import { Icon } from '../lib/icons';
 import { onEvent, setLive, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const cellName = (c: string) => (c.charAt(0).toUpperCase() + c.slice(1)).replace(/_/g, ' ');
 const poly = (coeffs: number[], s: number) => coeffs.reduce((a, c, i) => a + c * Math.pow(s, i), 0);
 const RHO = 1.2;
 const vOf = (dp: number) => Math.sqrt((2 * Math.max(0, dp)) / RHO);
+const discardPoints = (n: number) => (n ? `Discard ${n} captured ${n === 1 ? 'point' : 'points'}?` : null);
 
 /** Least squares y = a·x + b·x² (through the origin), as the backend fits it. */
 function fitQuad(pts: [number, number][]): [number, number] | null {
@@ -387,13 +388,16 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
       toast(`Airspeed calibration saved (largest residual ${fmt(Math.max(0, ...res.map(Math.abs)), 1)} Pa)`);
     }, 'A new airspeed calibration needs the admin PIN.');
   };
+  const dismiss = useDismiss(close);
+  const edited = reference !== cal.airspeed.reference || tubing !== cal.airspeed.tubing;
   return (
     <Modal
       title="New airspeed calibration"
       close={close}
+      unsaved={discardPoints(pts.length) ?? (edited ? 'Discard the reference and tubing you entered?' : null)}
       footer={
         <>
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button className="btn pri" onClick={save}>
@@ -545,13 +549,16 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
       setAll((a) => ({ ...a, [cell]: [] }));
     }, 'Calibrating the balance needs the admin PIN.');
   };
+  const dismiss = useDismiss(close);
+  const unsavedPts = Object.values(all).reduce((a, p) => a + p.length, 0);
   return (
     <Modal
       title="Calibrate force balance"
       close={close}
+      unsaved={discardPoints(unsavedPts)}
       footer={
         <>
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Close
           </button>
           <button className="btn pri" onClick={save}>

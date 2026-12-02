@@ -5,7 +5,7 @@ import { fmt } from '../lib/format';
 import { isAdmin, setLive, useLive } from '../store/live';
 import { connection } from '../store/connection';
 import { Modal } from './Modal';
-import { openOverlay, toast, type Close } from './overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from './overlay-store';
 
 export function confirmDialog(title: string, text: ReactNode, okLabel: string, fn: () => void, cls = 'pri'): void {
   openOverlay((close) => (
@@ -351,13 +351,15 @@ export function promptText(title: string, label: string, value: string, onOk: (v
 
 function PromptDialog({ close, title, label, value, onOk, hint }: { close: Close; title: string; label: string; value: string; onOk: (v: string) => void; hint?: string }) {
   const [v, setV] = useState(value);
+  const dismiss = useDismiss(close);
   return (
     <Modal
       title={title}
       close={close}
+      unsaved={v.trim() !== value.trim() ? 'Discard the text you typed?' : null}
       footer={
         <>
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button

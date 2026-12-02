@@ -9,7 +9,7 @@ import { Icon } from '../lib/icons';
 import { setLive, useLive } from '../store/live';
 import { adminAction, changePin, confirmDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 
@@ -303,14 +303,17 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
       onDone();
       toast('New network settings kept');
     }, 'Changing the network needs the admin PIN.');
+  const dismiss = useDismiss(close);
+  const changed = revert === null && (ssid !== net.ap.ssid || psk !== '' || channel !== net.ap.channel);
   return (
     <Modal
       title="Tunnel network"
       close={close}
+      unsaved={changed ? 'Discard the network settings you entered?' : null}
       footer={
         revert === null ? (
           <>
-            <button className="btn" onClick={close}>
+            <button className="btn" onClick={dismiss}>
               Cancel
             </button>
             <button className="btn pri" disabled={!ssid.trim() || psk.length < 8} onClick={apply}>
@@ -381,12 +384,14 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
     setSaved(n.saved);
     onDone();
   };
+  const dismiss = useDismiss(close);
   return (
     <Modal
       title="Internet uplink"
       close={close}
+      unsaved={ssid.trim() || psk ? 'Discard the network you typed? It has not been added.' : null}
       footer={
-        <button className="btn pri" onClick={close}>
+        <button className="btn pri" onClick={dismiss}>
           Close
         </button>
       }
@@ -556,6 +561,7 @@ function TimeDialog({ close }: { close: Close }) {
     <Modal
       title="Set time by hand"
       close={close}
+      form
       footer={
         <>
           <button className="btn" onClick={close}>

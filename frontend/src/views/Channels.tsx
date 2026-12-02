@@ -10,7 +10,7 @@ import { Icon } from '../lib/icons';
 import { setChannels, setLive, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, promptText, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const KIND: Record<ChannelKind, [string, string]> = {
@@ -195,13 +195,18 @@ function ConstantsPanel() {
   );
 }
 
+const NEW_FORMULA: FormulaRow = { key: '', label: 'q / (0.5 · ρ)', unit: 'm²/s²', expression: 'q / (0.5 * rho)', digits: 3 };
+
 function FormulaDialog({ close, row, names, onSaved }: { close: Close; row: FormulaRow | null; names: string[]; onSaved: () => void }) {
   const isNew = !row;
-  const [key, setKey] = useState(row?.key ?? '');
-  const [label, setLabel] = useState(row?.label ?? 'q / (0.5 · ρ)');
-  const [unit, setUnit] = useState(row?.unit ?? 'm²/s²');
-  const [expr, setExpr] = useState(row?.expression ?? 'q / (0.5 * rho)');
-  const [digits, setDigits] = useState(row?.digits ?? 3);
+  const start = row ?? NEW_FORMULA;
+  const [key, setKey] = useState(start.key);
+  const [label, setLabel] = useState(start.label);
+  const [unit, setUnit] = useState(start.unit);
+  const [expr, setExpr] = useState(start.expression);
+  const [digits, setDigits] = useState(start.digits);
+  const dismiss = useDismiss(close);
+  const changed = key !== start.key || label !== start.label || unit !== start.unit || expr !== start.expression || digits !== start.digits;
   const [res, setRes] = useState<FormulaTestResult | null>(null);
 
   useEffect(() => {
@@ -244,6 +249,7 @@ function FormulaDialog({ close, row, names, onSaved }: { close: Close; row: Form
     <Modal
       title={isNew ? 'New formula channel' : `Edit ${row.label}`}
       close={close}
+      unsaved={changed ? (isNew ? 'Discard the new formula channel?' : `Discard your changes to ${row.label}?`) : null}
       footer={
         <>
           {!isNew ? (
@@ -251,7 +257,7 @@ function FormulaDialog({ close, row, names, onSaved }: { close: Close; row: Form
               Delete
             </button>
           ) : null}
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button className="btn pri" onClick={save} disabled={!key.trim() || !label.trim() || !expr.trim()}>

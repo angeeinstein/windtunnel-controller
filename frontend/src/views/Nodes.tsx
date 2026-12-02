@@ -9,7 +9,7 @@ import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
 import { adminAction, confirmDialog, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 /** ESP32 strapping pins: they work, but are better avoided in new wiring. */
@@ -324,9 +324,10 @@ interface EditComp {
 function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDone: () => void }) {
   const [drivers, setDrivers] = useState<DriverDesc[] | null>(null);
   const [name, setName] = useState(n.name);
-  const [comps, setComps] = useState<EditComp[]>(() =>
+  const [initial] = useState<EditComp[]>(() =>
     n.components.map((c) => ({ id: c.id, driver: c.driver, pins: { ...(c.pins ?? {}) }, params: { ...(c.params ?? {}) }, uses: { ...(c.uses ?? {}) }, failsafe: c.failsafe })),
   );
+  const [comps, setComps] = useState<EditComp[]>(initial);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [newDrv, setNewDrv] = useState('');
@@ -386,17 +387,20 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
       }),
     'danger');
 
+  const dismiss = useDismiss(close);
+  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || !!newId;
   return (
     <Modal
       title={`Configure ${n.name}`}
       close={close}
+      unsaved={changed ? `Discard your changes to ${n.name}? They have not been sent to the node.` : null}
       footer={
         <>
           <button className="btn danger" onClick={forget}>
             Remove node
           </button>
           <span style={{ flex: 1 }} />
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button className="btn pri" disabled={busy || !drivers} onClick={send}>
@@ -623,7 +627,7 @@ function AdoptForm({ deviceId, info, onAdopted }: { deviceId: string; info: Node
 
 function AdoptDialog({ close, deviceId, info, onDone }: { close: Close; deviceId: string; info: NodesResponse | null; onDone: () => void }) {
   return (
-    <Modal title="Adopt node" close={close}>
+    <Modal title="Adopt node" close={close} form>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p style={{ margin: 0 }}>
           Node <span className="mono">{deviceId}</span> is online but not adopted yet. Give it a name and a starting configuration.
@@ -685,7 +689,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
 
   const sel = ports?.find((p) => p.port === port);
   return (
-    <Modal title="Add node" close={close}>
+    <Modal title="Add node" close={close} form>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {phase === 0 ? (
           <>

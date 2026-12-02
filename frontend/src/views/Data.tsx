@@ -10,7 +10,7 @@ import { Icon } from '../lib/icons';
 import { serverNow, useLive } from '../store/live';
 import { confirmDialog } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
-import { openOverlay, toast, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { openExport, useUsb } from './ExportDialog';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
@@ -302,10 +302,13 @@ function RunDialog({ close, run, isNew, onSaved }: { close: Close; run: Run; isN
     );
   };
   const aoa = runAoa(run);
+  const dismiss = useDismiss(close);
+  const changed = name !== run.name || notes !== run.notes || keep !== run.keep;
   return (
     <Modal
       title={isNew ? 'Save selection as run' : 'Edit run'}
       close={close}
+      unsaved={changed ? (isNew ? 'Discard the name and notes you entered? The selection is not saved as a run.' : 'Discard your changes to this run?') : null}
       footer={
         <>
           {!isNew ? (
@@ -313,7 +316,7 @@ function RunDialog({ close, run, isNew, onSaved }: { close: Close; run: Run; isN
               Delete run
             </button>
           ) : null}
-          <button className="btn" onClick={close}>
+          <button className="btn" onClick={dismiss}>
             Cancel
           </button>
           <button className="btn pri" onClick={() => void save()}>

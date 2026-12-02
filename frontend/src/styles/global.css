@@ -199,6 +199,7 @@ body.conn-lost .live-badge{visibility:hidden}
 .modal .mb{padding:18px 20px;overflow:auto;display:flex;flex-direction:column;gap:14px}
 .modal .mf{display:flex;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid var(--line-2);flex-wrap:wrap}
 .modal.wide{width:min(1500px,100%);height:min(900px,100%)}
+.modal.small{width:min(440px,100%)}
 .keypad .disp{font-family:var(--f-num);font-size:52px;font-weight:600;text-align:right;padding:8px 14px;border-radius:var(--r-sm);background:var(--panel-2);border:1px solid var(--line);min-height:76px;font-variant-numeric:tabular-nums}
 .keypad .disp small{font-size:20px;color:var(--muted);margin-left:6px}
 .keys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}

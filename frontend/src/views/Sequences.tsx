@@ -23,6 +23,24 @@ export function SequencesView() {
   const maxV = useLive((s) => s.control?.max_airspeed ?? 30);
   const [selId, setSelId] = useState<number | null>(null);
   const [edit, setEdit] = useState<Draft | null>(null);
+  // the program as it was when editing started, to tell whether the draft has changes
+  const [base, setBase] = useState('');
+  const startEdit = (d: Draft) => {
+    setEdit(d);
+    setBase(JSON.stringify(d));
+  };
+  /** Leave the editor: asks first when the draft has changes. */
+  const leaveEdit = (then: () => void) => {
+    if (!edit || JSON.stringify(edit) === base) then();
+    else
+      confirmDialog(
+        'Discard changes?',
+        edit.id === null ? 'The new program has not been saved.' : `Your changes to “${edit.name}” have not been saved.`,
+        'Discard',
+        then,
+        'danger',
+      );
+  };
   const seqs = data?.sequences ?? [];
   const sel = seqs.find((s) => s.id === selId) ?? seqs[0] ?? null;
 
@@ -65,7 +83,7 @@ export function SequencesView() {
             <div className="ph">
               <h2>Programs</h2>
               <span className="sp" />
-              <button className="btn sm" onClick={() => setEdit({ id: null, name: 'New program', end: 'stop', steps: [{ type: 'hold', v: 10, dur: 30 }] })}>
+              <button className="btn sm" onClick={() => leaveEdit(() => startEdit({ id: null, name: 'New program', end: 'stop', steps: [{ type: 'hold', v: 10, dur: 30 }] }))}>
                 <Icon name="plus" />
                 New
               </button>
@@ -86,10 +104,12 @@ export function SequencesView() {
                       key={s.id}
                       className={!edit && sel?.id === s.id ? 'sel' : ''}
                       style={{ cursor: 'pointer' }}
-                      onClick={() => {
-                        setSelId(s.id);
-                        setEdit(null);
-                      }}
+                      onClick={() =>
+                        leaveEdit(() => {
+                          setSelId(s.id);
+                          setEdit(null);
+                        })
+                      }
                     >
                       <td>
                         <b>{s.name}</b>
@@ -130,7 +150,7 @@ export function SequencesView() {
                 <h2>{edit ? (edit.id === null ? 'New program' : 'Edit program') : shown.name}</h2>
                 <span className="sp" />
                 {!edit && sel ? (
-                  <button className="btn sm" onClick={() => setEdit(JSON.parse(JSON.stringify(sel)) as Draft)}>
+                  <button className="btn sm" onClick={() => startEdit(JSON.parse(JSON.stringify(sel)) as Draft)}>
                     <Icon name="edit" />
                     Edit
                   </button>
@@ -209,7 +229,7 @@ export function SequencesView() {
                         </button>
                       ) : null}
                       <span style={{ flex: 1 }} />
-                      <button className="btn" onClick={() => setEdit(null)}>
+                      <button className="btn" onClick={() => leaveEdit(() => setEdit(null))}>
                         Cancel
                       </button>
                       <button className="btn pri" disabled={!edit.steps.length || !edit.name.trim()} onClick={() => void save()}>

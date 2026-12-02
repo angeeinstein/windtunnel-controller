@@ -1,6 +1,6 @@
 /* Overlay stack (modals) and toasts. Screens open dialogs imperatively, like the mockup's
    WT.modal / WT.keypad / WT.toast. */
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { create } from 'zustand';
 
 export type Close = () => void;
@@ -26,25 +26,56 @@ export const useOverlays = create<OverlayState>()(() => ({ stack: [], toasts: []
 
 let nextId = 1;
 
-/** Open a dialog. `render` gets the close function. Returns close. */
-export function openOverlay(render: (close: Close) => ReactNode, onClose?: () => void): Close {
-  const id = nextId++;
-  const close = () => {
-    const st = useOverlays.getState();
-    if (!st.stack.some((e) => e.id === id)) return;
-    useOverlays.setState({ stack: st.stack.filter((e) => e.id !== id) });
-    onClose?.();
-  };
-  useOverlays.setState((s) => ({ stack: [...s.stack, { id, render, onClose }] }));
-  return close;
+/** Remove a dialog from the stack, without asking. */
+export function closeOverlay(id: number): void {
+  const st = useOverlays.getState();
+  const entry = st.stack.find((e) => e.id === id);
+  if (!entry) return;
+  useOverlays.setState({ stack: st.stack.filter((e) => e.id !== id) });
+  dismissers.delete(id);
+  entry.onClose?.();
 }
 
-export function closeTop(): void {
+/** Open a dialog. `render` gets the close function, which closes without asking (after a
+    save, for example). Returns close. */
+export function openOverlay(render: (close: Close) => ReactNode, onClose?: () => void): Close {
+  const id = nextId++;
+  useOverlays.setState((s) => ({ stack: [...s.stack, { id, render, onClose }] }));
+  return () => closeOverlay(id);
+}
+
+// ---------------------------------------------------------------- dismissing
+/* Dismissing is closing on the person's request without saving: the X, Cancel, Escape, a tap
+   beside the dialog. A Modal registers how it is dismissed, so one that holds unsaved input
+   asks first (Modal's `unsaved`). */
+const dismissers = new Map<number, () => void>();
+
+/** The id of the overlay a component is rendered in (null outside the overlay stack). */
+export const OverlayId = createContext<number | null>(null);
+
+export function setDismisser(id: number, fn: (() => void) | null): void {
+  if (fn) dismissers.set(id, fn);
+  else dismissers.delete(id);
+}
+
+export function dismissOverlay(id: number): void {
+  const fn = dismissers.get(id);
+  if (fn) fn();
+  else closeOverlay(id);
+}
+
+/** Escape: dismiss the dialog on top. */
+export function dismissTop(): void {
   const st = useOverlays.getState().stack;
   const top = st[st.length - 1];
-  if (!top) return;
-  useOverlays.setState({ stack: st.slice(0, -1) });
-  top.onClose?.();
+  if (top) dismissOverlay(top.id);
+}
+
+/** For a dialog's Cancel button: dismiss the dialog it is in, asking first when its Modal has
+    unsaved input. */
+export function useDismiss(close: Close): Close {
+  const id = useContext(OverlayId);
+  return () => (id === null ? close() : dismissOverlay(id));
 }
 
 export function toast(msg: string, kind: 'info' | 'err' = 'info'): void {
