@@ -38,6 +38,16 @@ their reasons, so they don't get re-litigated later. Newest entries come last.
 | D19 | **The airspeed controller must not depend on the drive cabinet's mode or on a tacho signal.** The cabinet is most likely in armature-voltage mode, and the tacho is probably not connected; neither is certain. Design a robust PI(D) with anti-windup and output saturation awareness. Gains and any feedforward are identified on site. | The cabinet's configuration is uncertain. Controller details are a small part of the project and can be tuned at the tunnel. |
 | D20 | **The touchscreen is the primary UI**: 15.6" at 1920×1080, mounted on the tunnel, used like the control cabinet. The UI should be **responsive enough to be usable on a phone or laptop** connected to the Pi's AP, but not optimised for that. | There is no other network in the basement. Remote use is a nice-to-have, which the Pi AP now makes possible. |
 
+## 2026-12-02 (4): Node firmware concept
+
+| # | Decision | Reason / notes |
+|---|---|---|
+| D21 | **One generic, modular node firmware, in the spirit of ESPHome**: flash once, then configure from the Pi which components run on which pins. **Unlike ESPHome**, configuration happens **at runtime**: one binary contains all drivers, and the Pi pushes a configuration document that the node stores and instantiates. Adding or changing a sensor needs no reflash. | More nodes can be added later, and a node can be repurposed without a toolchain. |
+| D22 | **Nodes can do measurement *and* actuation.** For example, the angle-of-attack servo can run on the same node as the load cells. Actuator components have node-side safety: limits, rate limits and a configurable failsafe action when the link to the Pi is lost. | Prepares for AoA control (D11) and future active experiments. |
+| D23 | **Framework: ESP-IDF**, not Arduino. | Native OTA with rollback, FreeRTOS control, proper drivers (i2c_master, LEDC/MCPWM, RMT), long-term maintainability. |
+| D24 | **Over-the-air firmware updates are mandatory.** Use dual OTA partitions with automatic rollback if a new image doesn't come up and reach the Pi. The Pi serves the images, and they are part of the controller's release, so "update everything" covers the nodes too. | Nodes are mounted in the tunnel. Reflashing over USB should only be needed for the very first install. |
+| D25 | **The node protocol is designed from scratch.** There is no compatibility with the legacy UDP/HTTP protocol. | The legacy protocol has the problems listed in [03](03-known-issues.md). |
+
 ## Facts established
 
 * **Fan drive:** INVENT A 1207 SM, a thyristor DC motor controller from 1987, with external setpoint 0–10 V on BNC and tacho input at 10 V/1000 rpm. Full summary: [hardware/drive-controller.md](hardware/drive-controller.md).
