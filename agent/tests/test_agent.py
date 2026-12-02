@@ -449,5 +449,25 @@ class AccessPointTest(AgentTest):
             second_timer.cancel()
 
 
+class UsbTest(AgentTest):
+    def test_mount_in_its_own_scope(self):
+        """ntfs-3g is a process: mounted from the agent's service it would end with the agent."""
+        usb_root = os.path.join(self.tmp, "usb")
+        entry = {"device": "/dev/sda1", "disk": "/dev/sda", "label": "STICK", "fstype": "ntfs", "size": 1,
+                 "model": "", "mountpoint": None, "mounted_elsewhere": False, "supported": True}
+        calls = []
+        account = mock.Mock(pw_uid=1001, pw_gid=1001)
+        with mock.patch.object(agent, "USB_ROOT", usb_root), \
+                mock.patch.object(agent, "usb_entries", lambda: [entry]), \
+                mock.patch.object(agent.pwd, "getpwnam", lambda name: account), \
+                mock.patch.object(agent, "systemd_available", lambda: True), \
+                mock.patch.object(agent, "run", lambda argv, **kw: calls.append(argv) or (0, "")):
+            reply = self.request("usb.mount", {"device": "/dev/sda1"})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(calls[0][:2], ["systemd-run", "--scope"])
+        self.assertIn("ntfs-3g", calls[0])
+        self.assertEqual(calls[0][-2:], ["/dev/sda1", os.path.join(usb_root, "STICK")])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -952,7 +952,13 @@ def usb_mount(args):
     options = f"nosuid,nodev,noexec,uid={account.pw_uid},gid={account.pw_gid},umask=0022"
     if entry["fstype"] == "vfat":
         options += ",flush,utf8,shortname=mixed"
-    code, output = run(["mount", "-t", USB_FILESYSTEMS[entry["fstype"]], "-o", options, device, mountpoint], timeout=30)
+    mount = ["mount", "-t", USB_FILESYSTEMS[entry["fstype"]], "-o", options, device, mountpoint]
+    if systemd_available():
+        # In a scope of its own: NTFS is served by a process (ntfs-3g), which would otherwise
+        # belong to the agent's service and end with it, mid-export, when the agent restarts.
+        mount = ["systemd-run", "--scope", "--quiet", "--collect", f"--description=Wind tunnel: USB stick {name}",
+                 *mount]
+    code, output = run(mount, timeout=30)
     if code != 0:
         with contextlib.suppress(OSError):
             os.rmdir(mountpoint)
