@@ -56,6 +56,9 @@ export function TunnelView() {
 // ---------------------------------------------------------------- fan control
 function FanControl() {
   const control = useLive((s) => s.control)!;
+  // Without the live link the shown state may be old: nothing starts or changes the fan then
+  // (the header STOP and "Stop fan" still try).
+  const online = useLive((s) => s.conn === 'open');
   const [localMode, setLocalMode] = useState<UiMode>(savedMode);
   const mode: UiMode = control.mode === 'stopped' ? localMode : control.mode;
   const air = mode === 'airspeed';
@@ -143,10 +146,10 @@ function FanControl() {
       </div>
       <div className="pb">
         <div className="seg" role="group" aria-label="Control mode">
-          <button className={air ? 'on' : ''} onClick={() => switchMode('airspeed')}>
+          <button className={air ? 'on' : ''} disabled={!online} onClick={() => switchMode('airspeed')}>
             Airspeed
           </button>
-          <button className={!air ? 'on' : ''} onClick={() => switchMode('manual')}>
+          <button className={!air ? 'on' : ''} disabled={!online} onClick={() => switchMode('manual')}>
             Fan power
           </button>
         </div>
@@ -158,7 +161,9 @@ function FanControl() {
             role="button"
             aria-label="Enter value"
             data-testid="target"
+            aria-disabled={!online}
             onClick={() =>
+              online &&
               keypad({
                 title: air ? 'Target airspeed' : 'Fan power',
                 unit: air ? vunit() : '%',
@@ -190,6 +195,7 @@ function FanControl() {
             max={vmax}
             step={step}
             value={cur}
+            disabled={!online}
             style={{ '--p': `${p}%` } as CSSProperties}
             onChange={(e) => drag(Number(e.target.value))}
           />
@@ -203,7 +209,7 @@ function FanControl() {
         </div>
         <div className="steps">
           {steps.map((d) => (
-            <button key={d} className="btn" onClick={() => setVal(cur + d)}>
+            <button key={d} className="btn" disabled={!online} onClick={() => setVal(cur + d)}>
               {d > 0 ? '+' : '−'}
               {fmt(Math.abs(d), Math.abs(d) < 1 ? 1 : 0)}
             </button>
@@ -212,7 +218,7 @@ function FanControl() {
         <div className="runrow">
           <button
             className="btn go lg"
-            disabled={running || !!control.hold}
+            disabled={running || !!control.hold || !online}
             title={control.hold ? `${control.hold}…` : undefined}
             onClick={() =>
               void api.post('/api/control/start', { body: { mode } }).then((c) => {
