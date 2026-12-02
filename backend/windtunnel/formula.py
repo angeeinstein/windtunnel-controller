@@ -85,27 +85,28 @@ class _Parser:
         return n
 
     def term(self) -> Node:
-        n = self.power()
+        n = self.unary()
         while self.peek() in (("sym", "*"), ("sym", "/")):
             op = self.take()[1]
-            n = Node(op, (n, self.power()))
-        return n
-
-    def power(self) -> Node:
-        n = self.unary()
-        if self.peek() == ("sym", "^"):
-            self.take()
-            n = Node("^", (n, self.power()))
+            n = Node(op, (n, self.unary()))
         return n
 
     def unary(self) -> Node:
+        # A sign binds less tightly than ^, as in maths: -q^2 = -(q^2).
         if self.peek() == ("sym", "-"):
             self.take()
             return Node("neg", (self.unary(),))
         if self.peek() == ("sym", "+"):
             self.take()
             return self.unary()
-        return self.primary()
+        return self.power()
+
+    def power(self) -> Node:
+        n = self.primary()
+        if self.peek() == ("sym", "^"):
+            self.take()
+            n = Node("^", (n, self.unary()))  # right-associative; allows 2^-1
+        return n
 
     def primary(self) -> Node:
         kind, val = self.take()

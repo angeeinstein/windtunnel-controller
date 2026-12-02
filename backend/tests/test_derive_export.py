@@ -102,3 +102,32 @@ def test_formulas_use_dependencies_from_the_same_frame(tmp_path: Path):
     d.save_formula("third", "Third", "", "first * 3", 1)
     with pytest.raises(FormulaError, match="Circular"):
         d.save_formula("later", "Later", "", "third + q", 1)
+
+
+def test_backward_clock_step_does_not_freeze_live_values(tmp_path: Path, monkeypatch):
+    """Samples from before a backward clock step lie in the future and must not stay fresh (Codex P1)."""
+    from windtunnel import channels as chmod
+
+    store = ChannelStore()
+    store.define(Channel("airspeed", "Airspeed", "m/s", kind="derived", max_age_ms=500))
+    t = now_us()
+    store.add("airspeed", [(t, 20.0, 0)])
+    back = t - 3600 * US  # the clock went back by an hour
+    monkeypatch.setattr(chmod, "now_us", lambda: back)
+    assert store.current("airspeed", back) is None, "a future-dated sample is not live data"
+    store.add("airspeed", [(back + 10, 2.0, 0)])
+    assert store.current("airspeed", back + 20)[1] == 2.0
+
+    # The backend notices the step itself (time set by hand or by NTP) and resets the live buffers.
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    core.store.add("airspeed", [(now_us(), 20.0, 0)])
+    core.check_clock()
+    import time as _time
+
+    wall = _time.time() - 3600
+    monkeypatch.setattr(_time, "time", lambda: wall)
+    core.check_clock()
+    assert "airspeed" not in core.store.latest

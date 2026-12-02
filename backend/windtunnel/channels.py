@@ -148,6 +148,9 @@ def stats_of(samples: Iterable[Sample], window_s: float) -> Stats:
 Subscriber = Callable[[Channel, list[Sample]], None]
 
 
+FUTURE_US = 1_000_000  # a sample more than 1 s ahead of the clock is not live data
+
+
 class ChannelStore:
     """In-memory live data for all channels."""
 
@@ -174,6 +177,13 @@ class ChannelStore:
             fn(ch)
         return ch
 
+    def reset_live(self) -> None:
+        """Forget the live buffers after the wall clock jumped back: their samples now lie in the
+        future, would stay "fresh" and break the time order of the rings. Stored data is kept."""
+        for key, ring in self.rings.items():
+            self.rings[key] = Ring(ring.cap)
+        self.latest.clear()
+
     def remove(self, key: str) -> None:
         self.channels.pop(key, None)
         self.latest.pop(key, None)
@@ -197,7 +207,7 @@ class ChannelStore:
             ring.push(t, v, st)
         last = samples[-1]
         prev = self.latest.get(key)
-        if prev is None or last[0] >= prev[0]:
+        if prev is None or last[0] >= prev[0] or prev[0] > now_us() + FUTURE_US:
             self.latest[key] = last
         for fn in self._subs:
             fn(ch, samples)
@@ -212,7 +222,8 @@ class ChannelStore:
         if ch is None or s is None:
             return None
         now = now if now is not None else now_us()
-        if now - s[0] > ch.max_age_ms * 1000 or s[1] is None or not is_valid(s[2]):
+        age = now - s[0]
+        if age > ch.max_age_ms * 1000 or age < -FUTURE_US or s[1] is None or not is_valid(s[2]):
             return None
         return s
 

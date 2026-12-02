@@ -61,6 +61,7 @@ class Core:
         self.ui = UiHub(self)
         self.jobs = Jobs(self.ui.event)
         self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": []}
+        self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
         self.deriver = Deriver(self.store, self.db)
         if self.plant:
@@ -167,6 +168,24 @@ class Core:
                     self.flags[key] = [] if key == "usb" else None
             await asyncio.sleep(10)
 
+    def check_clock(self) -> None:
+        """Compare the wall clock with the monotonic clock. A backward step (time set by hand, or NTP
+        stepping a wrong boot time once the Pi is online) would leave live samples in the future,
+        where they stay "fresh": the live buffers are reset so a stale airspeed cannot be used."""
+        offset = time.time() - time.monotonic()
+        if self._clock_offset is not None and offset < self._clock_offset - 1.0:
+            step = round(offset - self._clock_offset, 1)
+            log.warning("wall clock stepped back by %.1f s: live buffers reset", -step)
+            self.store.reset_live()
+            self.db.event("clock.stepped", {"by_s": step})
+            self.ui.event("clock.changed", {"by_s": step})
+        self._clock_offset = offset
+
+    async def clock_watch(self) -> None:
+        while True:
+            self.check_clock()
+            await asyncio.sleep(0.5)
+
     async def plant_loop(self) -> None:
         assert self.plant
         while True:
@@ -179,7 +198,7 @@ class Core:
         self.ui.loop = loop
         self.jobs.loop = loop
         for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
-                     self.refresh_flags()):
+                     self.refresh_flags(), self.clock_watch()):
             self.tasks.append(loop.create_task(coro))
         if self.plant:
             self.tasks.append(loop.create_task(self.plant_loop()))

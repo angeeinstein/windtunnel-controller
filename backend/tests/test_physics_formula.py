@@ -58,6 +58,12 @@ def test_formula_basics():
     assert Formula("lift - drag").evaluate({"lift": 2.0, "drag": 0.0}) == 2.0
     # A complex result (negative base, fractional power) is no value, not an exception (Codex P2).
     assert Formula("(-1)^0.5").evaluate({}) is None
+    # ^ binds tighter than a sign, as in maths; negative exponents still work (Codex P2).
+    assert Formula("-q^2").evaluate({"q": 3.0}) == -9
+    assert Formula("(-q)^2").evaluate({"q": 3.0}) == 9
+    assert Formula("2^-1").evaluate({}) == 0.5
+    assert Formula("-2^-2*4").evaluate({}) == -1
+    assert Formula("2*-3").evaluate({}) == -6
     assert Formula("x^0.5").evaluate({"x": -4.0}) is None
     assert Formula("1e-3 * 2").evaluate({}) == pytest.approx(0.002)
 

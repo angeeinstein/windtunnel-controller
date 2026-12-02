@@ -759,7 +759,9 @@ class TimeBody(BaseModel):
 
 @router.put("/system/time", dependencies=ADMIN)
 async def set_time(body: TimeBody, c: Core = Depends(core)) -> dict:
-    return await _agent(c, "time.set", {"iso": body.iso})
+    res = await _agent(c, "time.set", {"iso": body.iso})
+    c.check_clock()  # at once rather than on the next watch tick
+    return res
 
 
 class PowerBody(BaseModel):

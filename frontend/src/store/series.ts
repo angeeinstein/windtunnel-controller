@@ -411,6 +411,13 @@ class SeriesStore {
     void this.refreshSpan();
   }
 
+  /** The Pi's clock stepped back: live data no longer lines up in time. Plots reload from storage. */
+  clockChanged(): void {
+    this.map.clear();
+    this.version++;
+    void this.refreshSpan();
+  }
+
   async refreshSpan(): Promise<void> {
     try {
       const st = await api.get('/api/storage');

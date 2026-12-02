@@ -336,9 +336,14 @@ function fanAt(u: number): void {
         setLive({ control: await api.post('/api/control/stop') });
         return;
       }
-      await api.put('/api/control/target', { body: { fan: u } });
-      if (!c || c.mode === 'stopped') setLive({ control: await api.post('/api/control/start', { body: { mode: 'manual' } }) });
-      else if (c.mode !== 'manual') setLive({ control: await api.put('/api/control/mode', { body: { mode: 'manual' } }) });
+      if (!c || c.mode === 'stopped') {
+        await api.put('/api/control/target', { body: { fan: u } });
+        setLive({ control: await api.post('/api/control/start', { body: { mode: 'manual' } }) });
+        return;
+      }
+      // Switch first: the bumpless switch to manual takes over the current output as the target.
+      if (c.mode !== 'manual') await api.put('/api/control/mode', { body: { mode: 'manual' } });
+      setLive({ control: await api.put('/api/control/target', { body: { fan: u } }) });
     } catch (e) {
       fail(e);
     }
