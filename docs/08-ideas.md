@@ -37,6 +37,15 @@ here is built yet. The proposals are a suggestion, not decided.
   settled airspeed (the table) and asks for the BNC voltage at a few points (the linearisation;
   checklist item 4).
 
+* **A pitot that reads too low.** The controller's integral now removes a mismatch between
+  the fan and its table, but by the same rule a leaking pitot tube that still reads above
+  1 m/s makes it push the fan up to 100 % (the no-airflow check only catches readings near
+  0). *Proposal:* a plausibility check of airspeed against fan power from the measured fan
+  table, once that table exists.
+* **Start during an update.** Update, repair and rollback are refused while the fan runs, but
+  the fan can still be started while such a job is running; the restart then stops it.
+  *Proposal:* refuse a start while a system job runs.
+
 ## Data and storage
 
 * **Idle data volume.** While nothing runs, about 80 rows per second are still written:
@@ -59,6 +68,13 @@ here is built yet. The proposals are a suggestion, not decided.
 * **Sample timestamps.** sdp8xx with averaging stamps each value at the end of its
   averaging window, and HX711 at the middle. Using the middle everywhere would line the
   channels up better, by up to half a sample period (1–5 ms).
+
+* **Old timestamps from a node.** Samples dated in the future are now re-timed or dropped;
+  samples dated far in the past are not bounded yet (a buggy node could write over stored
+  samples at the same microsecond).
+* **Statistics precision.** The standard deviation is computed as mean of squares minus the
+  square of the mean, which loses precision for channels with a large offset (raw load-cell
+  counts). A two-pass or Welford computation would not.
 
 ## Nodes and firmware
 
@@ -88,6 +104,9 @@ as "don't change this". These are therefore questions, not recommendations:
 * **Nodes trust any server.** A node accepts any host it finds on the access point, which can
   then command actuators or push a firmware update. *Option:* the server proves itself in
   `welcome`.
+* **Catalogue contents.** A new driver catalogue is stored under the hash the node announces,
+  without checking that the hash belongs to the content. A token holder could store a wrong
+  catalogue under a hash no real node has used yet.
 * **PIN attempts.** The limit of 5 wrong PINs per minute is shared by everyone, so one device
   trying wrong PINs locks everyone out. *Option:* count per device, or wait longer after each
   wrong attempt.

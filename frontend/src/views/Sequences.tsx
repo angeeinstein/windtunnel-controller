@@ -16,14 +16,21 @@ const seqDur = (s: { steps: SequenceStep[] }) => s.steps.reduce((a, b) => a + b.
 
 type Draft = Omit<Sequence, 'id'> & { id: number | null };
 
+/** An open editor outlives the screen: going to another screen (or Back) and returning
+    brings the draft back, as a mail app keeps a draft. */
+let kept: { selId: number | null; edit: Draft | null; base: string } = { selId: null, edit: null, base: '' };
+
 export function SequencesView() {
   const [data, reload] = useLoad(() => api.get('/api/sequences'));
   const status = useLive((s) => s.sequence);
   const maxV = useLive((s) => s.control?.max_airspeed ?? 30);
-  const [selId, setSelId] = useState<number | null>(null);
-  const [edit, setEdit] = useState<Draft | null>(null);
+  const [selId, setSelId] = useState<number | null>(() => kept.selId);
+  const [edit, setEdit] = useState<Draft | null>(() => kept.edit);
   // the program as it was when editing started, to tell whether the draft has changes
-  const [base, setBase] = useState('');
+  const [base, setBase] = useState(() => kept.base);
+  useEffect(() => {
+    kept = { selId, edit, base };
+  }, [selId, edit, base]);
   const startEdit = (d: Draft) => {
     setEdit(d);
     setBase(JSON.stringify(d));

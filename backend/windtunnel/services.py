@@ -252,7 +252,9 @@ class SequenceRunner:
             self.active = None
             self.control.sequence_owner = None
             if end_run:
-                self.runs.end(self.run_id)  # its own run only, not one the operator started meanwhile
+                ended = self.runs.end(self.run_id)  # its own run only, not one the operator started meanwhile
+                if ended:  # every screen learns at once (the 1 Hz state frame would show "End run" meanwhile)
+                    self.events("run.ended", {"id": ended["id"]})
             self.run_id = None
 
     def _on_stop(self, reason: str) -> None:

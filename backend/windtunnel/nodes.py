@@ -400,8 +400,10 @@ class NodeHub:
         s.drops += int(msg.get("drops") or 0)
         now = now_us()
         t0 = int(msg.get("t0") or now)
-        # Guard against an unsynchronised node clock: fall back to receive time.
-        if abs(t0 - now) > 5_000_000:
+        # Guard against an unsynchronised node clock: fall back to receive time. Ahead by more
+        # than FUTURE_US already counts (e.g. the Pi's clock stepped back a few seconds and the
+        # node has not synced yet): such samples are re-timed, not dropped below.
+        if t0 > now + FUTURE_US or t0 < now - 5_000_000:
             t0 = now
         for name, b in (msg.get("ch") or {}).items():
             key = f"{alias}.{name}"
@@ -504,8 +506,9 @@ class NodeHub:
                          hello.get("catalog_hash"), now_us(), hello["fw"].get("version")))
         self.pending_nodes.pop(device_id, None)
         self.db.event("node.adopted", {"device_id": device_id, "name": name, "template": template})
-        if s:
-            s.adopted = True
+        current = self.sessions.get(device_id)  # the node may have reconnected while it answered
+        if current:
+            current.adopted = True
         self._define_channels(device_id)
         return {"alias": alias}
 

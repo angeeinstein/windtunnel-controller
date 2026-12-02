@@ -83,8 +83,13 @@ export function keypad(o: KeypadOpts): void {
   openOverlay((close) => <KeypadDialog {...o} close={close} />);
 }
 
-function KeypadDialog({ title, unit = '', value, min = -Infinity, max = Infinity, dig = 1, hint, onOk, close }: KeypadOpts & { close: Close }) {
+function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: rawMax = Infinity, dig = 1, hint, onOk, close }: KeypadOpts & { close: Close }) {
   const dec = useLive((s) => s.display.decimal);
+  // The limits as they can be typed with `dig` decimals (a converted limit such as 0.72 km/h
+  // becomes 0.8): what the range shows is then exactly what is accepted.
+  const p = 10 ** dig;
+  const min = Number.isFinite(rawMin) ? Math.ceil(rawMin * p - 1e-6) / p : rawMin;
+  const max = Number.isFinite(rawMax) ? Math.floor(rawMax * p + 1e-6) / p : rawMax;
   const [s, setS] = useState(value === null || value === undefined || !Number.isFinite(value) ? '' : String(Number(value.toFixed(dig))));
   const [err, setErr] = useState('');
   const key = (k: string) =>

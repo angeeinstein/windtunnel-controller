@@ -163,7 +163,11 @@ class UiHub:
             ctl.stop("user")
         elif t == "target":
             value = msg.get("value")
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            try:  # an integer too large for a float raises OverflowError
+                ok = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+            except OverflowError:
+                ok = False
+            if not ok:
                 log.warning("UI client sent an invalid target: %r", value)
                 return
             if msg.get("axis") == "fan":

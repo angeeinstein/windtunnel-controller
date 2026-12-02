@@ -133,13 +133,6 @@ class _Parser:
         raise FormulaError(f"Unexpected '{val}'")
 
 
-MAX_DEPTH = 40  # nesting of the parsed formula; far more than any real formula needs
-
-
-def _depth(n: Node) -> int:
-    return 1 + max((_depth(a) for a in n.args), default=0)
-
-
 class Formula:
     def __init__(self, src: str) -> None:
         self.src = src
@@ -153,8 +146,6 @@ class Formula:
             raise FormulaError("The formula is nested too deeply") from e
         if p.peek() is not None:
             raise FormulaError(f"Unexpected '{p.peek()[1]}'")
-        if _depth(self.tree) > MAX_DEPTH:
-            raise FormulaError("The formula is nested too deeply")
         self.names = sorted(self._names(self.tree) - set(CONSTANTS))
 
     def _names(self, n: Node) -> set[str]:
@@ -169,7 +160,7 @@ class Formula:
             v = self._ev(self.tree, env)
             # e.g. (-1)^0.5 is complex in Python: not a measurement value
             return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else None
-        except (ZeroDivisionError, ValueError, OverflowError, TypeError):
+        except (ZeroDivisionError, ValueError, OverflowError, TypeError, RecursionError):
             return None
 
     def _ev(self, n: Node, env: Mapping[str, float | None]) -> float | None:

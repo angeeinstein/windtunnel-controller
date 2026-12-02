@@ -540,3 +540,28 @@ def test_two_nodes_adopted_at_once_get_different_aliases(tmp_path):
 
     a, b = asyncio.run(both())
     assert a["alias"] != b["alias"]
+
+
+def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
+    """The Pi's clock stepped back a few seconds: the nodes are ahead until they sync again. Their
+    samples are re-timed to the receive time, not dropped as "from the future"."""
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+    from windtunnel.clock import now_us
+    from windtunnel.sim.nodes import CATALOG, CATALOG_HASH
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    did = "wt-00000000000d"
+    hub.catalog_cache[CATALOG_HASH] = CATALOG
+    hub.ensure_adopted(did, "Pitot", "pitot")
+    core.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (CATALOG_HASH, did))
+    hub._define_channels(did)
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0)
+    key = f"{hub.alias_of(did)}.sdp.dp"
+    for ahead_s in (0.5, 3.0):
+        hub._ingest(sess, {"t": "data", "t0": now_us() + int(ahead_s * 1e6),
+                           "ch": {"sdp.dp": {"dt": [0, 10_000], "v": [1.0, 2.0], "st": [0, 0]}}})
+    assert sess.drops == 0
+    assert len(core.store.range(key, 0, now_us() + 10**7)) == 4

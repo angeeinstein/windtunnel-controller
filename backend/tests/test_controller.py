@@ -172,3 +172,19 @@ def test_stop_completes_when_the_event_log_fails(tmp_path):
     c.db.event = broken  # type: ignore[method-assign]
     c.stop("user")
     assert c.mode == "stopped" and ended == ["user"]
+
+
+def test_no_airflow_warning_in_fan_power_mode_ends_with_its_cause(tmp_path):
+    from windtunnel.clock import now_us
+
+    core = _core(tmp_path)
+    c = core.control
+    c.manual = 60.0
+    c.start("manual")
+    for _ in range(int(15 / 0.05)):
+        core.store.add("airspeed", [(now_us(), 0.05, 0)])
+        c.tick(0.05)
+    assert c.mode == "manual" and c.alarm["code"] == "no_airflow"
+    core.store.add("airspeed", [(now_us(), 8.0, 0)])
+    c.tick(0.05)
+    assert c.alarm is None

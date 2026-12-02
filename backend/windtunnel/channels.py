@@ -93,6 +93,42 @@ class Ring:
         r.start, r.n = start, n
         return r
 
+    def range_copy(self, t0: int, t1: int) -> list[Sample]:
+        """Samples in [t0, t1], read consistently from another thread while the event loop
+        pushes. Only the range is copied (the whole ring of a fast channel is millions of
+        entries): the bounds are found and the slices copied, and if a push came in between
+        (start or n changed) it is done again. After many tries, the whole ring is copied."""
+        for _ in range(50):
+            start, n, cap = self.start, self.n, self.cap
+
+            def time_at(j: int, start: int = start, cap: int = cap) -> int:
+                return self.t[(start + j) % cap]
+
+            lo, hi = 0, n
+            while lo < hi:
+                m = (lo + hi) // 2
+                if time_at(m) < t0:
+                    lo = m + 1
+                else:
+                    hi = m
+            j0, hi = lo, n
+            while lo < hi:
+                m = (lo + hi) // 2
+                if time_at(m) <= t1:
+                    lo = m + 1
+                else:
+                    hi = m
+            count, a = lo - j0, (start + j0) % cap
+            parts = [(a, min(cap, a + count))]
+            if a + count > cap:
+                parts.append((0, a + count - cap))
+            ts = [x for p, q in parts for x in self.t[p:q]]
+            vs = [x for p, q in parts for x in self.v[p:q]]
+            ss = [x for p, q in parts for x in self.s[p:q]]
+            if (self.start, self.n) == (start, n):
+                return [(t, None if math.isnan(v) else v, s) for t, v, s in zip(ts, vs, ss, strict=True)]
+        return list(self.snapshot().iter_range(t0, t1))
+
     def _idx(self, j: int) -> int:
         return (self.start + j) % self.cap
 
@@ -264,7 +300,7 @@ class ChannelStore:
         ring = self.rings.get(key)
         if ring is None:
             return []
-        return list((ring.snapshot() if from_thread else ring).iter_range(t0, t1))
+        return ring.range_copy(t0, t1) if from_thread else list(ring.iter_range(t0, t1))
 
     def buffer_start(self, key: str) -> int | None:
         ring = self.rings.get(key)

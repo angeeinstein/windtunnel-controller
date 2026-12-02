@@ -111,12 +111,20 @@ function FanControl() {
   const clampSi = (si: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, si)) * 100) / 100 : Math.round(Math.min(100, Math.max(0, si))));
   /** From a value shown on screen (the selected unit, or %). */
   const toSi = (v: number) => clampSi(air ? vback(v) : v);
+  // A keypad opened (or a drag begun) before a program started must not change its target.
+  const programRuns = () => {
+    if (!useLive.getState().sequence) return false;
+    toast('A program is running: it sets the airspeed. Stop the program first.', 'err');
+    return true;
+  };
   const setSi = (si: number) => {
+    if (programRuns()) return;
     si = clampSi(si);
     setPending({ si, at: Date.now() });
     save(si);
   };
   const drag = (v: number) => {
+    if (useLive.getState().sequence) return;
     const si = toSi(v);
     setPending({ si, at: Date.now() });
     sendLive(si);

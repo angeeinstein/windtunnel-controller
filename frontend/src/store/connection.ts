@@ -22,6 +22,7 @@ class Connection {
   private channelTimer = 0;
   private version: string | null = null;
   private lastMsg = 0;
+  private lastTick = 0;
   private stallTimer: number | undefined;
 
   start(): void {
@@ -30,7 +31,12 @@ class Connection {
     this.connect();
     this.pingTimer = window.setInterval(() => this.send({ t: 'ping' }), 10_000);
     this.stallTimer = window.setInterval(() => {
-      if (this.ws?.readyState === WebSocket.OPEN && Date.now() - this.lastMsg > STALL_MS && document.visibilityState === 'visible') {
+      const now = Date.now();
+      // This check itself came late (the page was busy, or asleep): messages that arrived
+      // meanwhile may still be queued behind it, so it cannot tell a stall. Start counting anew.
+      if (now - this.lastTick > 2000) this.lastMsg = now;
+      this.lastTick = now;
+      if (this.ws?.readyState === WebSocket.OPEN && now - this.lastMsg > STALL_MS && document.visibilityState === 'visible') {
         setConn('closed');
         this.reconnectNow();
       }

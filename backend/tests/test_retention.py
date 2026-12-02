@@ -252,8 +252,8 @@ def test_ring_snapshot_is_consistent_while_samples_arrive():
     th.start()
     try:
         for _ in range(100):
-            ts = [x[0] for x in r.snapshot().iter_range(0, 1 << 60)]
-            assert all(b == a + 1 for a, b in zip(ts, ts[1:], strict=False))
+            for ts in ([x[0] for x in r.snapshot().iter_range(0, 1 << 60)], [x[0] for x in r.range_copy(0, 1 << 60)]):
+                assert all(b == a + 1 for a, b in zip(ts, ts[1:], strict=False))
     finally:
         stop.set()
         th.join()

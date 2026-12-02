@@ -80,7 +80,7 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
   const us0 = Math.round(t0 * 1e6);
   const us1 = Math.round(t1 * 1e6);
   const want = approxKeys.length ? `${approxKeys.join(',')}|${us0}|${us1}` : '';
-  const [exact, setExact] = useState<{ t0: number; t1: number; stats: Record<string, ExactStats> } | null>(null);
+  const [exact, setExact] = useState<{ t0: number; t1: number; stats: Record<string, ExactStats> | null } | null>(null);
   const lastFetch = useRef(0);
   const seq = useRef(0);
   useEffect(() => {
@@ -96,11 +96,15 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
           // an older request that answers late must not replace a newer result
           if (mine === seq.current) setExact({ t0: Number(a), t1: Number(b), stats: (r as { stats: Record<string, ExactStats> }).stats });
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (mine === seq.current) setExact({ t0: Number(a), t1: Number(b), stats: null }); // shown as "—"
+        });
     }, wait);
     return () => window.clearTimeout(tm);
   }, [want]);
-  const exactFits = !!exact && Math.abs(exact.t0 - us0) + Math.abs(exact.t1 - us1) <= 0.02 * Math.max(1, us1 - us0);
+  // A live view moves on by up to one refresh (5 s at each end) before the next result arrives.
+  const tolerance = 0.02 * Math.max(1, us1 - us0) + (c?.live ? 12e6 : 0);
+  const exactFits = !!exact && Math.abs(exact.t0 - us0) + Math.abs(exact.t1 - us1) <= tolerance;
 
   return (
     <Modal
@@ -166,10 +170,11 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
                 const { unit, factor } = chanUnit(ch);
                 const dig = ch?.digits ?? 2;
                 const local = c ? seriesStore.get(k).stats(t0, t1) : null;
-                const ex = local?.approx && exactFits ? exact?.stats[k] : undefined;
+                const failed = !!local?.approx && exactFits && exact?.stats === null;
+                const ex = local?.approx && exactFits ? exact?.stats?.[k] : undefined;
                 // exact numbers, or "…" while they are computed (never the buckets' spread)
                 const x = local && !local.approx ? local : ex && ex.n ? { ...ex, mean: ex.mean!, sd: ex.sd!, min: ex.min!, max: ex.max! } : null;
-                const waiting = !!local?.approx && !ex;
+                const waiting = !!local?.approx && !ex && !failed;
                 return (
                   <tr key={k}>
                     <td>

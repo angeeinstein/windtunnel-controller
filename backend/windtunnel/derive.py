@@ -164,7 +164,7 @@ class Deriver:
         # (also after their formula was deleted), so the checks look there.
         known = self.db.query("SELECT unit FROM channels WHERE key=?", (key,))
         if known and self.db.has_samples(key):
-            if key not in self.formulas:
+            if not self.db.query("SELECT 1 FROM formulas WHERE key=?", (key,)):
                 raise FormulaError(f"'{key}' was used by a deleted formula and still has recorded values under "
                                    "that name. Choose another key.")
             if known[0]["unit"] != unit:

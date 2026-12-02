@@ -461,6 +461,8 @@ class ControlService:
         v = self.airspeed_now()
         if self.mode == "stopped" or v is None or self.output < NO_AIR_OUTPUT or v >= NO_AIR_MS:
             self.no_air_for = 0.0
+            if self.alarm and self.alarm.get("code") == "no_airflow" and self.mode == "manual":
+                self.alarm = None  # the warning (fan power mode) ends with its cause
             return
         self.no_air_for += dt
         if self.no_air_for < NO_AIR_S:
