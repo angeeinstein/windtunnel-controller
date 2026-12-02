@@ -213,7 +213,10 @@ def open_image(path):
     parts = path[len(root.rstrip("/")) + 1:].split("/")
     if any(part in ("", ".", "..") for part in parts):
         raise Refused("image paths must be plain (no ., .. or //)")
-    folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise Refused(f"{root} does not exist", "not_found") from None
     try:
         for part in parts[:-1]:
             inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
@@ -821,7 +824,8 @@ def ap_resume():
     """At start: a change that was waiting for its confirmation is reverted in time."""
     pending = ap_pending_read()
     with contextlib.suppress(KeyError, TypeError, ValueError):
-        ap_revert_later(float(pending["deadline"]) - time.time(), pending["token"])
+        # A file written by an agent before revert tokens has none: it is reverted all the same.
+        ap_revert_later(float(pending["deadline"]) - time.time(), pending.get("token"))
 
 
 def ap_configured():

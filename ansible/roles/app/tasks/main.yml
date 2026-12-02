@@ -74,47 +74,10 @@
 
 # ---- Build: everything that can fail, before anything is copied into /opt ------------------
 #
-# Downloads and the frontend build come first, so a failed apply leaves the running
-# version as it was. Handlers also run when a later task fails (force_handlers in
-# ansible.cfg): what was copied before the failure is restarted all the same.
-
-- name: Look for the backend's lockfile
-  ansible.builtin.stat:
-    path: "{{ wt_checkout }}/backend/uv.lock"
-  register: app_lock
-
-- name: Note that the backend is not in this checkout yet
-  ansible.builtin.debug:
-    msg: backend/uv.lock is missing in {{ wt_checkout }}; the backend is skipped (nothing to install yet).
-  when: not app_lock.stat.exists
-
-- name: Install the backend's dependencies
-  when: app_lock.stat.exists
-  block:
-    - name: Fingerprint the backend's dependencies
-      ansible.builtin.stat:
-        path: "{{ wt_checkout }}/backend/{{ item }}"
-        checksum_algorithm: sha256
-      loop: [pyproject.toml, uv.lock]
-      register: app_backend_files
-
-    - name: Read the fingerprint of the installed dependencies
-      ansible.builtin.slurp:
-        src: /opt/windtunnel/venv/.wt-stamp
-      register: app_venv_stamp
-      failed_when: false
-      check_mode: false
-
-    # From the checkout's lockfile, before the backend is copied: without the backend itself
-    # (installed below) and removing nothing (--inexact), so the running backend keeps working.
-    # No restart yet: the backend is restarted once it is installed below.
-    - name: Install the backend's locked dependencies (uv sync --frozen)
-      ansible.builtin.command:
-        argv: [/opt/windtunnel/tools/bin/uv, sync, --frozen, --no-dev, --no-install-project, --inexact,
-               --python, /usr/bin/python3, --directory, "{{ wt_checkout }}/backend"]
-      environment: "{{ app_uv_environment }}"
-      when: not app_venv_current
-      changed_when: true
+# Downloads and the frontend build come first, then the backend's dependencies right before
+# the copy, so a failed download or build leaves the running version as it was. Handlers
+# also run when a later task fails (force_handlers in ansible.cfg): what was copied or
+# installed before the failure is restarted all the same.
 
 # Built on the machine (deployment spec, build artifacts) with Debian's Node.js, as the
 # administrator in the checkout, and only when its tracked files changed: the last build
@@ -173,6 +136,47 @@
         owner: "{{ wt_user }}"
         mode: "0644"
       when: not ansible_check_mode
+
+- name: Look for the backend's lockfile
+  ansible.builtin.stat:
+    path: "{{ wt_checkout }}/backend/uv.lock"
+  register: app_lock
+
+- name: Note that the backend is not in this checkout yet
+  ansible.builtin.debug:
+    msg: backend/uv.lock is missing in {{ wt_checkout }}; the backend is skipped (nothing to install yet).
+  when: not app_lock.stat.exists
+
+- name: Install the backend's dependencies
+  when: app_lock.stat.exists
+  block:
+    - name: Fingerprint the backend's dependencies
+      ansible.builtin.stat:
+        path: "{{ wt_checkout }}/backend/{{ item }}"
+        checksum_algorithm: sha256
+      loop: [pyproject.toml, uv.lock]
+      register: app_backend_files
+
+    - name: Read the fingerprint of the installed dependencies
+      ansible.builtin.slurp:
+        src: /opt/windtunnel/venv/.wt-stamp
+      register: app_venv_stamp
+      failed_when: false
+      check_mode: false
+
+    # From the checkout's lockfile, after the frontend build and right before the backend is
+    # copied: without the backend itself (installed below) and removing nothing (--inexact).
+    # It changes the running backend's packages, so it also asks for the restart: if the copy
+    # below fails, the backend then restarts at once (a failure shows now, and pwm-off switches
+    # the fan off) instead of running on with old code and new packages.
+    - name: Install the backend's locked dependencies (uv sync --frozen)
+      ansible.builtin.command:
+        argv: [/opt/windtunnel/tools/bin/uv, sync, --frozen, --no-dev, --no-install-project, --inexact,
+               --python, /usr/bin/python3, --directory, "{{ wt_checkout }}/backend"]
+      environment: "{{ app_uv_environment }}"
+      when: not app_venv_current
+      changed_when: true
+      notify: Restart the backend
 
 # ---- Deploy: copy the backend and the frontend into /opt ------------------------------------
 
@@ -319,13 +323,22 @@
     mode: "0640"
   notify: Restart the backend
 
-# Earlier versions kept the node firmware in the backend's folder. shutil.rmtree (which the
-# file module uses) follows no link and checks each folder it enters, so even if the
-# backend swaps something in there meanwhile, only what is inside that folder is removed.
+# Earlier versions kept the node firmware in the backend's folder. It is removed once the
+# pinned version is in the new folder (offline, the old copy stays until a download worked).
+# shutil.rmtree (which the file module uses) follows no link and checks each folder it
+# enters, so even if the backend swaps something in there meanwhile, only what is inside
+# that folder is removed.
+- name: Look for the pinned node firmware in its folder
+  ansible.builtin.stat:
+    path: /var/lib/windtunnel-firmware/{{ app_firmware_pinned }}/manifest.json
+  register: app_firmware_installed
+  when: app_firmware_pinned | length > 0
+
 - name: Remove the old node firmware folder (now /var/lib/windtunnel-firmware)
   ansible.builtin.file:
     path: /var/lib/windtunnel/firmware
     state: absent
+  when: app_firmware_installed.stat.exists | default(false)
 
 - name: Let the backend drive the fan PWM (Raspberry Pi)
   ansible.builtin.copy:

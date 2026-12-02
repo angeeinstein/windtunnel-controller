@@ -448,6 +448,26 @@ class AccessPointTest(AgentTest):
         finally:
             second_timer.cancel()
 
+    def test_change_pending_from_an_older_agent_is_reverted_after_a_restart(self):
+        """An update restarts the agent within the 3 minutes: a pending file written by an agent
+        before revert tokens (no "token") must still be reverted."""
+        self.assertTrue(self.request("ap.set", {"ssid": "typo"})["ok"])
+        agent.ap_pending["timer"].cancel()  # the old agent is gone
+        agent.ap_pending["timer"] = None
+        with open(agent.ap_pending_path()) as file:
+            pending = json.load(file)
+        pending.pop("token")
+        pending["deadline"] = time.time() + 0.5
+        with open(agent.ap_pending_path(), "w") as file:
+            json.dump(pending, file)
+        agent.ap_resume()
+        deadline = time.time() + 10
+        while (agent.ap_read()["ssid"] != "windtunnel" or os.path.exists(agent.ap_pending_path())) \
+                and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(agent.ap_read()["ssid"], "windtunnel")
+        self.assertIsNone(self.request("ap.get")["result"]["pending"])
+
 
 class UsbTest(AgentTest):
     def test_mount_in_its_own_scope(self):
