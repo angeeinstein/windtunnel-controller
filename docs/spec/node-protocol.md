@@ -1,6 +1,8 @@
 # Spec: node protocol (protocol version 1)
 
-Status: **agreed draft** (decisions D21–D28 in [06-decisions](../06-decisions.md)).
+Status: **implemented** (decisions D21–D28 in [06-decisions](../06-decisions.md)). The firmware's exact choices
+where this spec left room (canonical config hash, event payloads, OTA reply timing, catalogue additions) are
+listed in [firmware/README.md → Protocol notes for the backend](../../firmware/README.md); the backend follows them.
 
 This spec defines how sensor/actuator nodes (ESP32) talk to the backend. It
 replaces the legacy UDP broadcast + UDP data + HTTP command protocol entirely.
