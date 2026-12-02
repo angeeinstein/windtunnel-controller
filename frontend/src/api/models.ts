@@ -221,10 +221,21 @@ export interface SystemFlags {
   uplink: Uplink | null;
   update: UpdateInfo | null;
   usb: UsbDevice[] | null;
+  /** How the last update, repair or rollback ended (kept by the backend across its restart) */
+  last_job: LastJob | null;
   writer_dropped: number;
   /** Why samples could not be stored (disk full, I/O error), or null */
   writer_error: string | null;
   clock_ok: boolean;
+}
+
+export interface LastJob {
+  kind: string;
+  title: string;
+  state: 'done' | 'failed';
+  /** unix seconds */
+  finished: number | null;
+  error: string | null;
 }
 
 export interface Firmware {

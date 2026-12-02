@@ -764,22 +764,9 @@ def _agent_job(c: Core, action: str, title: str) -> dict:
                                           "which stops the fan.")
     if c.control.hold:
         raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
-    # The fan must not start meanwhile either: the job restarts the backend, which stops it. Set
-    # here, before the job is even scheduled, so no start can slip in between.
-    hold = f"{title} (the control software restarts)"
-    c.control.hold = hold
-
-    async def run(job: Any) -> dict:
-        try:
-            res = await c.agent.call(action)
-            code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
-        finally:
-            if c.control.hold == hold:
-                c.control.hold = None
-        if code != 0:
-            raise RuntimeError(f"{title} failed (exit code {code})")
-        return {"exit": code}
-    return c.jobs.start(action, title, run).as_dict()
+    # The fan must not start meanwhile either: the hold is set here, before the job is even
+    # scheduled, so no start can slip in between.
+    return c.follow_system_job(action, title).as_dict()
 
 
 @router.post("/system/update/install", dependencies=ADMIN)

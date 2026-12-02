@@ -675,6 +675,37 @@ def test_every_sample_export_keeps_full_precision(client):
     assert [float(c) for c in cells] == vals
 
 
+def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
+    """An update restarts the backend near its end. The new backend finds the agent's job still
+    running, follows it to the end (log and result reach the screens), holds the fan meanwhile,
+    and then says how it ended (last_job) and checks for updates again."""
+    import asyncio
+
+    from windtunnel.app import Core
+
+    async def main() -> None:
+        core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+        core.agent._job("update", "Update", ["$ windtunnel update", "TASK [app]", "✓ Done"])
+        await core.resume_system_job()
+        job = next(j for j in core.jobs.jobs.values() if j.kind == "update.install")
+        assert core.control.hold and core.flags["last_job"] is None
+        for _ in range(100):
+            await asyncio.sleep(0.1)
+            if job.state != "running":
+                break
+        assert job.state == "done" and "TASK [app]" in job.log
+        assert core.control.hold is None
+        assert core.flags["last_job"]["state"] == "done" and core.flags["last_job"]["title"] == "Install update"
+        assert core.flags["update"]["behind"] == 0  # checked again: up to date
+        # a later restart finds it finished: only how it ended is kept
+        core2 = Core(Settings(mode="dev", data_dir=tmp_path / "b", port=8765), start_sim=False)
+        core2.agent = core.agent
+        await core2.resume_system_job()
+        assert not core2.jobs.jobs and core2.flags["last_job"]["state"] == "done"
+
+    asyncio.run(main())
+
+
 def test_zeroing_and_repair_do_not_clear_each_others_hold(client):
     core = client.app.state.core
     client.post("/api/auth/unlock", json={"pin": "1234"})

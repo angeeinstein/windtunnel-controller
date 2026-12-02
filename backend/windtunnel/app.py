@@ -29,10 +29,13 @@ from .nodes import NodeError, NodeHub
 from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
 from .sim.nodes import SimNode, make_nodes
 from .sim.plant import Plant
-from .system import AgentClient, AgentError, SimulatedAgent, normalize_usb
+from .system import AgentClient, AgentError, SimulatedAgent, follow_agent_job, normalize_usb
 from .ui_hub import UiHub
 
 log = logging.getLogger("windtunnel")
+
+# The agent's job kinds for update, repair and rollback: the backend's job kind and title for each.
+SYSTEM_JOBS = {"update": ("update.install", "Install update"), "apply": ("apply", "Repair"), "rollback": ("rollback", "Roll back")}
 SIM_BY_DEVICE = {"wt-5e1f000a0a01": "aoa"}
 SIM_NAMES = {"pitot": ("Pitot", "pitot"), "balance": ("Force balance", "balance"), "aoa": ("AoA servo", "aoa")}
 
@@ -62,7 +65,7 @@ class Core:
         # Every screen reloads channel metadata when a channel appears or changes (e.g. a formula's unit).
         self.store.on_channel(lambda ch: self.ui.event("channels.changed", {"key": ch.key}))
         self.jobs = Jobs(self.ui.event)
-        self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": []}
+        self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": [], "last_job": None}
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
         self.deriver = Deriver(self.store, self.db)
@@ -163,7 +166,8 @@ class Core:
 
     def system_flags(self) -> dict:
         return {"agent_simulated": bool(getattr(self.agent, "simulated", False)), "uplink": self.flags.get("uplink"),
-                "update": self.flags.get("update"), "usb": self.flags.get("usb"), "writer_dropped": self.writer.dropped,
+                "update": self.flags.get("update"), "usb": self.flags.get("usb"), "last_job": self.flags.get("last_job"),
+                "writer_dropped": self.writer.dropped,
                 "writer_error": self.writer.error if self.writer.is_alive() else "The recorder stopped. Restart the Pi.",
                 "clock_ok": time.time() > 1_767_225_600}  # 2026-01-01
 
@@ -177,6 +181,63 @@ class Core:
                 except (TimeoutError, AgentError, OSError):
                     self.flags[key] = [] if key == "usb" else None
             await asyncio.sleep(10)
+
+    # --- update, repair, roll back: agent jobs that restart this backend near their end ----------
+    def follow_system_job(self, kind: str, title: str, agent_job: str | None = None) -> Any:
+        """Run (agent_job None) or follow again (after this backend restarted) an update, repair or
+        rollback. The fan is held while it runs: it restarts the backend, which stops the fan. When
+        it ends, `last_job` tells the Software update panel how; after an update the check for
+        updates runs again, so the panel can say "up to date"."""
+        hold = f"{title} (the control software restarts)"
+        self.control.hold = hold
+
+        async def run(job: Any) -> dict:
+            try:
+                jid = agent_job or (await self.agent.call(kind))["job"]
+                code = await follow_agent_job(self.agent, jid, lambda line: self.jobs.update(job, line=line))
+            except Exception as e:  # not a cancel: this backend being stopped by the job is no failure
+                self.flags["last_job"] = {"kind": kind, "title": title, "state": "failed", "finished": time.time(),
+                                          "error": str(e) or type(e).__name__}
+                raise
+            finally:
+                if self.control.hold == hold:
+                    self.control.hold = None
+            ok = code == 0
+            self.flags["last_job"] = {"kind": kind, "title": title, "state": "done" if ok else "failed",
+                                      "finished": time.time(), "error": None if ok else f"exit code {code}"}
+            if ok and kind == "update.install":
+                with contextlib.suppress(TimeoutError, AgentError, OSError):
+                    self.flags["update"] = await self.agent.call("update.check", timeout=60)
+            if not ok:
+                raise RuntimeError(f"{title} failed (exit code {code})")
+            return {"exit": code}
+
+        return self.jobs.start(kind, title, run)
+
+    async def resume_system_job(self) -> None:
+        """After a restart (an update restarts this backend near its end), find the agent's newest
+        update, repair or rollback: still running, it is followed again, so its log and result
+        reach the screens; finished, `last_job` says how it ended."""
+        for _ in range(30):  # the agent may be restarting too
+            try:
+                jobs = (await self.agent.call("job.list", timeout=5)).get("jobs", [])
+                break
+            except (TimeoutError, AgentError, OSError):
+                await asyncio.sleep(2)
+        else:
+            return
+        mine = sorted((j for j in jobs if j.get("kind") in SYSTEM_JOBS), key=lambda j: j.get("created") or 0)
+        if not mine:
+            return
+        last = mine[-1]
+        kind, title = SYSTEM_JOBS[last["kind"]]
+        if last.get("state") == "running":
+            if not self.control.hold and self.control.mode == "stopped":
+                self.follow_system_job(kind, title, agent_job=last["job"])
+            return
+        self.flags["last_job"] = {"kind": kind, "title": title, "state": last.get("state"),
+                                  "finished": last.get("finished"),
+                                  "error": None if last.get("state") == "done" else f"exit code {last.get('exit')}"}
 
     # --- access point change: the nodes follow it, and are given the old network back in time ---
     async def nodes_wifi(self, ssid: str, psk: str) -> None:
@@ -237,7 +298,7 @@ class Core:
         self.ui.loop = loop
         self.jobs.loop = loop
         for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
-                     self.refresh_flags(), self.clock_watch()):
+                     self.refresh_flags(), self.clock_watch(), self.resume_system_job()):
             self.tasks.append(loop.create_task(coro))
         pending = self.db.get_setting("ap_rollback")
         if pending:  # an AP change was waiting for confirmation when the backend stopped
