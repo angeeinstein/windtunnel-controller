@@ -11,9 +11,9 @@ only the group windtunnel can open (docs/spec/conventions.md, agent protocol):
 It offers a fixed list of actions (ACTIONS below) and nothing else. Every argument is
 checked strictly, and commands are run as argument lists, never through a shell.
 
-Long actions (update, apply, rollback, flashing a node) are jobs: each runs in its own
-transient systemd unit (windtunnel-job-<id>), so it keeps running when the agent or the
-backend restart (an update restarts both). Their records and logs are kept in
+Long actions (update, apply, rollback, flashing a node) are jobs, one at a time: each
+runs in its own transient systemd unit (windtunnel-job-<id>), so it keeps running when the
+agent or the backend restart (an update restarts both). Their records and logs are kept in
 /var/lib/windtunnel-agent/jobs/.
 
 Python standard library only.
@@ -37,8 +37,10 @@ import shutil
 import signal
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -53,6 +55,7 @@ SOCKET = os.environ.get("WT_AGENT_SOCKET", "/run/windtunnel-agent/agent.sock")
 SOCKET_GROUP = os.environ.get("WT_AGENT_GROUP", "windtunnel")
 STATE = os.environ.get("WT_AGENT_STATE", "/var/lib/windtunnel-agent")
 DATA_DIR = os.environ.get("WT_DATA_DIR", "/var/lib/windtunnel")
+FIRMWARE_DIR = os.environ.get("WT_FIRMWARE_DIR", "/var/lib/windtunnel-firmware")
 APP_USER = os.environ.get("WT_APP_USER", "windtunnel")
 USB_ROOT = os.environ.get("WT_USB_ROOT", "/run/windtunnel/usb")
 AP_SETTINGS = os.environ.get("WT_AP_SETTINGS", "/etc/windtunnel/ap.json")
@@ -64,6 +67,7 @@ JOB_SETTINGS = ("WT_CHECKOUT", "WT_ADMIN_USER", "WT_AGENT_STATE")
 JOBS_KEPT = 30
 AP_REVERT_SECONDS = 180
 REQUEST_MAX = 64 * 1024
+FLASH_MAX = 16 * 1024 * 1024  # the largest ESP32 flash
 LOG_CHUNK = 256 * 1024
 JOB_ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z][a-z-]{0,30}-[0-9a-f]{4}$")
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
@@ -190,19 +194,88 @@ def psk_arg(args, key="psk", required=True):
     return value
 
 
-def under_data_dir(path):
-    """A regular file inside /var/lib/windtunnel (also after resolving links)."""
+def open_image(path):
+    """Opens a flash image the backend names and returns its file descriptor.
+
+    Allowed are the node firmware (FIRMWARE_DIR, which only root can change) and files the
+    backend made itself in its data folder (the provisioning image). The backend can change
+    its data folder at any moment, so no link is followed on the way (each folder is opened
+    from the one before with O_NOFOLLOW) and the file is checked on the open descriptor:
+    what is checked is exactly what is read."""
     if not isinstance(path, str) or not path.startswith("/") or "\0" in path or len(path) > 4096:
         raise Refused("image paths must be absolute")
-    real = os.path.realpath(path)
-    root = os.path.realpath(DATA_DIR) + os.sep
-    if not real.startswith(root):
-        raise Refused(f"image paths must be inside {DATA_DIR}")
-    if not os.path.isfile(real):
-        raise Refused(f"{path} does not exist", "not_found")
-    if os.path.getsize(real) > 16 * 1024 * 1024:
-        raise Refused(f"{path} is larger than a node's flash")
-    return real
+    if path.startswith(FIRMWARE_DIR.rstrip("/") + "/"):
+        root, backend_owned = FIRMWARE_DIR, False
+    elif path.startswith(DATA_DIR.rstrip("/") + "/"):
+        root, backend_owned = DATA_DIR, True
+    else:
+        raise Refused(f"images must be inside {FIRMWARE_DIR} or {DATA_DIR}")
+    parts = path[len(root.rstrip("/")) + 1:].split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise Refused("image paths must be plain (no ., .. or //)")
+    folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in parts[:-1]:
+            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        # O_NONBLOCK: a named pipe would otherwise block here (it is refused below).
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        raise Refused(f"{path} does not exist", "not_found") from None
+    except OSError:
+        # ELOOP or ENOTDIR: a link on the way.
+        raise Refused(f"{path} is not a plain file (links are not followed)") from None
+    finally:
+        os.close(folder)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused(f"{path} is not a plain file")
+        if backend_owned and (info.st_uid != app_uid() or info.st_nlink != 1):
+            raise Refused(f"{path} was not made by the backend")
+        if info.st_size > FLASH_MAX:
+            raise Refused(f"{path} is larger than a node's flash")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def app_uid():
+    try:
+        return pwd.getpwnam(APP_USER).pw_uid
+    except KeyError:
+        raise Refused(f"the account {APP_USER} does not exist", "unavailable") from None
+
+
+def flash_dir():
+    return os.path.join(STATE, "flash")
+
+
+def stage_images(images):
+    """Copies each (offset, path) into a new folder only root can read, so esptool flashes
+    exactly what was checked, whatever the backend changes afterwards. Returns the folder
+    and the esptool arguments ("<offset> <copy>" pairs). The job removes the folder."""
+    os.makedirs(flash_dir(), mode=0o700, exist_ok=True)
+    folder = tempfile.mkdtemp(prefix="flash-", dir=flash_dir())
+    pairs, total = [], 0
+    try:
+        for number, (offset, path) in enumerate(images):
+            source = open_image(path)
+            copy = os.path.join(folder, f"{number}-{os.path.basename(path)}")
+            with open(source, "rb") as reader, open(os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                                                   "wb") as writer:
+                while chunk := reader.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > FLASH_MAX:
+                        raise Refused("the images together are larger than a node's flash")
+                    writer.write(chunk)
+            pairs += [f"0x{offset:x}", copy]
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return folder, pairs
 
 
 # ---- Jobs ---------------------------------------------------------------------------------
@@ -244,7 +317,15 @@ def job_read(job_id):
         # Gone without recording a result (e.g. power cut).
         job.update(finished=time.time(), exit=-1, error="stopped unexpectedly")
         job_write(job)
+        job_cleanup(job)
     return job
+
+
+def job_cleanup(job):
+    """Removes the job's own files (the copied flash images), once it has ended."""
+    folder = job.get("cleanup")
+    if folder and os.path.dirname(folder) == flash_dir():
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def job_state(job):
@@ -266,8 +347,8 @@ def jobs_all():
     return result
 
 
-def running_jobs(group=None):
-    return [job for job in jobs_all() if job_state(job) == "running" and group in (None, job.get("group"))]
+def running_jobs():
+    return [job for job in jobs_all() if job_state(job) == "running"]
 
 
 def cli_busy():
@@ -288,8 +369,10 @@ def cli_busy():
     return False
 
 
-def check_system_free():
-    busy = running_jobs("system")
+def check_free():
+    """One job at a time, and nothing while ./windtunnel runs in a terminal: an update may
+    restart the services or reinstall esptool, a restart would cut a flash short."""
+    busy = running_jobs()
     if busy:
         raise Refused(f"“{busy[0]['title']}” is still running", "busy")
     if cli_busy():
@@ -300,18 +383,14 @@ def systemd_available():
     return os.path.isdir("/run/systemd/system") and shutil.which("systemd-run") is not None
 
 
-def job_start(kind, title, argv, group, env=None):
-    """Starts a job unless another job of the same group is running. Returns its id."""
+def job_start(kind, title, argv, env=None, cleanup=None):
+    """Starts a job unless another one is running (check_free). Returns its id. cleanup: a
+    folder in flash_dir() that is removed when the job has ended."""
     with jobs_lock:
-        if group == "system":
-            check_system_free()
-        else:
-            busy = running_jobs(group)
-            if busy:
-                raise Refused(f"“{busy[0]['title']}” is still running", "busy")
+        check_free()
         os.makedirs(jobs_dir(), mode=0o700, exist_ok=True)
         job_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}-{secrets.token_hex(2)}"
-        job = {"id": job_id, "kind": kind, "title": title, "group": group, "argv": argv, "env": env or {},
+        job = {"id": job_id, "kind": kind, "title": title, "argv": argv, "env": env or {}, "cleanup": cleanup,
                "created": time.time(), "started": None, "finished": None, "exit": None, "pid": None}
         job_write(job)
         open(job_path(job_id, ".log"), "w").close()
@@ -325,6 +404,7 @@ def job_start(kind, title, argv, group, env=None):
             if code != 0:
                 job.update(finished=time.time(), exit=-1, error=output)
                 job_write(job)
+                job_cleanup(job)
                 raise Refused(f"could not start the job: {output}", "failed")
         else:
             subprocess.Popen(runner, start_new_session=True, stdin=subprocess.DEVNULL,
@@ -350,19 +430,21 @@ def run_job(job_id):
     env = {**os.environ, "TERM": "dumb", "LANG": "C.UTF-8", "HOME": "/root",
            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", **job.get("env", {})}
     cwd = CHECKOUT if CHECKOUT and os.path.isdir(CHECKOUT) else "/"
-    with open(job_path(job_id, ".log"), "ab", buffering=0) as output:
-        output.write(f"$ {' '.join(job['argv'])}\n".encode())
-        try:
-            process = subprocess.Popen(job["argv"], stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                       env=env, cwd=cwd, start_new_session=True)
-        except OSError as error:
-            output.write(f"{error}\nFailed.\n".encode())
-            job.update(finished=time.time(), exit=127)
-            job_write(job)
-            return 127
-        signal.signal(signal.SIGTERM, lambda *_: os.killpg(process.pid, signal.SIGTERM))
-        code = process.wait()
-        output.write(("\nFinished.\n" if code == 0 else f"\nFailed (exit code {code}).\n").encode())
+    try:
+        with open(job_path(job_id, ".log"), "ab", buffering=0) as output:
+            output.write(f"$ {' '.join(job['argv'])}\n".encode())
+            try:
+                process = subprocess.Popen(job["argv"], stdin=subprocess.DEVNULL, stdout=output,
+                                           stderr=subprocess.STDOUT, env=env, cwd=cwd, start_new_session=True)
+            except OSError as error:
+                output.write(f"{error}\nFailed.\n".encode())
+                code = 127
+            else:
+                signal.signal(signal.SIGTERM, lambda *_: os.killpg(process.pid, signal.SIGTERM))
+                code = process.wait()
+                output.write(("\nFinished.\n" if code == 0 else f"\nFailed (exit code {code}).\n").encode())
+    finally:
+        job_cleanup(job)
     job = job_read(job_id)
     job.update(finished=time.time(), exit=code)
     job_write(job)
@@ -393,7 +475,7 @@ def job_tail(job_id, size=4000):
 def cli_job(kind, title, command):
     if not os.access(cli(), os.X_OK):
         raise Refused(f"{cli()} not found", "unavailable")
-    return {"job": job_start(kind, title, [cli(), command], "system", env={"WT_AGENT": "1"})}
+    return {"job": job_start(kind, title, [cli(), command], env={"WT_AGENT": "1"})}
 
 
 # ---- Actions ------------------------------------------------------------------------------
@@ -928,18 +1010,24 @@ def serial_flash(args):
     baud = int_arg(args, "baud", 9600, 921600, default=460800)
     if baud not in (115200, 230400, 460800, 921600):
         raise Refused("baud must be 115200, 230400, 460800 or 921600")
-    pairs = []
+    checked = []
     for image in images:
         if not isinstance(image, dict) or set(image) != {"offset", "path"}:
             raise Refused("each image is {offset, path}")
-        offset = int_arg(image, "offset", 0, 16 * 1024 * 1024 - 1)
+        offset = int_arg(image, "offset", 0, FLASH_MAX - 1)
         if offset % 0x1000:
             raise Refused("offsets must be multiples of 0x1000 (a flash sector)")
-        pairs += [f"0x{offset:x}", under_data_dir(image["path"])]
+        checked.append((offset, image["path"]))
     if not os.access(ESPTOOL, os.X_OK):
         raise Refused("esptool is not installed (it comes with the tunnel profile)", "unavailable")
+    folder, pairs = stage_images(checked)
     argv = [ESPTOOL, "--chip", "auto", "--port", port, "--baud", str(baud), "write-flash", *pairs]
-    return {"job": job_start("serial-flash", f"Flash the node on {os.path.basename(port)}", argv, "serial")}
+    try:
+        job_id = job_start("serial-flash", f"Flash the node on {os.path.basename(port)}", argv, cleanup=folder)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return {"job": job_id}
 
 
 # -- Time and power --
@@ -988,7 +1076,7 @@ def time_set(args):
 
 
 def power(verb):
-    check_system_free()
+    check_free()
     # A few seconds later, so the reply still reaches the backend and the UI.
     code, output = run(["systemd-run", "--quiet", "--collect", "--on-active=3", "--timer-property=AccuracySec=100ms",
                         "systemctl", verb], timeout=15)
@@ -1073,8 +1161,17 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             log(f"socket stays root-only ({error})")
 
 
+def flash_leftovers():
+    """At start, before any request: copies of flash images whose job is gone (power cut)."""
+    used = {job.get("cleanup") for job in running_jobs()}
+    for folder in glob.glob(os.path.join(flash_dir(), "flash-*")):
+        if folder not in used:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def serve():
     os.makedirs(jobs_dir(), mode=0o700, exist_ok=True)
+    flash_leftovers()
     ap_resume()
     with Server(SOCKET, Handler) as server:
         log(f"windtunnel agent {VERSION} on {SOCKET} (checkout {CHECKOUT or 'not set'})")
