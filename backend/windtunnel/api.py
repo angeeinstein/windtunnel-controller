@@ -120,6 +120,7 @@ class ControllerBody(BaseModel):
 @router.put("/control/settings", dependencies=ADMIN)
 async def put_controller_settings(body: ControllerBody, c: Core = Depends(core)) -> dict:
     c.control.update_settings(body.model_dump(exclude_none=True))
+    c.ui.event("controller.changed", c.control.settings_dict())  # every screen shows the same settings
     return c.control.settings_dict()
 
 
@@ -230,7 +231,7 @@ async def delete_run(run_id: int, c: Core = Depends(core)) -> dict:
 # ---------------------------------------------------------------- constants / formulas
 @router.get("/constants")
 def constants(c: Core = Depends(core)) -> dict:
-    return {**c.deriver.constants, "area": c.deriver.constant_env()["area"]}
+    return c.deriver.constants_dict()
 
 
 class ConstantsBody(BaseModel):
@@ -247,7 +248,8 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     c.deriver.set_constants(values)
     if "aoa" in values and c.plant is not None:
         c.plant.aoa_deg = values["aoa"]
-    return constants(c)
+    c.ui.event("constants.changed", c.deriver.constants_dict())  # other screens show what the formulas use
+    return c.deriver.constants_dict()
 
 
 @router.get("/formulas")

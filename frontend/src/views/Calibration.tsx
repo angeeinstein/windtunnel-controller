@@ -52,6 +52,7 @@ export function CalibrationView() {
   const [cal, reload] = useLoad(() => api.get('/api/calibrations'));
   const [ctl, reloadCtl] = useLoad(() => api.get('/api/control/settings'));
   useEffect(() => onEvent('calibration.changed', reload), [reload]);
+  useEffect(() => onEvent('controller.changed', reloadCtl), [reloadCtl]);
   useNow(500);
   const values = useLive.getState().values;
   const control = useLive((s) => s.control);

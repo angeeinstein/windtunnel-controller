@@ -77,3 +77,28 @@ def test_node_channel_freshness_follows_reported_rates(tmp_path: Path):
     state = {"t": "state", "components": {c["id"]: {"state": "ok", "rates": {"raw": 0.625}} for c in cfg["components"]}}
     asyncio.run(hub._dispatch(s, state))  # avg=16: one sample every 1.6 s
     assert store.channels["balance.lift_front.raw"].max_age_ms > 4800
+
+
+def test_formulas_use_dependencies_from_the_same_frame(tmp_path: Path):
+    """first = later + 1 after `later` was created: evaluated in dependency order (Codex P2)."""
+    import pytest
+
+    from windtunnel.formula import FormulaError
+
+    store, db = ChannelStore(), Database(tmp_path / "wt.db")
+    d = Deriver(store, db)
+    d.save_formula("first", "First", "", "q", 1)
+    d.save_formula("later", "Later", "", "q * 2", 1)
+    d.save_formula("first", "First", "", "later + 1", 1)
+    for v in (100.0, 200.0):
+        store.add("q", [(now_us(), v, 0)])
+        d.frame()
+    assert store.value("later") == 400 and store.value("first") == 401
+    # Without q, both have no value in the same frame (not the older 401).
+    store.add("q", [(now_us(), None, int(St.TIMEOUT))])
+    d.frame()
+    assert store.latest["first"][1] is None and store.latest["later"][1] is None
+    # Longer cycles are refused too: later -> third -> first -> later.
+    d.save_formula("third", "Third", "", "first * 3", 1)
+    with pytest.raises(FormulaError, match="Circular"):
+        d.save_formula("later", "Later", "", "third + q", 1)

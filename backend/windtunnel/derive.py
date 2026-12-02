@@ -29,6 +29,18 @@ Q_MIN_PA = 3.0
 FLOW_NAMES = {"q", "airspeed", "lift", "drag", "moment"}  # formulas using these need flow
 
 
+def formula_order(formulas: dict[str, Formula]) -> tuple[list[str], set[str]]:
+    """Evaluation order with every formula after the formulas it uses, and the formulas that are
+    in (or depend on) a circular reference and so cannot be computed."""
+    deps = {k: {n for n in f.names if n in formulas} for k, f in formulas.items()}
+    order: list[str] = []
+    done: set[str] = set()
+    while ready := sorted(k for k, d in deps.items() if k not in done and d <= done):
+        order += ready
+        done.update(ready)
+    return order, set(formulas) - done
+
+
 class Deriver:
     def __init__(self, store: ChannelStore, db: Database) -> None:
         self.store = store
@@ -38,6 +50,8 @@ class Deriver:
         self.air_cal = AirspeedCalibration()
         self.bal_cal = BalanceCalibration()
         self.formulas: dict[str, Formula] = {}
+        self.formula_order: list[str] = []
+        self.formula_cyclic: set[str] = set()
         self._load_calibrations()
         self._define()
         self._load_formulas()
@@ -92,12 +106,17 @@ class Deriver:
                 continue
             self.store.define(Channel(r["key"], r["label"], r["unit"], r["digits"], "formula", "Coefficients",
                                       color="--muted", max_age_ms=500, description=r["expression"]))
+        self.formula_order, self.formula_cyclic = formula_order(self.formulas)
 
     def formula_rows(self) -> list[dict]:
         return [dict(r) for r in self.db.query("SELECT * FROM formulas ORDER BY key")]
 
     def env_names(self) -> list[str]:
         return sorted(set(self.store.channels) | set(self.constant_env()))
+
+    def constants_dict(self) -> dict[str, Any]:
+        """The model constants as the UI shows them, with the derived reference area."""
+        return {**self.constants, "area": self.constant_env()["area"]}
 
     def constant_env(self) -> dict[str, float]:
         c = self.constants
@@ -112,9 +131,10 @@ class Deriver:
             raise FormulaError(f"Unknown name '{unknown[0]}'")
         if key in f.names:
             raise FormulaError("A formula cannot use itself")
-        for other_key, other in self.formulas.items():
-            if other_key != key and key in other.names and other_key in f.names:
-                raise FormulaError(f"Circular reference with '{other_key}'")
+        _, cyclic = formula_order({**self.formulas, key: f})
+        if key in cyclic:
+            via = sorted(n for n in f.names if n in cyclic)
+            raise FormulaError(f"Circular reference through '{via[0]}'" if via else "Circular reference")
         return f
 
     def save_formula(self, key: str, label: str, unit: str, expression: str, digits: int) -> None:
@@ -129,6 +149,7 @@ class Deriver:
         self.db.execute("DELETE FROM formulas WHERE key=?", (key,))
         self.formulas.pop(key, None)
         self.store.remove(key)
+        self.formula_order, self.formula_cyclic = formula_order(self.formulas)
 
     def set_constants(self, values: dict[str, Any]) -> None:
         allowed = set(DEFAULT_CONSTANTS)
@@ -194,7 +215,12 @@ class Deriver:
                 self.store.add(k, [(now, None, int(St.STALE))])
         env: dict[str, float | None] = dict(self.constant_env())
         simulated: dict[str, bool] = {}  # per input, so a value cached for one formula keeps its provenance
-        for key, f in self.formulas.items():
+        for key in self.formula_cyclic:
+            self.store.add(key, [(now, None, int(St.NOT_COMPUTABLE))])
+        # Dependencies first, so a formula using another one sees its value from this frame.
+        for key in self.formula_order:
+            f = self.formulas[key]
+            env[key] = None  # until computed below: dependents see "no value", never an older one
             for n in f.names:
                 if n in env:
                     continue

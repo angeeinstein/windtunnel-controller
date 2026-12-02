@@ -154,6 +154,10 @@ class Connection {
       setLive((s) => ({ jobs: { ...s.jobs, [job.id]: job } }));
     } else if (kind === 'display.changed') {
       setLive({ display: data as never });
+    } else if (kind === 'constants.changed') {
+      setLive({ constants: data as never });
+    } else if (kind === 'controller.changed') {
+      setLive({ controller: data as never });
     } else if (kind === 'run.started' || kind === 'run.ended') {
       setLive((s) => ({ runsVersion: s.runsVersion + 1 }));
       void api

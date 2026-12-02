@@ -82,7 +82,7 @@ class UiHub:
             "values": self.values(True),
             "control": core.control.state_dict(), "controller": core.control.settings_dict(),
             "nodes": core.hub.summary(), "run": core.runs.open_run(), "sequence": core.sequences.status(),
-            "constants": core.deriver.constants, "admin_remaining": core.auth.remaining(token),
+            "constants": core.deriver.constants_dict(), "admin_remaining": core.auth.remaining(token),
             "display": core.db.get_setting("display", {"theme": "auto", "vunit": "m/s", "decimal": "."}),
             "system": core.system_flags(),
         }

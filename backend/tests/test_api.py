@@ -207,3 +207,21 @@ def test_update_check_has_the_agents_shape(client):
     client.post("/api/auth/unlock", json={"pin": "1234"})
     r = client.post("/api/system/update/check").json()
     assert set(r) >= {"behind", "commits", "branch", "commit", "fetch_error"}
+
+
+def test_constants_and_controller_changes_reach_other_screens(client):
+    """Every connected screen gets the new constants and controller settings (Codex P2)."""
+    with client.websocket_connect("/api/ui/ws") as ws:
+        assert json.loads(ws.receive_text())["t"] == "snapshot"
+        client.patch("/api/constants", json={"chord": 0.2})
+        client.post("/api/auth/unlock", json={"pin": "1234"})
+        client.put("/api/control/settings", json={"kp": 2.5})
+        seen = {}
+        for _ in range(200):
+            m = json.loads(ws.receive_text())
+            if m["t"] == "event" and m["kind"] in ("constants.changed", "controller.changed"):
+                seen[m["kind"]] = m["data"]
+                if len(seen) == 2:
+                    break
+    assert seen["constants.changed"]["chord"] == 0.2 and "area" in seen["constants.changed"]
+    assert seen["controller.changed"]["kp"] == 2.5
