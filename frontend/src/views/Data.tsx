@@ -407,7 +407,12 @@ const MIN_SPAN = 10; // s: the shortest stretch the timeline zooms to
 
 /** What the timeline shows: everything, a stretch up to now (follows the clock), today, or a
     fixed range (zoomed, a run, a selection). Times in seconds. */
-type View = { kind: 'all' } | { kind: 'last'; s: number } | { kind: 'today' } | { kind: 'range'; t0: number; t1: number };
+type View =
+  | { kind: 'all' }
+  | { kind: 'last'; s: number }
+  | { kind: 'today' }
+  | { kind: 'since'; t0: number } // from a fixed time up to now: an open run
+  | { kind: 'range'; t0: number; t1: number };
 
 const PRESETS: [string, View][] = [
   ['All', { kind: 'all' }],
@@ -423,6 +428,7 @@ function viewRange(v: View, first: number | null, now: number): [number, number]
   if (v.kind === 'range') return [v.t0, Math.max(v.t0 + MIN_SPAN / 10, v.t1)];
   if (v.kind === 'last') return [now - v.s, now];
   if (v.kind === 'today') return [new Date(now * 1000).setHours(0, 0, 0, 0) / 1000, now];
+  if (v.kind === 'since') return [Math.min(v.t0, now - MIN_SPAN), now];
   return [Math.min(first ?? now - 3600, now - MIN_SPAN), now];
 }
 
@@ -449,11 +455,11 @@ function zoomOut(t0: number, t1: number, first: number | null): View {
   return { kind: 'range', t0: b - span, t1: b };
 }
 
-/** A run that is still open follows the clock, so its airspeed keeps growing. */
+/** A run that is still open is shown from its start up to now, growing with it. */
 function showRun(r: Run): View {
   if (r.t1 !== null) return around(r.t0 / 1e6, r.t1 / 1e6);
-  const s = serverNow() - r.t0 / 1e6;
-  return { kind: 'last', s: s + Math.max(2, s * 0.08) };
+  const t0 = r.t0 / 1e6;
+  return { kind: 'since', t0: t0 - Math.max(2, (serverNow() - t0) * 0.08) };
 }
 
 function Timeline({
