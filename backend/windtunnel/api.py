@@ -965,7 +965,7 @@ def _writer(body: ExportBody, c: Core) -> tuple[Any, int, int, str]:
     """The CSV writer for an export request, its range and its file name."""
     t0, t1, name = _export_range(body, c)
     cols = export_channels(c.db, t0, t1, body.include_raw)
-    fw = make_writer(body.layout, c.db, cols, body.iso_time, body.decimal)
+    fw = make_writer(body.layout, c.db, cols, body.iso_time, body.decimal, name)
     return fw, t0, t1, file_name(t0, name, body.layout)
 
 

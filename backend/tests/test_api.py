@@ -649,6 +649,16 @@ def test_export_names_the_run_of_every_row(client):
         col = header.split(",").index("Run")
         runs = [line.split(",")[col] for line in lines]
         assert runs[:10] == ["First"] * 10 and runs[10:20] == [""] * 10 and runs[20:] == ["Second"] * 10, layout
+    # A run saved inside another (overlapping): a range names the inner one where it applies,
+    # and exporting the inner run names it on every row, not the run around it.
+    core.db.conn.execute("INSERT INTO runs(name, t0, t1) VALUES(?,?,?)", ("Inner", t0 + 300_000, t0 + 550_000))
+    inner = core.db.read("SELECT id FROM runs WHERE name='Inner'")[0][0]
+    header, *lines = client.get("/api/export/download", params={**q, "layout": "frames"}).text.strip().splitlines()
+    col = header.split(",").index("Run")
+    runs = [line.split(",")[col] for line in lines]
+    assert runs[:10] == ["First"] * 3 + ["Inner"] * 3 + ["First"] * 4
+    header, *lines = client.get("/api/export/download", params={"run_id": inner, "include_raw": True}).text.strip().splitlines()
+    assert {line.split(",")[header.split(",").index("Run")] for line in lines} == {"Inner"}
 
 
 def test_every_sample_export_keeps_full_precision(client):

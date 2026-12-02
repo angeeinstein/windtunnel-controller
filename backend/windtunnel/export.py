@@ -61,8 +61,8 @@ def _fmt(v: float | None, decimal: str, exact: bool = False) -> str:
 class _Writer:
     """What both layouts share: columns, number format, the run and the program (sequence) state."""
 
-    def __init__(self, db: Database, columns: list[dict], iso_time: bool, decimal: str) -> None:
-        self.db, self.columns, self.iso, self.decimal = db, columns, iso_time, decimal
+    def __init__(self, db: Database, columns: list[dict], iso_time: bool, decimal: str, run_name: str = "") -> None:
+        self.db, self.columns, self.iso, self.decimal, self.run = db, columns, iso_time, decimal, run_name
         self.keys = [c["key"] for c in columns]
         self.sep = ";" if decimal == "," else ","
 
@@ -75,18 +75,21 @@ class _Writer:
 
     def _run(self, t0: int, t1: int) -> Callable[[int], str]:
         """The name of the run a time belongs to ("" between runs); called with times that never
-        go backwards."""
+        go backwards. An export of one run names that run on every row. Runs may overlap (a
+        selection saved inside a run): a time belongs to the innermost one, the latest to start."""
+        if self.run:
+            return lambda _t: self.run
         runs = [(int(a), int(b), str(n)) for a, b, n in self.db.read(
-            "SELECT t0, COALESCE(t1, ?), name FROM runs WHERE t0 <= ? AND COALESCE(t1, ?) >= ? ORDER BY t0",
+            "SELECT t0, COALESCE(t1, ?), name FROM runs WHERE t0 <= ? AND COALESCE(t1, ?) >= ? ORDER BY t0, id",
             (t1, t1, t1, t0))]
-        state = {"i": 0}
+        state: dict = {"i": 0, "open": []}
 
         def at(t: int) -> str:
-            while state["i"] < len(runs) and runs[state["i"]][1] < t:
-                state["i"] += 1  # that run ended before t
-            if state["i"] < len(runs) and runs[state["i"]][0] <= t:
-                return runs[state["i"]][2]
-            return ""
+            while state["i"] < len(runs) and runs[state["i"]][0] <= t:
+                state["open"].append(runs[state["i"]])  # started by t, in order of their start
+                state["i"] += 1
+            state["open"] = [r for r in state["open"] if r[1] >= t]
+            return state["open"][-1][2] if state["open"] else ""
 
         return at
 
@@ -188,9 +191,11 @@ class SampleWriter(_Writer):
 Writer = FrameWriter | SampleWriter
 
 
-def make_writer(layout: str, db: Database, columns: list[dict], iso_time: bool, decimal: str) -> Writer:
+def make_writer(layout: str, db: Database, columns: list[dict], iso_time: bool, decimal: str, run_name: str = "") -> Writer:
+    """`run_name`: the run being exported (every row names it); empty for a time range, where each
+    row names the run it falls in."""
     cls = SampleWriter if layout == "samples" else FrameWriter
-    return cls(db, columns, iso_time, decimal)
+    return cls(db, columns, iso_time, decimal, run_name)
 
 
 def preview(fw: Writer, t0: int, t1: int, n: int = 3) -> str:
