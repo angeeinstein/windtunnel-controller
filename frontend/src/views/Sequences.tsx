@@ -5,6 +5,7 @@ import { api, errorMessage } from '../api/client';
 import type { Sequence, SequenceStatus, SequenceStep } from '../api/models';
 import { cssVar, dur, fmt, vconv, vunit } from '../lib/format';
 import { useLoad } from '../lib/hooks';
+import { pauseProgram, stepText, stopProgram } from '../lib/program';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
 import { confirmDialog, keypad } from '../ui/dialogs';
@@ -12,8 +13,6 @@ import { toast } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const seqDur = (s: { steps: SequenceStep[] }) => s.steps.reduce((a, b) => a + b.dur, 0);
-const stepTxt = (st: SequenceStep) =>
-  st.type === 'hold' ? `Hold ${fmt(vconv(st.v), 1)} ${vunit()}` : `Ramp ${fmt(vconv(st.from), 1)} → ${fmt(vconv(st.to), 1)} ${vunit()}`;
 
 type Draft = Omit<Sequence, 'id'> & { id: number | null };
 
@@ -180,7 +179,7 @@ export function SequencesView() {
                       ) : (
                         <>
                           <span>{st.type === 'hold' ? 'Hold' : 'Ramp'}</span>
-                          <span>{stepTxt(st)}</span>
+                          <span>{stepText(st)}</span>
                           <span className="num muted">
                             {act && act.index === i ? `${fmt(act.t_in, 0)} / ` : ''}
                             {st.dur} s
@@ -241,11 +240,11 @@ export function SequencesView() {
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     {act ? (
                       <>
-                        <button className="btn lg" onClick={() => void api.post('/api/sequences/pause', { body: { paused: !act.paused } }).catch(fail)}>
+                        <button className="btn lg" onClick={() => pauseProgram(!act.paused)}>
                           <Icon name={act.paused ? 'play' : 'pause'} />
                           {act.paused ? 'Resume' : 'Pause'}
                         </button>
-                        <button className="btn lg danger" onClick={() => void api.post('/api/sequences/stop').then(() => toast('Program stopped'), fail)}>
+                        <button className="btn lg danger" onClick={stopProgram}>
                           <Icon name="stop" />
                           Stop program
                         </button>

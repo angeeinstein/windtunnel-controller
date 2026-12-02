@@ -143,6 +143,12 @@ table.t td.r,table.t th.r{text-align:right}
 .target .u{font-size:20px;color:var(--muted);font-weight:600}
 .target .e{margin-left:auto;align-self:center;color:var(--muted)}
 .target .e svg{width:20px;height:20px}
+.target.locked{cursor:default;opacity:.55}
+.target.locked:hover{border-color:transparent}
+.progstrip{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:var(--r-sm);background:var(--accent-soft)}
+.progstrip .bar{background:var(--panel)}
+.seg button[disabled]{cursor:not-allowed;opacity:.55}
+input[type=range].big:disabled{opacity:.45;cursor:not-allowed}
 .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .steps .btn{font-family:var(--f-num);font-size:19px;min-height:52px;padding:0}
 input[type=range].big{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:transparent;cursor:pointer}

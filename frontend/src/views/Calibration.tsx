@@ -371,6 +371,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
   const [reference, setReference] = useState(cal.airspeed.reference);
   const [tubing, setTubing] = useState(cal.airspeed.tubing);
   const output = useLive((s) => s.control?.output ?? 0);
+  const program = useLive((s) => s.sequence?.name ?? null);
   const { busy, capture } = useCapture();
   const z = cal.airspeed.zero_offset;
   const fit = pts.length >= 3 ? fitQuad(pts.map(([s, p]) => [s - z, p])) : null;
@@ -413,7 +414,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 35, 50, 65, 80].map((u) => (
-            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} onClick={() => fanAt(u)}>
+            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => fanAt(u)}>
               Fan {u} %
             </button>
           ))}
@@ -421,7 +422,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
             Stop
           </button>
           <span className="muted num" style={{ fontSize: 14 }}>
-            now {fmt(output, 0)} %
+            now {fmt(output, 0)} %{program ? ` · program “${program}” is running` : ''}
           </span>
         </div>
         <PointTable pts={pts} setPts={setPts} xHead="Sensor s [Pa]" yHead="Reference [Pa]" xDig={2} />
