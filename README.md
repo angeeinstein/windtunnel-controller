@@ -9,14 +9,24 @@ Control and measurement system for the institute's small wind tunnel:
 
 ## Status
 
-**A full rewrite is in progress** on a development branch. The repository is
-laid out as follows:
+The rewrite is built on the branch `claude/practical-thompson-4ts68z` and merged into `main`
+through pull requests. Repository layout (see [docs/spec/conventions.md](docs/spec/conventions.md)):
 
 | Path | Content |
 |---|---|
-| [`docs/`](docs/README.md) | Review of the old system, rewrite requirements, decisions log, hardware documentation (drive manual, airspeed calibration, parts list) |
+| [`backend/`](backend/README.md) | Python backend (FastAPI/Uvicorn): controller, node link, recording, API, demo mode |
+| `frontend/` | React + TypeScript touchscreen UI (follows the accepted [mockup](docs/mockup/README.md)) |
+| `firmware/` | Generic ESP-IDF node firmware for the ESP32 sensor/actuator nodes |
+| `ansible/`, `agent/`, `install.sh`, `windtunnel` | Provisioning, root agent, installer and CLI (Outpost model) |
+| [`docs/`](docs/README.md) | Review of the old system, specs, decisions, hardware documentation |
 | [`cad/`](cad/) | STEP files: ESP32 + Sensirion sensor case, touchscreen mount |
-| [`legacy/`](legacy/) | The previous implementation (Flask app, ESP32 firmware, installer), kept for reference only. It is not maintained. |
+| [`legacy/`](legacy/) | The previous implementation, kept for reference only |
 
-The new stack is a Python backend, a React + TypeScript frontend and new ESP32
-firmware. See [`docs/06-decisions.md`](docs/06-decisions.md).
+## Try it without hardware
+
+```bash
+cd backend && uv sync
+uv run windtunnel-backend serve --mode demo --port 8000 --data-dir /tmp/wt
+```
+
+Demo mode simulates the fan, the tunnel and both sensor nodes (admin PIN `1234`).
