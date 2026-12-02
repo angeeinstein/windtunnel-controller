@@ -328,7 +328,7 @@ print(json.loads(row[0]) if row else "")
   fi
   fw="$(tr -d '[:space:]' 2>/dev/null < "$ROOT/firmware/VERSION" || true)"
   if [[ -n "$fw" ]]; then
-    if [[ -f "/var/lib/windtunnel/firmware/$fw/manifest.json" ]]; then
+    if [[ -f "/var/lib/windtunnel-firmware/$fw/manifest.json" ]]; then
       echo "Firmware:   $fw (downloaded)"
     else
       echo "Firmware:   $fw (not downloaded yet; apply fetches it when online)"

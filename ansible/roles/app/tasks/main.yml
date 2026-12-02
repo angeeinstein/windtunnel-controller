@@ -3,6 +3,10 @@
 # systemd service windtunnel.service (user windtunnel), the built frontend beside it, and
 # the node firmware images. Code and builds come from this checkout; data lives in
 # /var/lib/windtunnel and is never touched by an update.
+#
+# The backend owns /var/lib/windtunnel and can change anything in it at any moment (swap a
+# folder for a link, for example). So nothing here, as root, writes, chmods or chowns
+# anything inside it; what root manages for the backend has folders of root's own.
 
 # ---- Account and directories -------------------------------------------------------------
 
@@ -35,8 +39,10 @@
     - {path: /opt/windtunnel/app/frontend}
     - {path: /opt/windtunnel/bin}
     - {path: /var/cache/windtunnel}
+    # Its parent belongs to root, so the backend cannot swap this folder itself for a link.
     - {path: /var/lib/windtunnel, owner: windtunnel, mode: "0750"}
-    - {path: /var/lib/windtunnel/firmware, owner: windtunnel}
+    # The node firmware: written by root only (fetch-firmware), read and served by the backend.
+    - {path: /var/lib/windtunnel-firmware}
 
 - name: Install the fan switch-off program (ExecStopPost of the backend)
   ansible.builtin.copy:
@@ -233,8 +239,9 @@
 # ---- Node firmware -------------------------------------------------------------------------
 #
 # The version firmware/VERSION pins, from the GitHub release fw-v<version>, verified
-# against SHA256SUMS. A missing download never fails the apply: offline, the nodes keep
-# their firmware and the next apply with internet fetches it.
+# against SHA256SUMS, into /var/lib/windtunnel-firmware (root's own folder: the download
+# is unpacked there and nowhere else). A missing download never fails the apply: offline,
+# the nodes keep their firmware and the next apply with internet fetches it.
 
 - name: Read the pinned node firmware version
   ansible.builtin.slurp:
@@ -248,7 +255,7 @@
     - name: Download and verify the node firmware {{ app_firmware_pinned }}
       ansible.builtin.command:
         argv: "{{ ['/usr/bin/python3', role_path ~ '/files/fetch-firmware', app_firmware_pinned,
-                   '/var/lib/windtunnel/firmware',
+                   '/var/lib/windtunnel-firmware',
                    'https://github.com/' ~ wt_github_repo ~ '/releases/download/fw-v' ~ app_firmware_pinned]
                   + (['--check'] if ansible_check_mode else []) }}"
       register: app_firmware
@@ -297,6 +304,14 @@
     group: windtunnel
     mode: "0640"
   notify: Restart the backend
+
+# Earlier versions kept the node firmware in the backend's folder. shutil.rmtree (which the
+# file module uses) follows no link and checks each folder it enters, so even if the
+# backend swaps something in there meanwhile, only what is inside that folder is removed.
+- name: Remove the old node firmware folder (now /var/lib/windtunnel-firmware)
+  ansible.builtin.file:
+    path: /var/lib/windtunnel/firmware
+    state: absent
 
 - name: Let the backend drive the fan PWM (Raspberry Pi)
   ansible.builtin.copy:

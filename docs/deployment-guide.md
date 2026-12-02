@@ -21,7 +21,8 @@ safe: install, update and repair are the same step. Recorded data lives in
 | Agent | `/opt/windtunnel/agent/` | Service `windtunnel-agent.service` (root), socket `/run/windtunnel-agent/agent.sock` |
 | Settings for the backend | `/etc/windtunnel/config.toml` | Written by apply; change `config/local.yml` instead |
 | Secrets | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`; made once; `./windtunnel info` shows the passphrase |
-| Data | `/var/lib/windtunnel/` | Database, node firmware images (`firmware/<version>/`) |
+| Data | `/var/lib/windtunnel/` | Database and everything else the backend records. Owner `windtunnel`; nothing running as root writes in there. |
+| Node firmware | `/var/lib/windtunnel-firmware/<version>/` | Downloaded by apply (as root); the backend reads and serves it |
 | Agent jobs | `/var/lib/windtunnel-agent/jobs/` | Record and log of every update, repair and flash |
 
 The roles (in `ansible/roles/`) and which profile uses them:
@@ -168,7 +169,7 @@ active before the last update and applies it. The checkout is then not on a bran
 Rolling back changes the software only. Recorded data stays; if the newer version
 had already changed the database layout, the older one may not read it (see the
 backend's migration notes). Older node firmware versions are kept in
-`/var/lib/windtunnel/firmware/`, so the nodes can be rolled back from the UI too.
+`/var/lib/windtunnel-firmware/`, so the nodes can be rolled back from the UI too.
 
 ## The agent
 

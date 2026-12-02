@@ -29,7 +29,8 @@ docs/               Documentation and specs
 | `/opt/windtunnel/bin/pwm-off` | Script that sets the fan PWM to 0. Used by `ExecStopPost`. |
 | `/etc/windtunnel/config.toml` | Backend configuration (below), written by Ansible |
 | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`. Mode 0640, group `windtunnel`. |
-| `/var/lib/windtunnel/` | Database, firmware cache (`firmware/`), exports in demo mode. Owner `windtunnel`. |
+| `/var/lib/windtunnel/` | Database, exports in demo mode, the provisioning image while a node is flashed. Owner `windtunnel`. Nothing running as root writes, chmods or chowns anything in it. |
+| `/var/lib/windtunnel-firmware/` | Node firmware, `<version>/` with `manifest.json` and the images. Owner root, mode 0755 (files 0644): written by apply, read and served by the backend. |
 | `/run/windtunnel-agent/agent.sock` | Agent socket, group `windtunnel`, mode 0660 |
 
 The **system user** `windtunnel` (no login) runs the backend. Its groups are
@@ -53,7 +54,7 @@ host = "0.0.0.0"
 port = 80
 data_dir = "/var/lib/windtunnel"
 frontend_dir = "/opt/windtunnel/app/frontend"
-firmware_dir = "/var/lib/windtunnel/firmware"
+firmware_dir = "/var/lib/windtunnel-firmware"
 firmware_version = "1.0.0"   # written by apply from firmware/VERSION: OTA and flashing use exactly this
 secrets_dir = "/etc/windtunnel/secrets"
 agent_socket = "/run/windtunnel-agent/agent.sock"   # empty = simulated agent
