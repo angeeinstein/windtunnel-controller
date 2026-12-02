@@ -155,7 +155,8 @@ the installer as that user (not root).
   UI offers to update the nodes over the air.
 
 Only one update, repair or setup runs at a time, whether it was started in a terminal
-or from the UI. A second one says so and stops.
+or from the UI. A second one says so and stops. The UI also refuses to start one (or a
+restart) while a node is being flashed.
 
 ## Rolling back
 
@@ -185,14 +186,15 @@ argument; nothing is passed through a shell.
 | `uplink.status`, `uplink.list`, `uplink.join`, `uplink.forget` | The internet uplink: state (none, connected, internet), saved and visible networks of the USB Wi-Fi stick |
 | `ap.get`, `ap.set`, `ap.confirm` | The access point's name, passphrase and channel (undone after 3 minutes unless confirmed) |
 | `usb.list`, `usb.mount`, `usb.eject` | USB sticks for the export (FAT32, exFAT, NTFS), mounted at `/run/windtunnel/usb/<label>` for the backend |
-| `serial.list`, `serial.flash` | Nodes plugged into the Pi's USB; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job, with images from `/var/lib/windtunnel/` only |
+| `serial.list`, `serial.flash` | Nodes plugged into the Pi's USB; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job. Images come only from `/var/lib/windtunnel-firmware/` or are files the backend made in `/var/lib/windtunnel/` (the provisioning image); links are not followed, and esptool gets copies the agent made first. |
 | `time.set` | Sets the clock by hand, only while it is not synchronised |
 | `system.reboot`, `system.shutdown` | 3 seconds later, so the answer still reaches the UI |
 | `job.status`, `job.log`, `job.list` | Progress and log of jobs |
 
-**Jobs** (updates, repairs, rollbacks, flashing) run in their own transient systemd
-unit `windtunnel-job-<id>`, so they keep running when the backend and the agent
-restart during an update. Their record and log are in `/var/lib/windtunnel-agent/jobs/`
+**Jobs** (updates, repairs, rollbacks, flashing) run one at a time, each in its own
+transient systemd unit `windtunnel-job-<id>`, so they keep running when the backend and
+the agent restart during an update. While one runs, the agent refuses another job and
+a restart or shutdown. Their record and log are in `/var/lib/windtunnel-agent/jobs/`
 (the newest 30 are kept).
 
 For testing on the machine: `sudo python3 /opt/windtunnel/agent/windtunnel_agent.py call ping`

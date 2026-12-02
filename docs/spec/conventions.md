@@ -31,6 +31,7 @@ docs/               Documentation and specs
 | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`. Mode 0640, group `windtunnel`. |
 | `/var/lib/windtunnel/` | Database, exports in demo mode, the provisioning image while a node is flashed. Owner `windtunnel`. Nothing running as root writes, chmods or chowns anything in it. |
 | `/var/lib/windtunnel-firmware/` | Node firmware, `<version>/` with `manifest.json` and the images. Owner root, mode 0755 (files 0644): written by apply, read and served by the backend. |
+| `/var/lib/windtunnel-agent/` | The agent's job records and logs (`jobs/`), copies of images being flashed (`flash/`). Root only. |
 | `/run/windtunnel-agent/agent.sock` | Agent socket, group `windtunnel`, mode 0660 |
 
 The **system user** `windtunnel` (no login) runs the backend. Its groups are
@@ -79,7 +80,7 @@ nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
 
 * One JSON request per connection on the Unix socket, terminated by `\n`: `{"action": "<name>", "args": {…}}`.
 * The response is a single JSON line: `{"ok": true, "result": …}` or `{"ok": false, "error": "…"}`.
-* Long actions return `{"ok": true, "result": {"job": "<id>"}}` and run in a transient systemd unit.
+* Long actions return `{"ok": true, "result": {"job": "<id>"}}` and run in a transient systemd unit, one job at a time: while one runs, another job and `system.reboot` / `system.shutdown` are refused (`code: busy`).
 * These result shapes are the contract. The backend's `SimulatedAgent` (demo/dev mode) returns exactly the same shapes, so the demo exercises the same backend and UI code as the Pi.
 
 | Action | Args | Result |
@@ -100,6 +101,6 @@ nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
 | `usb.list` | – | `{devices: [{device, disk, label, fstype, size (bytes), model, mountpoint, mounted_elsewhere, supported}]}` |
 | `usb.mount` · `usb.eject` | `{device}` | `{mountpoint}` (at `/run/windtunnel/usb/<label>`, owned by `windtunnel`) · `{ejected}` |
 | `serial.list` | – | `{ports: [{port, by_id, description, usb_id}]}` |
-| `serial.flash` | `{port, images: [{offset, path}]}` | `{job}` (esptool) |
+| `serial.flash` | `{port, images: [{offset, path}]}` | `{job}` (esptool). Each `path` is in `firmware_dir`, or a file the backend made in `data_dir` (owned by `windtunnel`, one link). No link is followed; esptool flashes copies taken when the request arrives. |
 | `time.set` | `{iso}` | `{time}`; only when NTP is not synced |
 | `system.reboot` · `system.shutdown` | – | `{in_seconds}`: delayed by 3 s |
