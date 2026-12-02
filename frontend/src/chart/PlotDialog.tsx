@@ -73,24 +73,34 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
 
   // Older data is held as bucket means, whose spread is far smaller than the samples' own: for
   // channels whose visible range includes such buckets the statistics come from the tunnel
-  // computer, over every stored sample (at most every 5 s while the view moves).
+  // computer, over every stored sample (at most every 5 s while the view moves). Results are
+  // shown only for the range they were computed for (within 2 % of the span, so a live view that
+  // moves on keeps them between requests); otherwise "…".
   const approxKeys = c ? sel.filter((k) => seriesStore.get(k).stats(t0, t1).approx) : [];
-  const want = approxKeys.length ? `${approxKeys.join(',')}|${Math.round(t0)}|${Math.round(t1)}` : '';
-  const [exact, setExact] = useState<{ want: string; stats: Record<string, ExactStats> } | null>(null);
+  const us0 = Math.round(t0 * 1e6);
+  const us1 = Math.round(t1 * 1e6);
+  const want = approxKeys.length ? `${approxKeys.join(',')}|${us0}|${us1}` : '';
+  const [exact, setExact] = useState<{ t0: number; t1: number; stats: Record<string, ExactStats> } | null>(null);
   const lastFetch = useRef(0);
+  const seq = useRef(0);
   useEffect(() => {
     if (!want) return;
     const [ch, a, b] = want.split('|');
     const wait = Math.max(400, lastFetch.current + 5000 - Date.now());
     const tm = window.setTimeout(() => {
       lastFetch.current = Date.now();
+      const mine = ++seq.current;
       void api
-        .get('/api/stats', { query: { ch, t0: Math.round(Number(a) * 1e6), t1: Math.round(Number(b) * 1e6) } })
-        .then((r) => setExact({ want, stats: (r as { stats: Record<string, ExactStats> }).stats }))
+        .get('/api/stats', { query: { ch, t0: Number(a), t1: Number(b) } })
+        .then((r) => {
+          // an older request that answers late must not replace a newer result
+          if (mine === seq.current) setExact({ t0: Number(a), t1: Number(b), stats: (r as { stats: Record<string, ExactStats> }).stats });
+        })
         .catch(() => undefined);
     }, wait);
     return () => window.clearTimeout(tm);
   }, [want]);
+  const exactFits = !!exact && Math.abs(exact.t0 - us0) + Math.abs(exact.t1 - us1) <= 0.02 * Math.max(1, us1 - us0);
 
   return (
     <Modal
@@ -156,7 +166,7 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
                 const { unit, factor } = chanUnit(ch);
                 const dig = ch?.digits ?? 2;
                 const local = c ? seriesStore.get(k).stats(t0, t1) : null;
-                const ex = local?.approx ? exact?.stats[k] : undefined;
+                const ex = local?.approx && exactFits ? exact?.stats[k] : undefined;
                 // exact numbers, or "…" while they are computed (never the buckets' spread)
                 const x = local && !local.approx ? local : ex && ex.n ? { ...ex, mean: ex.mean!, sd: ex.sd!, min: ex.min!, max: ex.max! } : null;
                 const waiting = !!local?.approx && !ex;

@@ -488,12 +488,16 @@ class NodeHub:
         if self.node_rows().get(device_id):
             raise NodeError("invalid_args", "This node is already adopted")
         tpl = TEMPLATES[template]
-        alias = self._unique_alias(tpl["alias"])
         cfg = {**tpl["config"], "name": name}
         s = self.sessions.get(device_id)
         hello = s.hello if s else {"fw": {}}
         if s:  # the node takes the config first: if it refuses, the node stays unadopted
             await self.command(device_id, "config.set", {"config": cfg})
+            if self.node_rows().get(device_id):
+                raise NodeError("invalid_args", "This node is already adopted")
+        # The alias is chosen only now, with no await before the insert: two adoptions at the same
+        # time must not both take "pitot" (their channels and recorded data would mix).
+        alias = self._unique_alias(tpl["alias"])
         self.db.execute("INSERT INTO nodes(device_id,name,alias,template,adopted_at,config,config_hash,catalog_hash,last_seen,fw) "
                         "VALUES(?,?,?,?,?,?,?,?,?,?)",
                         (device_id, name, alias, template, now_us(), json.dumps(cfg), config_hash(cfg),

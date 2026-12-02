@@ -515,3 +515,28 @@ def test_exact_stats_over_stored_samples(client):
     st = client.get("/api/stats", params={"ch": "test.v", "t0": t0, "t1": t0 + 10_000_000}).json()["stats"]["test.v"]
     assert st["n"] == 1000 and abs(st["mean"]) < 1e-9 and abs(st["sd"] - 1.0) < 1e-9
     assert st["min"] == -1.0 and st["max"] == 1.0
+
+
+def test_two_nodes_adopted_at_once_get_different_aliases(tmp_path):
+    """Both adoptions wait for their node's config reply; they must not both take "pitot"."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    for did in ("wt-00000000000b", "wt-00000000000c"):
+        hub.sessions[did] = SimpleNamespace(hello={"fw": {"version": "1.0.1"}, "catalog_hash": None}, adopted=False, state={})
+
+    async def slow_command(device_id, op, args=None, timeout=10.0):
+        await asyncio.sleep(0.01)
+
+    hub.command = slow_command  # type: ignore[method-assign]
+
+    async def both():
+        return await asyncio.gather(hub.adopt("wt-00000000000b", "Pitot 1", "pitot"),
+                                    hub.adopt("wt-00000000000c", "Pitot 2", "pitot"))
+
+    a, b = asyncio.run(both())
+    assert a["alias"] != b["alias"]
