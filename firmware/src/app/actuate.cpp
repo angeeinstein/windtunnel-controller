@@ -57,7 +57,7 @@ void actuate_task(void*) {
         link::post_event("actuator.failsafe", d);
         status::mark_dirty();
       }
-      c->drv->actuate(clock::unix_us(), dt);
+      c->drv->actuate(now, clock::unix_us(), dt);
     }
   }
 }

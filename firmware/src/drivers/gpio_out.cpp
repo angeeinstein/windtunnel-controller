@@ -47,12 +47,12 @@ class GpioOut : public Driver {
     return true;
   }
 
-  void actuate(int64_t now_us, float dt_s) override {
+  void actuate(int64_t mono_us, int64_t unix_us, float dt_s) override {
     (void)dt_s;
-    if (changed_ || now_us - last_report_ >= kReportUs) {
+    if (changed_ || mono_us - last_report_ >= kReportUs) {
       changed_ = false;
-      last_report_ = now_us;
-      push(cmd_, {now_us, disabled_ ? NAN : (state_ ? 1.0f : 0.0f), kStOk});
+      last_report_ = mono_us;
+      push(cmd_, {unix_us, disabled_ ? NAN : (state_ ? 1.0f : 0.0f), kStOk});
     }
   }
 
