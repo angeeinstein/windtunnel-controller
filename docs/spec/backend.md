@@ -179,6 +179,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 * **Control law:** `u = FF(sp) + Kp·e + I`.
   * FF is the static fan map (feedforward, optional). It starts from the legacy table and is **re-identified on site** (D19).
   * Anti-windup is conditional integration plus an integrator clamp.
+  * Integral separation: within ±`integ_band` (1 m/s) of the setpoint the integral always works. Farther away it waits until the setpoint has stopped ramping and the airspeed has stopped moving (|dv/dt| < 0.1 m/s²), and then adds up the error limited to the band. So it does not wind up while the airspeed catches up with a step, and it still removes the error a feedforward table that does not match the fan leaves. Without feedforward it works everywhere.
   * The output is clamped to 0–100 %.
 * **States** (shown in the UI):
   * `ramping`;
@@ -195,6 +196,8 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 | Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | Output ramps down at 10 %/s to 0, mode → `stopped`, alarm *Airspeed signal lost* |
 | Airspeed below −1.5 m/s for 1 s in `airspeed` mode (swapped pitot tubes) | Output ramps down, mode → `stopped`, alarm *airspeed reads negative*; airspeed mode cannot start while it reads negative |
 | No UI client connected for `operator_timeout` (default 60 s, 0 = off) while running | Ramp down to 0, alarm. The kiosk normally stays connected, so this catches a crashed browser or a lost laptop. |
+| Fan output above 40 % with the airspeed below 1 m/s for 10 s (a pitot tube off, or the cabinet not on external setpoint) | `airspeed` mode: stop, alarm *no airflow*. `manual` mode: alarm only. |
+| The fan output (PWM) is missing or a write fails | Start is refused while it is missing; a failed write while running stops the fan with an alarm. If the pin may still hold a duty that cannot be overwritten, the backend exits, so systemd's `ExecStopPost` (pwm-off) switches it off. |
 | Controller loop stalls | systemd watchdog → restart → `ExecStopPost` sets 0 |
 | Node actuator without fresh setpoints | Node-side failsafe (node protocol) |
 
@@ -235,7 +238,8 @@ immediately, so it never shows stale state.
 **History** for plots and the Data timeline comes from REST
 `GET /api/history?ch=airspeed,lift&t0=…&t1=…&points=1500`. It returns min/max/mean
 per time bucket, from the in-memory buffer when possible and from SQLite
-otherwise.
+otherwise. Statistics over a range (`GET /api/stats?ch=…&t0=…&t1=…`) are computed over every
+sample there, not over the buckets.
 
 ## 11. REST API
 
@@ -248,13 +252,13 @@ otherwise.
 |---|---|
 | Control | `POST /api/control/start {mode}` · `POST /api/control/stop` · `PUT /api/control/target {airspeed \| fan}` · `PUT /api/control/mode {mode}` · 🔒 `GET/PUT /api/control/settings` |
 | Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/end` (ends the open run) · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
-| Data | `GET /api/history` · `GET /api/channels` · `GET /api/storage` |
+| Data | `GET /api/history` · `GET /api/stats` · `GET /api/channels` · `GET /api/storage` |
 | Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, channels, raw, iso_time, decimal}` → job · `POST /api/export/preview` (same body as export) |
 | Constants & formulas | `GET/PATCH /api/constants` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
 | Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` (both need the fan stopped and still air; the fan cannot be started during their 2 s measurement, shown as `control.hold`) · 🔒 `POST /api/calibrations` (from captured points) · `POST /api/calibration/capture {kind}` |
 | Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
 | Nodes | `GET /api/nodes` · `POST /api/nodes/{id}/identify` · `POST /api/nodes/{id}/action {component, action}` · 🔒 `POST /api/nodes/{id}/adopt` · 🔒 `PUT /api/nodes/{id}/config` · 🔒 `POST /api/nodes/{id}/reboot` · 🔒 `POST /api/nodes/ota {ids}` · 🔒 `GET /api/serial-ports` · 🔒 `POST /api/nodes/flash {port}` |
-| System | `GET /api/system` · 🔒 `POST /api/system/update/check` · 🔒 `POST /api/system/update/install` · 🔒 `POST /api/system/rollback` · 🔒 `POST /api/system/repair` · `GET /api/system/network` (AP passphrase only with admin) · 🔒 `PUT /api/system/ap` · 🔒 `POST /api/system/ap/confirm` · 🔒 `POST /api/system/uplink` · 🔒 `DELETE /api/system/uplink/{ssid}` · 🔒 `PUT /api/system/time` · 🔒 `POST /api/system/power {restart \| shutdown}` · `GET/PUT /api/display` |
+| System | `GET /api/system` · 🔒 `POST /api/system/update/check` · 🔒 `POST /api/system/update/install` · 🔒 `POST /api/system/rollback` · 🔒 `POST /api/system/repair` (these three restart the backend: refused with 409 while the fan runs or a program is active) · `GET /api/system/network` (AP passphrase only with admin) · 🔒 `PUT /api/system/ap` · 🔒 `POST /api/system/ap/confirm` · 🔒 `POST /api/system/uplink` · 🔒 `DELETE /api/system/uplink/{ssid}` · 🔒 `PUT /api/system/time` · 🔒 `POST /api/system/power {restart \| shutdown}` · `GET/PUT /api/display` |
 | Auth | `POST /api/auth/unlock {pin}` · `POST /api/auth/lock` · 🔒 `PUT /api/auth/pin` |
 | Jobs | `GET /api/jobs` · `GET /api/jobs/{id}` (progress and log also arrive as WebSocket events) |
 
