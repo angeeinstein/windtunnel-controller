@@ -220,6 +220,7 @@ when a batch fills up:
   * `disable`: stop driving the output.
 
   The node then emits `event` `actuator.failsafe`. A new `set` resumes normal operation.
+* Setpoints count only within a session: a `set` that reaches the node before it has handled `welcome` is ignored (the next one is applied).
 * The fan is **not** a node actuator: it is driven directly by the Pi. Node actuators are things like the AoA servo or future steppers.
 
 ## OTA update

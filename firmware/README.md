@@ -349,6 +349,10 @@ Shape as in the spec, plus:
 * Every `set` message (including `{}`) renews the lease of all actuators that
   are active. An actuator in failsafe only resumes with a `set` that carries
   a value for it.
+* `set` counts only within a session. One that arrives before the node has
+  handled `welcome` (the server sends them right behind it after a
+  reconnect) is ignored; the next one is applied like any other, so a servo
+  that held its position in failsafe moves on rate-limited.
 * Limits are applied on the node: servo angles are clamped to
   min_deg..max_deg and rate-limited by `max_rate_deg_s`; gpio_out treats
   values ≥ 0.5 as 1.

@@ -75,6 +75,15 @@ void handle_set(const cJSON* v) {
     warn_limited("set dropped: component layer busy");
     return;
   }
+  // Setpoints count only within a session. A `set` right behind `welcome`
+  // reaches this task before the worker has begun the session; applied, it
+  // would make the lease active while the link is still down, and the next
+  // tick would put the actuator straight back into failsafe. The server
+  // sends setpoints continuously, so the next one is applied.
+  if (!g_link_up) {
+    ESP_LOGD(TAG, "set ignored: the session has not started yet");
+    return;
+  }
   for (auto& c : g.list())
     if (c->lease) c->lease->on_keepalive(now);
   if (!cJSON_IsObject(v)) return;
