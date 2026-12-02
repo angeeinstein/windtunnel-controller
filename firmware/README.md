@@ -351,7 +351,7 @@ a config from the server is applied.
 
 After **3 crashes in a row** the node boots in safe mode:
 
-* The stored config is **not applied** (no components, no outputs driven)
+* The stored config is **not applied** (no components; its pins are released at boot, so no output stays driven, see below)
   and **stays in NVS** unchanged.
 * The node connects as usual and reports `state.safe_mode`; `problem` is
   true and the LED shows short-long.
@@ -370,6 +370,15 @@ After **3 crashes in a row** the node boots in safe mode:
 * A restart (`node.reboot`, power cycle) also leaves safe mode and retries
   the stored config. A crash while in safe mode (not caused by the config)
   keeps it in safe mode and counts on.
+* **Outputs after a crash.** A crash restart (`esp_restart`) resets only a
+  few peripherals: the LED PWM keeps sending a servo's last pulse and a GPIO
+  output keeps its level. So at every boot the pins the stored config names
+  are released first (output off, no pulls), before the config is applied or
+  safe mode is entered; a component then takes its pins again.
+* A config that cannot be **stored** (NVS full, flash error) is not applied
+  either (`config.applied` reports the error): the node would boot the old
+  one and get this one sent again with every `welcome`, a loop the guard
+  would never see.
 
 ### Catalogue
 

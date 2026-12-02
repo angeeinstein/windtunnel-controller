@@ -100,7 +100,7 @@ function configProblems(comps: EditComp[], cat: (d: string) => DriverDesc | unde
 
 /** "Safe mode: 3 crashes in a row (panic)." */
 const safeModeText = (sm: NonNullable<NodeSummary['safe_mode']>) =>
-  `Safe mode: ${sm.crashes === 1 ? '1 crash' : `${sm.crashes} crashes in a row`}${sm.reason ? ` (${sm.reason})` : ''}.`;
+  `Safe mode: ${sm.reason || `${sm.crashes} crashes in a row`}.`; // the firmware's reason is the whole sentence
 
 export function NodesView() {
   const nodes = useLive((s) => s.nodes);

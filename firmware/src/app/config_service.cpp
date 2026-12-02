@@ -5,6 +5,8 @@
 #include "canonical_json.hpp"
 #include "components.hpp"
 #include "config.hpp"
+#include "driver.hpp"
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "link.hpp"
 #include "node_status.hpp"
@@ -14,6 +16,24 @@
 
 namespace wt::config_service {
 namespace {
+
+// After a crash the CPU restarts, but the LED PWM (servo pulses) and the GPIO
+// outputs keep running: esp_restart resets only a few peripherals. Every pin
+// the stored config names is released at boot, before anything else, so a
+// servo stops pulsing and an output goes off until a component takes the pin
+// again (and stays off in safe mode, or when the stored config is invalid).
+void release_config_pins(const cJSON* cfg) {
+  const cJSON* comps = cJSON_GetObjectItemCaseSensitive(cfg, "components");
+  const cJSON* c;
+  cJSON_ArrayForEach(c, comps) {
+    const cJSON* pin;
+    cJSON_ArrayForEach(pin, cJSON_GetObjectItemCaseSensitive(c, "pins")) {
+      if (!cJSON_IsNumber(pin)) continue;
+      int gpio = int(pin->valuedouble);
+      if (GPIO_IS_VALID_GPIO(gpio)) release_pin(gpio);
+    }
+  }
+}
 
 const char* TAG = "config";
 std::mutex g_mu;
@@ -63,7 +83,14 @@ Outcome apply(const cJSON* cfg, bool retry) {
   // guard counts its crashes and stops them in safe mode, and the node
   // reports its hash, so the server does not send it again and again.
   Status s = store::save_config(canon);
-  if (!s.ok()) ESP_LOGE(TAG, "%s", s.msg.c_str());
+  if (!s.ok()) {
+    // Not stored, not applied: a config the node would not boot with could
+    // crash it in a loop the boot-loop guard never sees (the node would boot
+    // the old config, report the old hash and get this one sent again).
+    ESP_LOGE(TAG, "%s", s.msg.c_str());
+    out.status = Status::Error(s.code, "the config could not be stored: " + s.msg);
+    return out;
+  }
   safe_mode::config_applied();
   components::apply(v.config);
   {
@@ -116,6 +143,7 @@ void boot() {
     return;
   }
   cJSON* cfg = cJSON_ParseWithLength(stored.data(), stored.size());
+  if (cfg) release_config_pins(cfg);
   ValidationResult v = validate_config(cfg, options());
   if (!cfg || !v.ok()) {
     // E.g. after a firmware update changed a driver. Report no config so
