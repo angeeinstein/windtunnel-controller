@@ -337,3 +337,14 @@ def test_timestamp_uses_the_decimal_comma(tmp_path: Path):
     fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=",", run_name="")
     row = next(iter(fw.rows(t0, t0 + US)))
     assert row[0] == "1800000000,05" and row[-1] == "12,5"
+
+
+def test_component_ids_are_usable_in_formulas():
+    """A '-' in a component id would read as minus in a formula: such ids are refused (Codex P2)."""
+    from windtunnel.formula import Formula
+    from windtunnel.nodes import check_config
+    from windtunnel.sim.nodes import CATALOG
+
+    assert check_config({"components": [{"id": "load-cell", "driver": "hx711"}]}, CATALOG)
+    assert check_config({"components": [{"id": "load_cell", "driver": "hx711"}]}, CATALOG) == []
+    assert Formula("balance.load_cell.raw / 20850").names == ["balance.load_cell.raw"]

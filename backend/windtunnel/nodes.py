@@ -82,7 +82,8 @@ def max_age_ms(rate_hz: float, batch_ms: int) -> int:
     return int(3000 / max(rate_hz, 0.01) + batch_ms + 300)
 
 
-COMPONENT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+# As the firmware: channel names (<node>.<id>.<channel>) must be usable as names in formulas.
+COMPONENT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
 
 
 def check_config(cfg: Any, drivers: list[dict] | None) -> list[str]:
@@ -108,7 +109,7 @@ def check_config(cfg: Any, drivers: list[dict] | None) -> list[str]:
             continue
         cid = c.get("id")
         if not isinstance(cid, str) or not COMPONENT_ID.match(cid):
-            errs.append(f"component {i}: the id must start with a letter and use letters, digits, _ or - (at most 32)")
+            errs.append(f"component {i}: the id must start with a letter and use only letters, digits and _ (at most 32)")
         elif cid in seen:
             errs.append(f"component {i}: the id {cid} is used twice")
         else:

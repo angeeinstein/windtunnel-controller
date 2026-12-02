@@ -297,6 +297,8 @@ static void test_config_errors() {
   CHECK(has_issue(one(R"({"id":"x","driver":"sim","params":{"waveform":"square"}})").errors, "x", "params.waveform", "sine, step, noise"));
   CHECK(has_issue(one(R"({"id":"x","driver":"sim"},{"id":"x","driver":"sim"})").errors, "x", "id", "duplicate"));
   CHECK(has_issue(one(R"({"id":"a.b","driver":"sim"})").errors, "#0", "id"));
+  CHECK(has_issue(one(R"({"id":"load-cell","driver":"sim"})").errors, "#0", "id"));  // '-' reads as minus in formulas
+  CHECK(one(R"({"id":"load_cell_2","driver":"sim"})").errors.empty());
   CHECK(has_issue(one(R"({"id":"x","driver":"sim","version":2})").errors, "x", "version"));
   CHECK(has_issue(one(R"({"id":"x","driver":"sim","failsafe":{"action":"hold"}})").errors, "x", "failsafe", "no outputs"));
   CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"params":{"min_us":2000,"max_us":1000}})").errors, "x", "params.max_us"));

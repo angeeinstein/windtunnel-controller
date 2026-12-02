@@ -249,7 +249,7 @@ active failsafe (the LED then shows short-long).
 * Validation follows the spec; see [`src/core/config.cpp`](src/core/config.cpp).
   Rules beyond the spec: `schema` must be 1; `batch_ms` 20–1000 (default 100);
   `name` ≤ 64 chars; at most 16 components; `id` is 1–32 chars, a letter then
-  letters/digits/`_`/`-` (no `.`, since channels are `<id>.<channel>`);
+  letters/digits/`_` (no `.` or `-`: channels are `<node>.<id>.<channel>`, and formulas refer to them by name);
   unknown pins, params and `uses` keys are errors; unknown other fields are
   warnings; `version`, if given, must equal the driver's version; pins must
   exist on the ESP32 (0–19, 21–23, 25–27, 32–39), `analog` pins must be on

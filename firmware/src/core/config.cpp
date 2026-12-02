@@ -86,6 +86,8 @@ ParamValue default_value(const ParamSpec& s) {
   return pv;
 }
 
+// Letters, digits and _: the id becomes part of channel names (<node>.<id>.<channel>), which
+// formulas on the server refer to; a '-' would read as a minus there.
 bool valid_id(const char* s) {
   size_t n = std::strlen(s);
   if (n < 1 || n > 32) return false;
@@ -93,7 +95,7 @@ bool valid_id(const char* s) {
   for (size_t i = 1; i < n; ++i) {
     char c = s[i];
     bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-              c == '_' || c == '-';
+              c == '_';
     if (!ok) return false;
   }
   return true;
@@ -220,7 +222,7 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
     const cJSON* id = cJSON_GetObjectItemCaseSensitive(c, "id");
     if (!cJSON_IsString(id) || !valid_id(id->valuestring)) {
       errors.push_back({label, "id",
-                        "id must be 1-32 characters: a letter, then letters, digits, _ or -"});
+                        "id must be 1-32 characters: a letter, then letters, digits or _"});
       continue;
     }
     if (drivers_by_id.count(id->valuestring)) {
