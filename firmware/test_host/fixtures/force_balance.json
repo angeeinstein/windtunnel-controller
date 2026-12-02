@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "name": "Force balance",
+  "batch_ms": 100,
+  "components": [
+    { "id": "i2c0", "driver": "i2c_bus",
+      "pins": { "sda": 21, "scl": 22 }, "params": { "freq_hz": 400000 } },
+    { "id": "lift_front", "driver": "hx711",
+      "pins": { "dout": 16, "sck": 4 }, "params": { "gain": 128 } },
+    { "id": "lift_rear", "driver": "hx711",
+      "pins": { "dout": 18, "sck": 19 }, "params": { "gain": 128 } },
+    { "id": "drag", "driver": "hx711",
+      "pins": { "dout": 17, "sck": 5 }, "params": { "gain": 128 } },
+    { "id": "aoa", "driver": "servo_pwm",
+      "pins": { "signal": 25 },
+      "params": { "min_us": 1000, "max_us": 2000, "min_deg": -15, "max_deg": 25,
+                  "max_rate_deg_s": 10 },
+      "failsafe": { "timeout_ms": 1000, "action": "hold" } }
+  ]
+}
