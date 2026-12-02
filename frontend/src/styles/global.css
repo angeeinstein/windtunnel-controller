@@ -257,3 +257,14 @@ a{color:var(--accent)}
   .modal.wide .series-pick label{flex:none}
 }
 .steplist .st.ed{grid-template-columns:28px auto minmax(0,1fr) auto}
+/* sub-pages (App.tsx PARENT): back link above the page, as settings apps do */
+.backlink{display:inline-flex;align-items:center;gap:4px;min-height:44px;margin:-6px 0 4px -6px;padding:0 10px 0 4px;border-radius:var(--r-sm);color:var(--accent);font-weight:600;text-decoration:none}
+.backlink svg{width:22px;height:22px}
+.backlink:hover{background:var(--panel)}
+/* a row that opens another screen (System → Calibration) */
+.navrow{display:flex;align-items:center;gap:14px;padding:14px 16px;color:var(--fg);text-decoration:none;border-radius:0 0 var(--r) var(--r)}
+.navrow:hover{background:var(--panel-2)}
+.navrow>svg{width:26px;height:26px;flex:none;color:var(--accent)}
+.navrow>svg:last-child{width:20px;height:20px;color:var(--muted);margin-left:auto}
+.navrow b{display:block}
+.navrow small{display:block;font-size:15px;color:var(--muted)}

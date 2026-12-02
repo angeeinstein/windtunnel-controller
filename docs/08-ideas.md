@@ -26,7 +26,7 @@ here is built yet. The proposals are a suggestion, not decided.
   settles at the target).
 * **Fit the controller to the real fan.** The feedforward table and the PWM linearisation come
   from a model and the old calibration data, and nothing in the UI can set them. *Proposal:* a
-  guided "measure the fan" step on the Calibrate screen. It steps the fan power and records the
+  guided "measure the fan" step on the Calibration screen. It steps the fan power and records the
   settled airspeed (the table) and asks for the BNC voltage at a few points (the linearisation;
   checklist item 4).
 
@@ -106,8 +106,8 @@ as "don't change this". These are therefore questions, not recommendations:
 
 ## Screens
 
-* **Phone navigation.** The 7-item bottom bar scrolls sideways and hides Calibrate, Nodes and
-  System. Material's guideline is at most 5 items plus "More".
+* **Phone navigation.** The 6-item bottom bar scrolls sideways and hides System. Material's
+  guideline is at most 5 items plus "More".
 * **Plots on phones.** They take every vertical swipe, so the page is hard to scroll.
   *Proposal:* two fingers to pan, as embedded Google Maps does.
 * **Data timeline.** It always spans the whole recording; after months, a 2-minute run is

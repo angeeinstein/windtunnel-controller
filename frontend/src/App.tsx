@@ -26,7 +26,6 @@ const NAV: NavItem[] = [
   ['data', 'Data', 'data'],
   ['sequences', 'Sequences', 'seq'],
   ['channels', 'Channels', 'chan'],
-  ['calibration', 'Calibrate', 'calib'],
   'sep',
   ['nodes', 'Nodes', 'nodes', true],
   ['system', 'System', 'system', true],
@@ -40,6 +39,12 @@ const VIEWS: Record<string, () => ReactElement> = {
   calibration: CalibrationView,
   nodes: NodesView,
   system: SystemView,
+};
+
+/** Screens opened from another screen rather than from the navigation: they show a back link
+    to it, and its navigation item stays marked. */
+const PARENT: Record<string, [route: string, label: string]> = {
+  calibration: ['system', 'System'],
 };
 
 export function stopAll(): void {
@@ -210,14 +215,21 @@ export function App() {
   useLive((s) => s.display.decimal);
   const name = VIEWS[route] ? route : 'tunnel';
   const View = VIEWS[name];
+  const parent = PARENT[name];
   return (
     <>
       <div className="app" id="app">
         <Header />
-        <Nav cur={name} />
+        <Nav cur={parent?.[0] ?? name} />
         <main id="view">
           {ready ? (
             <ErrorBoundary key={name}>
+              {parent ? (
+                <a className="backlink" href={`#${parent[0]}`}>
+                  <Icon name="back" />
+                  {parent[1]}
+                </a>
+              ) : null}
               <View />
             </ErrorBoundary>
           ) : (

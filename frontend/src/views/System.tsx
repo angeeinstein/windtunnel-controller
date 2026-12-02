@@ -22,11 +22,12 @@ export function SystemView() {
       <div className="page-h">
         <div>
           <h1>System</h1>
-          <p>Software updates, network, time and display. Changes other than display settings need the admin PIN.</p>
+          <p>Calibration, software updates, network, time and display. Changes to the software, network, time and power need the admin PIN.</p>
         </div>
       </div>
       <div className="cols">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <CalibrationPanel />
           <UpdatePanel sys={sys} reload={reloadSys} />
           <NetworkPanel net={net} reload={reloadNet} />
         </div>
@@ -37,6 +38,25 @@ export function SystemView() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The way to the Calibration screen: calibrating is rare, so it has no navigation item. */
+function CalibrationPanel() {
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Calibration</h2>
+      </div>
+      <a className="navrow" href="#calibration">
+        <Icon name="calib" />
+        <span>
+          <b>Sensors and controller</b>
+          <small>Airspeed sensor curve, force balance, fan measurement and controller tuning.</small>
+        </span>
+        <Icon name="next" />
+      </a>
+    </section>
   );
 }
 
