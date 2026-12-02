@@ -169,6 +169,20 @@ class SequenceRunner:
                 db.execute("INSERT INTO sequences(name,definition) VALUES(?,?)", (s["name"], json.dumps(s)))
             db.set_setting("sequences_seeded", True)
         control.on_stop.append(self._on_stop)
+        self._recover()
+
+    def _recover(self) -> None:
+        """A program was running when the backend stopped uncleanly (power loss): close it, so later
+        measurements are not exported under its name and step, and end its run."""
+        last = self.db.last_event("sequence.step", now_us())
+        name = (last or {}).get("data", {}).get("sequence")
+        if not name:
+            return
+        self.db.event("sequence.step", {"sequence": None, "step": None})
+        self.db.event("sequence.interrupted", {"sequence": name})
+        run = self.runs.open_run()
+        if run and run["meta"].get("sequence") == name:
+            self.runs.end()
 
     def list(self) -> list[dict]:
         return [{"id": r["id"], **json.loads(r["definition"])} for r in self.db.query("SELECT * FROM sequences ORDER BY id")]
@@ -197,6 +211,10 @@ class SequenceRunner:
         seq = next((s for s in self.list() if s["id"] == seq_id), None)
         if not seq:
             raise ValueError("Unknown program")
+        try:  # against today's limit, not the one when the program was saved
+            validate_sequence(seq, self.control.cfg.max_airspeed)
+        except ValueError as e:
+            raise ValueError(f"{e}. Edit the program: the maximum airspeed is lower than when it was saved.") from e
         if self.control.mode == "stopped" or self.control.mode == "manual":
             self.control.target = self._target(seq["steps"][0], 0)
             self.control.start("airspeed")
@@ -238,7 +256,8 @@ class SequenceRunner:
             return
         step = self.active["steps"][self.idx]
         self.t_in += dt
-        self.control.target = self._target(step, self.t_in)
+        # The limit may have been lowered since the program was saved.
+        self.control.target = min(self._target(step, self.t_in), self.control.cfg.max_airspeed)
         if step["type"] == "ramp":
             self.control.ctl.sp = self.control.target  # follow the ramp exactly
         if self.t_in >= step["dur"]:

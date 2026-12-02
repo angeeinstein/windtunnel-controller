@@ -227,3 +227,35 @@ def test_live_stream_sends_bursts_completely(tmp_path: Path):
     second = core.ui._new_samples(c)["airspeed"]
     assert [r[1] for r in first + second] == [float(i) for i in range(500)]
     assert core.ui._new_samples(c) == {}
+
+
+def test_interrupted_program_is_closed_on_restart(tmp_path: Path):
+    """After a crash during a program, later data is not attributed to it (Codex P2)."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    core.runs.start("Program · Ramp", meta={"sequence": "Ramp"})
+    core.db.event("sequence.step", {"sequence": "Ramp", "step": 2})
+    # power loss: no clean stop. A new backend on the same database:
+    core2 = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    assert core2.db.last_event("sequence.step", now_us() + US)["data"]["sequence"] is None
+    assert core2.runs.open_run() is None
+
+
+def test_program_cannot_exceed_a_lowered_limit(tmp_path: Path):
+    import pytest
+
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    seq = core.sequences.save(None, {"name": "R", "steps": [{"type": "ramp", "from": 0, "to": 15, "dur": 60}]})
+    core.control.cfg.max_airspeed = 5
+    with pytest.raises(ValueError, match="maximum airspeed"):
+        core.sequences.start(seq["id"])
+    # and a running ramp never asks for more than the limit
+    core.sequences.active, core.sequences.idx, core.sequences.t_in = {"steps": seq["steps"], "name": "R", "end": "stop"}, 0, 0.0
+    core.control.mode = "airspeed"
+    core.sequences.tick(40.0)
+    assert core.control.target == 5
