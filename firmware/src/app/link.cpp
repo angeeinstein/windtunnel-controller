@@ -27,6 +27,7 @@
 #include "sampler.hpp"
 #include "tasks.hpp"
 #include "timesync.hpp"
+#include "watchdog.hpp"
 #include "ws_message.hpp"
 
 namespace wt::link {
@@ -43,6 +44,19 @@ constexpr size_t kMaxRx = 20 * 1024;
 constexpr int64_t kRxTimeoutUs = 15 * 1000000;     // no traffic for 15 s: close
 constexpr int64_t kStagedTimeoutUs = 60 * 1000000;  // wifi.set must reach the server in 60 s
 constexpr int kBackoffS[] = {1, 2, 5, 10};
+
+// Watchdog time limits (watchdog.hpp), well above the longest normal wait
+// between two feeds: the link task waits up to 10 s to connect and 10 s for
+// `welcome` (plus 2 s for mDNS), the command task a few seconds for a
+// command, a config change or a reply. Both feed at least once a second
+// while idle, also while WiFi is down.
+constexpr int kLinkWatchS = 60;
+constexpr int kRxWatchS = 60;
+// Closing a connection may wait until TCP gives up: when WiFi or the server
+// has gone, the close frame waits behind unacknowledged data.
+constexpr int kCloseWatchS = 300;
+watchdog::Watch* g_link_watch = nullptr;  // fed by the link task
+watchdog::Watch* g_rx_watch = nullptr;    // fed by link_rx (commands)
 
 EventGroupHandle_t g_events;
 SemaphoreHandle_t g_mu;  // guards g_client and sending
@@ -143,8 +157,9 @@ bool is_current(uint32_t conn) {
 
 void worker_task(void*) {
   for (;;) {
+    g_rx_watch->feed();
     Inbound in{};
-    if (xQueueReceive(g_worker_q, &in, portMAX_DELAY) != pdTRUE) continue;
+    if (xQueueReceive(g_worker_q, &in, pdMS_TO_TICKS(1000)) != pdTRUE) continue;
     if (is_current(in.conn)) {
       commands::handle(in.msg, in.conn);
     } else {  // the server has given up on it with that connection
@@ -241,6 +256,7 @@ void end_session(const char* why) {
 //  3. the client is closed and destroyed. Closing can block for a long time
 //     (the close frame waits behind unacknowledged data when WiFi is gone), so
 //     nothing safety-related may wait for it.
+// Link task only (it feeds the link task's watchdog).
 void close_connection(const char* why) {
   xSemaphoreTake(g_mu, portMAX_DELAY);
   esp_websocket_client_handle_t c = g_client;
@@ -250,8 +266,10 @@ void close_connection(const char* why) {
   xSemaphoreGive(g_mu);
   end_session(why);
   if (c) {
+    g_link_watch->allow(kCloseWatchS);
     if (esp_websocket_client_is_connected(c)) esp_websocket_client_close(c, pdMS_TO_TICKS(1000));
     esp_websocket_client_destroy(c);
+    g_link_watch->feed();
   }
 }
 
@@ -290,6 +308,7 @@ bool run_connection(const Server& srv) {
   }
 
   EventBits_t b = xEventGroupWaitBits(g_events, kConnected | kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
+  g_link_watch->feed();
   if (!(b & kConnected) || (b & kDisconnected)) {
     ESP_LOGW(TAG, "cannot connect to %s:%d", srv.host.c_str(), srv.port);
     close_connection("cannot connect");
@@ -305,7 +324,9 @@ bool run_connection(const Server& srv) {
     close_connection("hello not sent");
     return false;
   }
+  g_link_watch->feed();
   b = xEventGroupWaitBits(g_events, kWelcomed | kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
+  g_link_watch->feed();
   if (!(b & kWelcomed)) {
     ESP_LOGW(TAG, "no welcome from the server (wrong token or not a windtunnel server?)");
     close_connection("no welcome");
@@ -316,6 +337,7 @@ bool run_connection(const Server& srv) {
   const char* why = "closed by the server";
   for (;;) {
     b = xEventGroupWaitBits(g_events, kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
+    g_link_watch->feed();
     if (b & kDisconnected) break;
     if (clock::mono_us() - g_last_rx > kRxTimeoutUs) {
       why = "no traffic for 15 s";
@@ -356,6 +378,7 @@ void link_task(void*) {
   int failures = 0;
   int index = 0;
   for (;;) {
+    g_link_watch->feed();
     check_staged_timeout();
     g_reconnect = false;
     if (!net::wait_up(pdMS_TO_TICKS(1000))) continue;
@@ -373,6 +396,7 @@ void link_task(void*) {
     }
     int delay_s = kBackoffS[failures < 3 ? failures : 3];
     if (!ok) ++failures;
+    g_link_watch->feed();
     for (int i = 0; i < delay_s * 10 && !g_reconnect; ++i) vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
@@ -438,6 +462,8 @@ void start(const Provisioning& p) {
   g_prov = p;
   xSemaphoreGive(g_mu);
   if (p.staged) g_staged_deadline = clock::mono_us() + kStagedTimeoutUs;
+  g_rx_watch = new watchdog::Watch("link_rx", kRxWatchS);
+  g_link_watch = new watchdog::Watch("link", kLinkWatchS);
   xTaskCreatePinnedToCore(worker_task, "link_rx", 8192, nullptr, tasks::kPrioWorker, nullptr, tasks::kCoreNet);
   xTaskCreatePinnedToCore(link_task, "link", 4096, nullptr, tasks::kPrioLink, nullptr, tasks::kCoreNet);
 }

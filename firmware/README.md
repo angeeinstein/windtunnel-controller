@@ -136,7 +136,8 @@ src/core/           pure C++ (host-tested): catalogue, config validation, canoni
 src/app/            ESP-IDF modules: link (WebSocket, discovery, session), commands, net (WiFi,
                     mDNS), timesync (SNTP), config_service, components (component layer,
                     acq_poll), actuate, sampler (link_tx), ota, node_status (LED, state),
-                    safe_mode (boot-loop guard), logfwd, prov, store, device
+                    safe_mode (boot-loop guard), watchdog (time limits of link and
+                    link_rx), logfwd, prov, store, device
 src/drivers/        driver interface, registry and one file per driver
 test_host/          host unit tests
 ```
@@ -144,8 +145,14 @@ test_host/          host unit tests
 Tasks: WiFi/lwIP/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
 events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
 (polled drivers) and `actuate` (100 Hz) on core 1. All long-running tasks are
-watched by the task watchdog (10 s, reboot on hang). Every hardware wait has
-a timeout. `acq_poll` polls without the lock that `actuate` and setpoints
+watched by the task watchdog: a task that hangs restarts the node (reset
+reason `task_wdt`). The time limit is 10 s, except for `link` and `link_rx`,
+which can legitimately wait longer (connecting and waiting for `welcome` take
+up to 10 s each, a command or config change a few seconds): they have 60 s
+each, and `link` 5 minutes while it closes a connection, which can wait until
+TCP gives up when WiFi or the server has gone. They report to a timer
+(`src/app/watchdog.cpp`) that feeds the task watchdog for them only while
+they keep their own limit. Every hardware wait has a timeout. `acq_poll` polls without the lock that `actuate` and setpoints
 take (it has its own, which a config change also takes before it stops a
 driver), so a stuck sensor delays only the other polled sensors. A config
 that keeps crashing the node is stopped by the boot-loop guard
