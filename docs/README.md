@@ -18,6 +18,8 @@ from a complete review of:
 | [03 — Known issues](03-known-issues.md) | What is wrong with it: safety, measurement, bugs, security, maintainability. |
 | [04 — History and decisions](04-history-and-decisions.md) | How did it get here, which decisions flip-flopped, and what was abandoned? |
 | [05 — Rewrite requirements](05-rewrite-requirements.md) | What must be kept, what should change, a suggested protocol and architecture, and open questions. |
+| [06 — Decisions log](06-decisions.md) | Decisions taken for the rewrite (stack, safety level, auth, data, AoA), established facts and what is still open. |
+| [Hardware: fan drive](hardware/drive-controller.md) | Summary of the INVENT A 1207 SM DC drive manual (setpoint input, modes, protection), with the [scanned PDF](hardware/drive-controller-manual-INVENT-A1207SM.pdf). |
 
 `review-notes/` contains the detailed per-area reviews with line-number
 references. They are the evidence behind the documents above:

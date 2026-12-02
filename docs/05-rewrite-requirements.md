@@ -123,6 +123,9 @@ These are the main recommendations from the firmware review
 
 ## 5.6 Open questions for the owner
 
+> Most of these have been answered. See [06-decisions.md](06-decisions.md) for the
+> answers and the questions that remain open.
+
 1. What exactly is the fan drive (VFD model, EC fan)? Does its 0‑10 V input have a defined behaviour on signal loss? Is there a hardware e-stop in series?
 2. Which physical PWM→0‑10 V module is used, and is its response linear? Is 2 kHz what it wants?
 3. Load-cell balance geometry: which cells measure what, the lever arms, and the units of the current formula.

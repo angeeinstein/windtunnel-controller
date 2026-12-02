@@ -46,9 +46,9 @@ setting" for its fan. This project turns it into a **speed-controlled** tunnel:
 | Component | What we know |
 |---|---|
 | Controller | **Raspberry Pi 5**, Raspberry Pi OS (Debian, NetworkManager). 1080p touchscreen in a 3D-printed mount (`cad/windtunnel-touchscreen-mount.step`, includes a Sub-D connector mount). |
-| Fan output | Pi **GPIO12 (physical pin 32)**, PWM at **2 kHz**, into a **PWM→0‑10 V converter** that drives the fan's speed input. Fan/drive model is not recorded anywhere. No RPM or power feedback exists. |
+| Fan output | Pi **GPIO12 (physical pin 32)**, PWM at **2 kHz**, into an opto-isolated **PWM→0‑10 V converter** (JZK module). The converter feeds the **BNC external-setpoint input** of the fan's drive cabinet: an **INVENT A 1207 SM** thyristor DC motor controller from 1987, which has its own NOT-AUS, current limit and manual/external switch (see [hardware/drive-controller.md](hardware/drive-controller.md)). No RPM or power feedback is used today, although the cabinet has a tacho input at 10 V/1000 rpm. |
 | Airspeed node | ESP32 (`esp32dev`) + **Sensirion SDP811‑500Pa** differential-pressure sensor on a pitot tube. I²C SDA=GPIO16, SCL=GPIO5, address 0x26. Housing: `cad/windtunnel-sensirion-esp32-case.step`. ±500 Pa ≈ 28–29 m/s max, matching the UI's 0–30 m/s range. |
-| Force node | ESP32 + **three HX711** load-cell amplifiers: "lift" (DOUT 16 / SCK 4), "drag" (17 / 5), third cell (18 / 19 — keyed `temp` in the firmware, but it is a load cell). |
+| Force node | ESP32 + **three HX711** load-cell amplifiers on a self-built force balance: **1 drag cell and 2 lift cells**. The two lift cells together also give the pitching moment. Firmware keys are "lift" (DOUT 16 / SCK 4), "drag" (17 / 5) and a third cell (18 / 19) keyed `temp`, but that one is a load cell. |
 | Network | ESP32s join a dedicated tunnel WLAN; the Pi is on the same network. The system is expected to work **without internet** (Socket.IO client is vendored, no CDNs). |
 
 Measured plant behaviour (from a code comment in the history): manual PID gains
