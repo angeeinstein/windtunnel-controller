@@ -76,6 +76,14 @@ export const useLive = create<LiveState>()(() => ({
 export const live = () => useLive.getState();
 export const setLive = (p: Partial<LiveState> | ((s: LiveState) => Partial<LiveState>)) => useLive.setState(p);
 
+/** The newest job of these kinds, by its start time (not by object order: JavaScript lists
+    all-digit keys such as the job id "12345678" first). */
+export function newestJob(jobs: Record<string, Job>, kinds: string[]): Job | null {
+  let best: Job | null = null;
+  for (const j of Object.values(jobs)) if (kinds.includes(j.kind) && (!best || j.started > best.started)) best = j;
+  return best;
+}
+
 export function setConn(conn: ConnState): void {
   const cur = useLive.getState().conn;
   if (cur === conn) return;

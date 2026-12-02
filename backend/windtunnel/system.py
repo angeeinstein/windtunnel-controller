@@ -228,19 +228,41 @@ AGENT_RESTART_S = 90  # how long a job is followed while the agent does not answ
 
 
 async def follow_agent_job(agent: Any, job_id: str, on_line: Any, poll: float = 0.5, timeout: float = 3600) -> int:
-    """Stream an agent job's log until it ends. Returns the exit code."""
+    """Stream an agent job's log until it ends. Returns the exit code. Only whole lines are
+    passed on: a read can end in the middle of a line (one still being written, or the end of a
+    chunk), and its rest comes with the next read."""
     offset = 0
+    partial = ""
     t_end = time.monotonic() + timeout
     unreachable_since: float | None = None
+
+    async def read() -> str:
+        """The next part of the log; "" once nothing new comes (the offset does not move on)."""
+        nonlocal offset, partial
+        log = await agent.call("job.log", {"job": job_id, "offset": offset})
+        text = log.get("text", "")
+        new = log.get("offset", offset + len(text))
+        if new <= offset:
+            return ""
+        offset = new
+        *lines, partial = (partial + text).split("\n")
+        for line in lines:
+            if line.strip():
+                on_line(line)
+        return text
+
     while time.monotonic() < t_end:
         try:
-            log = await agent.call("job.log", {"job": job_id, "offset": offset})
-            text = log.get("text", "")
-            offset = log.get("offset", offset + len(text))
-            for line in text.splitlines():
-                if line.strip():
-                    on_line(line)
+            await read()
             st = await agent.call("job.status", {"job": job_id})
+            if st.get("state") in ("done", "failed"):
+                # The agent sends at most one chunk per read: read the rest of the log first (a
+                # long log ends with what went wrong), then a last line without a line break.
+                while await read():
+                    pass
+                if partial.strip():
+                    on_line(partial)
+                return int(st.get("exit") or (0 if st["state"] == "done" else 1))
         except AgentError:
             # The job runs in its own unit and goes on while the agent restarts (an update of the
             # agent itself): keep asking for a while before giving up.
@@ -250,7 +272,5 @@ async def follow_agent_job(agent: Any, job_id: str, on_line: Any, poll: float = 
             await asyncio.sleep(2)
             continue
         unreachable_since = None
-        if st.get("state") in ("done", "failed"):
-            return int(st.get("exit") or (0 if st["state"] == "done" else 1))
         await asyncio.sleep(poll)
     raise AgentError("The job did not finish in time")

@@ -233,6 +233,23 @@ class JobTest(AgentTest):
         self.assertEqual(later["text"], "")
         self.assertIn(job_id, [j["job"] for j in self.request("job.list")["result"]["jobs"]])
 
+    def test_a_full_log_chunk_ends_at_a_line_break(self):
+        # The backend reads the log in chunks: none ends in the middle of a line or of a character.
+        os.makedirs(agent.jobs_dir(), exist_ok=True)
+        job_id = "20260101-000000-test-abcd"
+        lines = [f"ä line {i:03d}" for i in range(40)]
+        with open(agent.job_path(job_id, ".log"), "w", encoding="utf-8") as file:
+            file.write("\n".join(lines) + "\n")
+        got, offset = "", 0
+        with mock.patch.object(agent, "LOG_CHUNK", 50):
+            while True:
+                text, offset_new = agent.job_log_text(job_id, offset)
+                if not text:
+                    break
+                self.assertTrue(text.endswith("\n"), text)
+                got, offset = got + text, offset_new
+        self.assertEqual(got.splitlines(), lines)
+
     def test_failed_job(self):
         job_id = agent.job_start("test", "Test", [sys.executable, "-c", "raise SystemExit(3)"])
         status = self.wait_for_job(job_id)

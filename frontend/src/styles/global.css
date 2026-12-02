@@ -167,7 +167,7 @@ table.t td.r,table.t th.r{text-align:right}
 .cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px}
 @media (max-width:1200px){.cols{grid-template-columns:minmax(0,1fr)}}
 .note{padding:10px 14px;border-radius:var(--r-sm);background:var(--accent-soft);color:var(--fg);font-size:15px}
-.note.warn{background:var(--warn-soft)} .note.crit{background:var(--crit-soft)}
+.note.warn{background:var(--warn-soft)} .note.crit{background:var(--crit-soft)} .note.ok{background:var(--ok-soft)}
 .bar{height:10px;border-radius:5px;background:var(--panel-2);border:1px solid var(--line);overflow:hidden}
 .bar>i{display:block;height:100%;background:var(--accent);width:0;transition:width .2s}
 .log{font-family:var(--f-mono);font-size:13px;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;height:220px;overflow:auto;white-space:pre-wrap}
@@ -280,6 +280,7 @@ html,body{margin:0}
 #root{height:100%}
 a{color:var(--accent)}
 .banner.disc{background:var(--warn);color:#fff}
+.note .spin{flex:none;width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
 .banner.disc .spin{flex:none;width:16px;height:16px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .toast.err{background:var(--crit);color:#fff}

@@ -6,7 +6,7 @@ import type { AirspeedCalibration, CalibrationsResponse, ControllerSettings } fr
 import { cssVar, dateTime, fmt, vconv, vunit } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { noteStop, onEvent, setLive, stopsSoFar, useLive } from '../store/live';
+import { newestJob, noteStop, onEvent, setLive, stopsSoFar, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -336,9 +336,7 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
   const jobs = useLive((s) => s.jobs);
   // A measurement started earlier (the dialog was closed, or the page reloaded) is picked up again.
   const [jobId, setJobId] = useState<string | null>(() => {
-    const last = Object.values(useLive.getState().jobs)
-      .filter((j) => j.kind === 'fan_measure')
-      .pop();
+    const last = newestJob(useLive.getState().jobs, ['fan_measure']);
     return last && last.state !== 'failed' && !settledMeasurements.has(last.id) ? last.id : null;
   });
   const [saved, setSaved] = useState(false);

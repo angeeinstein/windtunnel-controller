@@ -6,7 +6,7 @@ import type { Display, Job, NetworkInfo, SystemInfo, UpdateInfo } from '../api/m
 import { uplinkName } from '../ui/uplink';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { setLive, useLive } from '../store/live';
+import { newestJob, setLive, useLive } from '../store/live';
 import { adminAction, changePin, confirmDialog, infoDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -66,9 +66,21 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   const jobs = useLive((s) => s.jobs);
   const [checked, setChecked] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [fullLog, setFullLog] = useState<string[] | null>(null);
-  const job = jobId ? (jobs[jobId] ?? null) : null;
+  // The whole log of a job that ended (events carry its last 20 lines), with that job's id.
+  const [fullLog, setFullLog] = useState<{ id: string; lines: string[] } | null>(null);
+  // The newest update, repair or rollback the tunnel computer knows, whichever screen started it:
+  // after its restart the backend follows the job again under a new id (an update reloads the
+  // page; a repair without a new version only reconnects it).
+  const job = newestJob(jobs, Object.keys(JOB_KIND));
+  const conn = useLive((s) => s.conn);
+  const lastJob = useLive((s) => s.system?.last_job ?? null);
+  const [dismissed, setDismissed] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('wt.update.dismissed');
+    } catch {
+      return null;
+    }
+  });
   const upd = checked ?? flagUpdate ?? sys?.update ?? null;
   const logRef = useRef<HTMLDivElement>(null);
 
@@ -78,7 +90,7 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
     api
       .get('/api/jobs/{job_id}', { path: { job_id: job.id } })
       .then((j) => {
-        setFullLog(j.log);
+        setFullLog({ id: j.id, lines: j.log });
         setChecked(null); // an earlier "updates available" is out of date now
       })
       .catch(() => undefined);
@@ -130,10 +142,14 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
             return;
           }
           adminAction(async () => {
+            try {
+              sessionStorage.setItem('wt.update.before', JSON.stringify({ commit: sys?.version?.commit ?? null, firmware: sys?.firmware?.version ?? null }));
+            } catch {
+              /* only for the "before" in the message */
+            }
             const j: Job = await api.post(path);
             useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
             setFullLog(null);
-            setJobId(j.id);
           }, why);
         },
       );
@@ -141,7 +157,31 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   };
 
   const v = sys?.version;
-  const log = fullLog ?? job?.log ?? [];
+  const log = (fullLog && fullLog.id === job?.id ? fullLog.lines : null) ?? job?.log ?? [];
+  const now = Date.now() / 1000;
+  // How the last update, repair or rollback ended: from the job on this page, or else from the
+  // backend (the job ended while no page followed it), for a few hours unless dismissed.
+  // The backend's record of the newest one that ended (set when it ends, kept across a restart),
+  // known by the agent's job id, so OK stays pressed across a restart. Not while one runs.
+  const outcome: { key: string; kind: string; title: string; ok: boolean; error: string | null } | null =
+    job?.state !== 'running' && lastJob?.finished && now - lastJob.finished < 6 * 3600
+      ? { key: lastJob.agent_job ?? String(lastJob.finished), kind: lastJob.kind, title: lastJob.title, ok: lastJob.state === 'done', error: lastJob.error }
+      : null;
+  const showOutcome = outcome && outcome.key !== dismissed;
+  const dismiss = () => {
+    if (!outcome) return;
+    setDismissed(outcome.key);
+    try {
+      localStorage.setItem('wt.update.dismissed', outcome.key);
+    } catch {
+      /* shown again after a reload */
+    }
+  };
+  const before = beforeUpdate();
+  const here = v?.commit ? `${v.branch ?? ''} @ ${v.commit.slice(0, 7)}` : (v?.backend ?? '');
+  const was = before?.commit && before.commit !== v?.commit ? ` (before: ${before.commit.slice(0, 7)})` : '';
+  const fw = sys?.firmware?.version ? ` Node firmware ${sys.firmware.version}${before?.firmware && before.firmware !== sys.firmware.version ? ` (before: ${before.firmware})` : ''}.` : '';
+  const upToDate = upd && !upd.fetch_error && !upd.behind ? ' Up to date.' : '';
   return (
     <section className="panel">
       <div className="ph">
@@ -177,6 +217,44 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
             )}
           </dd>
         </dl>
+        {showOutcome && outcome ? (
+          <div className={`note ${outcome.ok ? 'ok' : 'crit'}`} role="status" style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+            <span style={{ flex: 1 }}>
+              {outcome.ok ? (
+                <>
+                  <b>✓ {DONE_TEXT[outcome.kind] ?? `${outcome.title} finished`}.</b> Running version {here}
+                  {outcome.kind === 'rollback' ? '' : was}.{fw}
+                  {outcome.kind === 'update.install' ? upToDate : ''}
+                </>
+              ) : (
+                <>
+                  <b>✗ {outcome.title} failed</b>
+                  {outcome.error ? `: ${outcome.error}` : ''}. The log shows where it stopped; Repair sets the installed version up again.
+                </>
+              )}
+            </span>
+            <button className="btn sm" onClick={dismiss}>
+              OK
+            </button>
+          </div>
+        ) : null}
+        {job?.state === 'running' ? (
+          <div className="note" role="status" style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <span className="spin" />
+            <span>
+              {conn === 'open' ? (
+                <>
+                  <b>{RUNNING_TEXT[job.kind] ?? `${job.title}…`}</b> Near the end the tunnel software restarts; this page reconnects and reloads by
+                  itself. The fan cannot be started meanwhile.
+                </>
+              ) : (
+                <>
+                  <b>Restarting the tunnel software…</b> This page reconnects and reloads by itself.
+                </>
+              )}
+            </span>
+          </div>
+        ) : null}
         {upd?.fetch_error ? (
           <div className="note warn">
             Could not check for updates: <span className="mono">{upd.fetch_error}</span>
@@ -196,7 +274,7 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
               </ul>
             ) : null}
           </div>
-        ) : upd ? (
+        ) : upd && !(showOutcome && outcome?.kind === 'update.install') ? (
           <div className="note">Up to date.</div>
         ) : null}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
@@ -237,6 +315,20 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
     </section>
   );
 }
+
+/** The version before the job started on this device (for "before: …" in its message). */
+function beforeUpdate(): { commit: string | null; firmware: string | null } | null {
+  try {
+    return JSON.parse(sessionStorage.getItem('wt.update.before') ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+/** The backend's kinds of update, repair and rollback jobs (the page picks them up after a reload). */
+const JOB_KIND: Record<string, true> = { 'update.install': true, apply: true, rollback: true };
+const RUNNING_TEXT: Record<string, string> = { 'update.install': 'Installing the update…', apply: 'Repairing…', rollback: 'Rolling back…' };
+const DONE_TEXT: Record<string, string> = { 'update.install': 'Update installed', apply: 'Repair finished', rollback: 'Rolled back' };
 
 type JobKind = 'install' | 'repair' | 'rollback';
 type JobPath = '/api/system/update/install' | '/api/system/repair' | '/api/system/rollback';
