@@ -153,23 +153,58 @@ function Chips() {
 
 function Nav({ cur }: { cur: string }) {
   const admin = useAdmin();
+  // On phones the tab bar shows the screens before the separator, and the ones after it under
+  // "More" (styles: .more-menu), so every screen stays one or two taps away without the bar
+  // scrolling sideways. The rail on larger screens shows them all.
+  const split = NAV.indexOf('sep');
+  const extra = NAV.slice(split + 1).filter((n): n is Exclude<NavItem, 'sep'> => n !== 'sep');
+  // the menu belongs to the screen it was opened on: going to another screen closes it
+  const [moreOn, setMoreOn] = useState<string | null>(null);
+  const more = moreOn === cur;
+  const setMore = (open: boolean) => setMoreOn(open ? cur : null);
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!more) return;
+    const down = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setMoreOn(null);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOn(null);
+    };
+    document.addEventListener('pointerdown', down);
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('pointerdown', down);
+      document.removeEventListener('keydown', key);
+    };
+  }, [more]);
+  const link = (n: Exclude<NavItem, 'sep'>, cls: string, onClick?: () => void) => (
+    <a key={n[0]} href={`#${n[0]}`} className={[cls, cur === n[0] ? 'on' : ''].filter(Boolean).join(' ') || undefined} aria-current={cur === n[0] ? 'page' : undefined} onClick={onClick}>
+      <Icon name={n[2]} />
+      <span className="nl">{n[1]}</span>
+      {n[3] && !admin ? (
+        <span className="lk" title="Needs the admin PIN">
+          <Icon name="lock" />
+        </span>
+      ) : null}
+    </a>
+  );
   return (
-    <nav className="nav" aria-label="Screens">
-      {NAV.map((n, i) =>
-        n === 'sep' ? (
-          <div key={i} className="sep" />
-        ) : (
-          <a key={n[0]} href={`#${n[0]}`} className={cur === n[0] ? 'on' : ''} aria-current={cur === n[0] ? 'page' : undefined}>
-            <Icon name={n[2]} />
-            {n[1]}
-            {n[3] && !admin ? (
-              <span className="lk">
-                <Icon name="lock" />
-              </span>
-            ) : null}
-          </a>
-        ),
-      )}
+    <nav className="nav" aria-label="Screens" ref={ref}>
+      {NAV.map((n, i) => (n === 'sep' ? <div key={i} className="sep" /> : link(n, i > split ? 'extra' : '')))}
+      <button
+        className={`more ${extra.some((n) => n[0] === cur) ? 'on' : ''}`}
+        aria-expanded={more}
+        onClick={() => setMore(!more)}
+      >
+        <Icon name="more" />
+        <span className="nl">More</span>
+      </button>
+      {more ? (
+        <div className="more-menu">
+          {extra.map((n) => link(n, '', () => setMore(false)))}
+        </div>
+      ) : null}
     </nav>
   );
 }

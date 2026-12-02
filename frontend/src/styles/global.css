@@ -61,32 +61,65 @@ button,input,select,textarea{font:inherit;color:inherit}
 .lockbtn.open{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
 
 .nav{grid-area:nav;display:flex;flex-direction:column;gap:6px;padding-block:4px 16px;overflow-y:auto}
-.nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:11px 4px;border-radius:var(--r);color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;letter-spacing:.02em;position:relative}
-.nav a>svg{width:26px;height:26px}
-.nav a.on{background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
+.nav a,.nav .more{display:flex;flex-direction:column;align-items:center;gap:4px;padding:11px 4px;border-radius:var(--r);color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;letter-spacing:.02em;position:relative}
+.nav a>svg,.nav .more>svg{width:26px;height:26px;flex:none}
+.nav a.on,.nav .more.on{background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
 .nav a .lk{position:absolute;top:6px;right:10px;width:12px;height:12px;color:var(--faint)}
 .nav a .lk svg{display:block;width:100%;height:100%}
 .nav .sep{height:1px;background:var(--line);margin:6px 10px}
+/* "More" (App.tsx Nav): only in the phone tab bar, see below */
+.nav .more{display:none;border:0;background:transparent;cursor:pointer;font:inherit;font-size:13px;font-weight:600}
+.more-menu{display:none}
 main{grid-area:main;min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
 
-@media (max-width:900px){
+/* Phones and tablets in portrait, and screens too short for the rail (phones in landscape):
+   the page scrolls as a whole, the header with STOP stays at the top, the tab bar at the
+   bottom. Keep this media query the same wherever it is repeated below. */
+@media (max-width:900px),(max-height:500px){
   body{overflow:auto}
   .app{height:auto;min-height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto;
     grid-template-areas:"top" "banner" "main" "nav"}
   /* STOP stays on screen while the page scrolls, and above a dialog's backdrop (the sticky
      header is its own layer, so the whole header sits above it here) */
-  .top{flex-wrap:wrap;padding-block:10px;gap:10px;position:sticky;top:0;z-index:55;background:var(--bg)}
-  .chips{order:3;flex-basis:100%;overflow-x:auto}
+  .top{padding-block:10px;gap:10px;position:sticky;top:0;z-index:55;background:var(--bg)}
+  .brand{min-width:0;flex:none}
+  .brand>div{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .brand small{display:none}
+  .chips{overflow-x:auto;scrollbar-width:none}
   .clock{display:none}
-  .btn-stop{height:46px;padding:0 18px;font-size:17px;margin-left:auto}
+  .btn-stop{height:46px;padding:0 18px;font-size:17px;flex:none}
   .lockbtn{height:46px;width:46px}
-  .nav{position:sticky;bottom:0;flex-direction:row;overflow-x:auto;background:var(--bg);border-top:1px solid var(--line);padding-block:6px calc(6px + env(safe-area-inset-bottom,0px));z-index:5}
-  .nav a{min-width:72px;padding:6px 4px;font-size:12px}
+  .nav{position:sticky;bottom:0;flex-direction:row;gap:0;overflow:visible;background:var(--bg);border-top:1px solid var(--line);padding-block:6px calc(6px + env(safe-area-inset-bottom,0px));z-index:5}
+  /* every tab gets the same share of the width, so the bar never scrolls sideways */
+  .nav a,.nav .more{flex:1 1 0;min-width:0;padding:6px 2px;font-size:12px;letter-spacing:0}
+  .nav .nl{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nav a .lk{right:auto;left:calc(50% + 10px)}
   .nav .sep{display:none}
   main{overflow:visible}
   /* stays under the sticky header while the page scrolls */
   .banner{position:sticky;top:var(--top-h,0px);z-index:45;margin-bottom:10px;font-size:15px}  /* under a dialog's backdrop (50), so it never covers a dialog */
+}
+/* Phones in landscape: a lower tab bar, label beside the icon, to leave the screen more height */
+@media (max-height:500px){
+  .nav a,.nav .more{flex-direction:row;justify-content:center;gap:8px;padding-block:9px}
+  .nav a>svg,.nav .more>svg{width:22px;height:22px}
+  .nav a .lk{position:static;margin-left:-4px}
+}
+/* Phones in portrait: the status chips get their own row under the header, and the tab bar
+   shows four screens plus "More" (Material's bottom navigation holds at most five). */
+@media (max-width:600px){
+  .top{flex-wrap:wrap}
+  /* the name takes what is left beside the lock and STOP (cut short on the narrowest phones) */
+  .brand{flex:1 1 0;font-size:18px;gap:8px}
+  .chips{order:3;flex-basis:100%}
+  /* while a dialog is open the chips row is hidden, so the dialog gets that room */
+  body:has(.scrim) .top .chips{display:none}
+  .nav a.extra{display:none}
+  .nav .more{display:flex}
+  .more-menu{display:flex;flex-direction:column;gap:2px;position:absolute;right:8px;bottom:calc(100% + 6px);min-width:220px;padding:6px;
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 8px 30px rgba(0,0,0,.25)}
+  .more-menu a{flex:none;flex-direction:row;gap:14px;min-height:52px;padding:0 14px;font-size:16px;color:var(--fg)}
+  .more-menu a .lk{position:static;margin-left:auto;width:16px;height:16px}
 }
 
 /* ---------- generic pieces ---------- */
@@ -254,7 +287,7 @@ a{color:var(--accent)}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .compedit{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .field input[type=checkbox]{min-height:0}
-@media (max-width:900px){
+@media (max-width:900px),(max-height:500px){
   .toasts{bottom:calc(84px + env(safe-area-inset-bottom,0px));left:16px;right:16px}
   .toast{max-width:none}
 }
