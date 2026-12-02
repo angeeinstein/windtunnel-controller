@@ -6,7 +6,7 @@ import { Icon, type IconName } from './lib/icons';
 import { fmt, time, vconv, vunit } from './lib/format';
 import { useAdmin, useHashRoute, useNow } from './lib/hooks';
 import { connection } from './store/connection';
-import { useLive } from './store/live';
+import { noteStop, useLive } from './store/live';
 import { lockAdmin, requireAdmin } from './ui/dialogs';
 import { Overlays } from './ui/Overlays';
 import { ErrorBoundary } from './ui/ErrorBoundary';
@@ -48,6 +48,7 @@ const PARENT: Record<string, [route: string, label: string]> = {
 };
 
 export function stopAll(): void {
+  noteStop();
   connection.send({ t: 'stop' });
   api
     .post('/api/control/stop')

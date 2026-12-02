@@ -115,3 +115,11 @@ export function emitEvent(kind: string, data: Record<string, unknown>): void {
   eventSubs.get(kind)?.forEach((f) => f(data, kind));
   eventSubs.get('*')?.forEach((f) => f(data, kind));
 }
+
+/** Counts STOPs sent from this page: a start still on its way (e.g. waiting for its target to be
+    stored) checks it was not overtaken by a STOP before it sends the start itself. */
+let stops = 0;
+export const noteStop = (): void => {
+  stops++;
+};
+export const stopsSoFar = (): number => stops;

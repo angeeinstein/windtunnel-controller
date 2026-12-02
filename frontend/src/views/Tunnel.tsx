@@ -10,7 +10,7 @@ import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { isProgramRun, pauseProgram, stepText, stopProgram } from '../lib/program';
 import { connection } from '../store/connection';
-import { serverNow, setLive, useLive } from '../store/live';
+import { noteStop, serverNow, setLive, stopsSoFar, useLive } from '../store/live';
 import { confirmDialog, keypad } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 
@@ -250,14 +250,19 @@ function FanControl() {
             className="btn go lg"
             disabled={running || !!control.hold || !online}
             title={control.hold ? `${control.hold}…` : undefined}
-            onClick={() =>
+            onClick={() => {
+              const stopsBefore = stopsSoFar();
               void flushSave()
-                .then(() => api.post('/api/control/start', { body: { mode } }))
+                .then(() => {
+                  // STOP pressed while the target was being stored wins: no start after it
+                  if (stopsSoFar() !== stopsBefore) throw new Error('Not started: STOP was pressed.');
+                  return api.post('/api/control/start', { body: { mode } });
+                })
                 .then((c) => {
                   setLive({ control: c });
                   toast(air ? 'Airspeed control started' : 'Fan started (manual power)');
-                }, fail)
-            }
+                }, fail);
+            }}
           >
             <Icon name="play" />
             Start
@@ -265,12 +270,13 @@ function FanControl() {
           <button
             className="btn lg"
             disabled={!running}
-            onClick={() =>
+            onClick={() => {
+              noteStop();
               void api.post('/api/control/stop').then((c) => {
                 setLive({ control: c });
                 toast('Fan stopped');
-              }, fail)
-            }
+              }, fail);
+            }}
           >
             <Icon name="stop" />
             Stop fan
