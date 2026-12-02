@@ -60,11 +60,12 @@ button,input,select,textarea{font:inherit;color:inherit}
 .lockbtn svg{width:22px;height:22px}
 .lockbtn.open{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
 
-.nav{grid-area:nav;display:flex;flex-direction:column;gap:6px;padding-block:4px 16px;overflow:auto}
+.nav{grid-area:nav;display:flex;flex-direction:column;gap:6px;padding-block:4px 16px;overflow-y:auto}
 .nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:11px 4px;border-radius:var(--r);color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;letter-spacing:.02em;position:relative}
-.nav a svg{width:26px;height:26px}
+.nav a>svg{width:26px;height:26px}
 .nav a.on{background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
 .nav a .lk{position:absolute;top:6px;right:10px;width:12px;height:12px;color:var(--faint)}
+.nav a .lk svg{display:block;width:100%;height:100%}
 .nav .sep{height:1px;background:var(--line);margin:6px 10px}
 main{grid-area:main;min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
 
