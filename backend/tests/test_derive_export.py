@@ -397,3 +397,21 @@ def test_a_slow_screen_does_not_hold_up_the_others(tmp_path: Path):
     sent, slow_kept = asyncio.run(main())
     ui_hub.SEND_TIMEOUT_S = 1.0
     assert len(sent) == 1 and not slow_kept
+
+
+def test_unit_of_a_recorded_formula_cannot_change(tmp_path: Path):
+    """Recorded values keep their unit: a unit change needs a new key (Codex P2)."""
+    import pytest
+
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+    from windtunnel.formula import FormulaError
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    core.deriver.save_formula("force", "Force", "N", "1", 1)
+    core.deriver.save_formula("force", "Force", "mN", "1000", 1)  # nothing recorded yet: allowed
+    cid = core.db.channel_id("force")
+    core.db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,1000,0)", (cid, 5))
+    with pytest.raises(FormulaError, match="new formula"):
+        core.deriver.save_formula("force", "Force", "N", "1", 1)
+    core.deriver.save_formula("force", "Force (balance)", "mN", "1000", 1)  # same unit: fine

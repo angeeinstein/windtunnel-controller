@@ -105,6 +105,12 @@ class Database:
                      (key, json.dumps(value)))
 
     # --- channels -----------------------------------------------------------
+    def has_samples(self, key: str) -> bool:
+        """Whether anything is stored for this channel (one index seek)."""
+        rows = self.read("SELECT EXISTS (SELECT 1 FROM samples s JOIN channels c ON c.id = s.channel_id WHERE c.key=?)",
+                         (key,))
+        return bool(rows[0][0])
+
     def channel_id(self, key: str, label: str = "", unit: str = "", kind: str = "", meta: dict | None = None) -> int:
         cid = self._channel_ids.get(key)
         if cid is not None:

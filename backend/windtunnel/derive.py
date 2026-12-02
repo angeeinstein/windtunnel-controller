@@ -159,6 +159,11 @@ class Deriver:
 
     def save_formula(self, key: str, label: str, unit: str, expression: str, digits: int) -> None:
         self.check_formula(key, expression)
+        old = self.db.query("SELECT unit FROM formulas WHERE key=?", (key,))
+        if old and old[0]["unit"] != unit and self.db.has_samples(key):
+            # A channel has one unit for all its stored values: relabelling them would be wrong.
+            raise FormulaError(f"'{key}' already has recorded values in {old[0]['unit'] or 'no unit'}. "
+                               "For another unit, create a new formula with its own key.")
         self.db.execute("INSERT INTO formulas(key,label,unit,expression,digits) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE "
                         "SET label=excluded.label, unit=excluded.unit, expression=excluded.expression, digits=excluded.digits",
                         (key, label, unit, expression, digits))
