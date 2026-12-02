@@ -490,3 +490,13 @@ def test_offline_node_config_is_checked_and_reported_as_saved(client):
     assert client.get("/api/nodes").status_code == 200
     assert client.delete("/api/nodes/wt-7").status_code == 200
     assert not any(n["device_id"] == "wt-7" for n in client.get("/api/nodes").json()["nodes"])
+
+
+def test_update_and_repair_wait_for_the_fan_to_stop(client):
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    client.post("/api/control/start", json={"mode": "manual"})
+    for path in ("/api/system/update/install", "/api/system/repair", "/api/system/rollback"):
+        r = client.post(path)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "tunnel_running"
+    client.post("/api/control/stop")
+    assert client.post("/api/system/repair").status_code == 200

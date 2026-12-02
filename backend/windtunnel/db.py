@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import queue
 import shutil
 import sqlite3
@@ -259,7 +260,7 @@ class SampleWriter(threading.Thread):
         self.closing = False
         self._acc: dict[int, _Window] = {}
         self._acc_sec: dict[int, int] = {}
-        self.last_retention = 0.0
+        self.last_retention = -math.inf  # the first check runs at once (monotonic starts near 0 at boot)
 
     def put(self, cid: int, t: int, v: float | None, st: int) -> None:
         if self.idle and cid in self.compact:

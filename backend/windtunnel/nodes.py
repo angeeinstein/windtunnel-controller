@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from .channels import Channel, ChannelStore
+from .channels import FUTURE_US, Channel, ChannelStore
 from .clock import now_us
 from .db import Database
 
@@ -398,10 +398,11 @@ class NodeHub:
         if isinstance(seq, int):
             s.last_seq = seq
         s.drops += int(msg.get("drops") or 0)
-        t0 = int(msg.get("t0") or now_us())
+        now = now_us()
+        t0 = int(msg.get("t0") or now)
         # Guard against an unsynchronised node clock: fall back to receive time.
-        if abs(t0 - now_us()) > 5_000_000:
-            t0 = now_us()
+        if abs(t0 - now) > 5_000_000:
+            t0 = now
         for name, b in (msg.get("ch") or {}).items():
             key = f"{alias}.{name}"
             if key not in self.store.channels:
@@ -412,7 +413,11 @@ class NodeHub:
             sts = b.get("st") or [0] * len(vs)
             samples = []
             for dt, v, st in zip(dts, vs, sts, strict=False):
-                samples.append((t0 + int(dt), None if v is None else float(v), int(st)))
+                t = t0 + int(dt)
+                if t > now + FUTURE_US:  # a sample from the future would be stored years ahead
+                    s.drops += 1
+                    continue
+                samples.append((t, None if v is None else float(v), int(st)))
             self.store.add(key, samples)
 
     def _define_channels(self, device_id: str) -> None:

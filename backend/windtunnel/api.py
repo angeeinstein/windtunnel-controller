@@ -676,6 +676,11 @@ async def update_check(c: Core = Depends(core)) -> dict:
 
 
 def _agent_job(c: Core, action: str, title: str) -> dict:
+    if c.control.mode != "stopped" or c.sequences.active:
+        # The job restarts the backend, which stops the fan and cuts a program short.
+        raise fail(409, "tunnel_running", f"Stop the fan first: {title.lower()} restarts the control software, "
+                                          "which stops the fan.")
+
     async def run(job: Any) -> dict:
         res = await c.agent.call(action)
         code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
