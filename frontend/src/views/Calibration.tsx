@@ -675,10 +675,6 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
       ctx.lineTo(X(now), 10 + ph);
       ctx.stroke();
     }
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = cssVar('--muted');
-    ctx.fillText('● measured points   — fitted curve   - - old factor 17.5   | now', L + 8, 14);
   };
   useEffect(() => {
     drawRef.current();
@@ -688,9 +684,32 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
     ro.observe(box.current!);
     return () => ro.disconnect();
   }, [theme]);
+  // the legend as a line that wraps on narrow screens, above the chart rather than over it
   return (
-    <div style={{ height: 260, position: 'relative' }} ref={box}>
-      <canvas ref={cv} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-label="Airspeed calibration curve" />
+    <div>
+      <div className="legend" style={{ padding: '0 0 6px' }}>
+        <span>
+          <i style={{ width: 9, height: 9, borderRadius: '50%', background: 'var(--set)' }} />
+          measured points
+        </span>
+        <span>
+          <i style={{ background: 'var(--accent)' }} />
+          fitted curve
+        </span>
+        <span>
+          <i style={{ background: 'repeating-linear-gradient(90deg,var(--faint) 0 5px,transparent 5px 9px)' }} />
+          old factor 17.5
+        </span>
+        {now !== null ? (
+          <span>
+            <i style={{ width: 2, height: 12, background: 'var(--fg)' }} />
+            now
+          </span>
+        ) : null}
+      </div>
+      <div style={{ height: 260, position: 'relative' }} ref={box}>
+        <canvas ref={cv} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-label="Airspeed calibration curve" />
+      </div>
     </div>
   );
 }
