@@ -1,0 +1,664 @@
+/* System screen (mockup WT.views.system): software update with job log, tunnel network and
+   internet uplink, display settings, time, admin lock / PIN, restart and shutdown. */
+import { useEffect, useRef, useState } from 'react';
+import { api, errorMessage } from '../api/client';
+import type { Display, Job, NetworkInfo, SystemInfo, UpdateInfo } from '../api/models';
+import { useAdmin, useLoad, useNow } from '../lib/hooks';
+import { Icon } from '../lib/icons';
+import { setLive, useLive } from '../store/live';
+import { adminAction, confirmDialog, keypad, lockAdmin, requireAdmin } from '../ui/dialogs';
+import { Modal } from '../ui/Modal';
+import { openOverlay, toast, type Close } from '../ui/overlay-store';
+
+const fail = (e: unknown) => toast(errorMessage(e), 'err');
+
+export function SystemView() {
+  const [sys, reloadSys] = useLoad(() => api.get('/api/system'));
+  const admin = useAdmin();
+  const [net, reloadNet] = useLoad(() => api.get('/api/system/network'), [admin]);
+  return (
+    <div className="page">
+      <div className="page-h">
+        <div>
+          <h1>System</h1>
+          <p>Software updates, network, time and display. Changes other than display settings need the admin PIN.</p>
+        </div>
+      </div>
+      <div className="cols">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <UpdatePanel sys={sys} reload={reloadSys} />
+          <NetworkPanel net={net} reload={reloadNet} />
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <DisplayPanel />
+          <TimePanel />
+          <AdminPanel />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => void }) {
+  const uplink = useLive((s) => s.system?.uplink ?? sys?.uplink ?? null);
+  const flagUpdate = useLive((s) => s.system?.update ?? null);
+  const jobs = useLive((s) => s.jobs);
+  const [checked, setChecked] = useState<UpdateInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [fullLog, setFullLog] = useState<string[] | null>(null);
+  const job = jobId ? (jobs[jobId] ?? null) : null;
+  const upd = checked ?? flagUpdate ?? sys?.update ?? null;
+  const logRef = useRef<HTMLDivElement>(null);
+
+  // the event carries the last 20 lines; fetch the whole log when the job ends
+  useEffect(() => {
+    if (!job || job.state === 'running') return;
+    api
+      .get('/api/jobs/{job_id}', { path: { job_id: job.id } })
+      .then((j) => setFullLog(j.log))
+      .catch(() => undefined);
+    reload();
+  }, [job?.state, job?.id, job, reload]);
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  });
+
+  const check = () =>
+    adminAction(async () => {
+      setChecking(true);
+      try {
+        const r = await api.post('/api/system/update/check');
+        setChecked(r);
+        toast(r.behind ? `${r.behind} updates available` : 'Up to date');
+      } finally {
+        setChecking(false);
+      }
+    }, 'Checking for updates needs the admin PIN.');
+
+  const runJob = (path: '/api/system/update/install' | '/api/system/rollback' | '/api/system/repair', why: string) =>
+    adminAction(async () => {
+      const j: Job = await api.post(path);
+      useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
+      setFullLog(null);
+      setJobId(j.id);
+    }, why);
+
+  const v = sys?.version;
+  const log = fullLog ?? job?.log ?? [];
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Software update</h2>
+      </div>
+      <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <dl className="kv" style={{ margin: 0 }}>
+          <dt>Installed</dt>
+          <dd>
+            <b>{v?.backend ?? '…'}</b>{' '}
+            <span className="mono muted">
+              {v?.branch ?? upd?.branch ?? ''}
+              {v?.commit || upd?.commit ? ` @ ${v?.commit ?? upd?.commit}` : ''}
+            </span>
+            {sys?.mode && sys.mode !== 'hardware' ? <span className="pill warn" style={{ marginLeft: 8 }}>{sys.mode} mode</span> : null}
+          </dd>
+          <dt>Node firmware</dt>
+          <dd>{sys?.firmware?.version ? `${sys.firmware.version} bundled` : 'no image installed'}</dd>
+          <dt>Internet</dt>
+          <dd>
+            {uplink?.internet ? (
+              <>
+                <span className="pill ok">connected</span> {uplink.kind} → {uplink.network}
+              </>
+            ) : (
+              <>
+                <span className="pill">offline</span> Turn on the phone hotspot (saved network) or plug in the phone for USB tethering.
+              </>
+            )}
+          </dd>
+        </dl>
+        {upd && upd.behind ? (
+          <div className="note">
+            <b>{upd.behind} updates available</b>
+            {upd.commits.length ? (
+              <ul style={{ margin: '6px 0 0', paddingLeft: 20 }}>
+                {upd.commits.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : upd ? (
+          <div className="note">Up to date.</div>
+        ) : null}
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button className="btn" disabled={checking} onClick={check}>
+            <Icon name="lock" />
+            {checking ? 'Checking…' : 'Check for updates'}
+          </button>
+          <button
+            className="btn pri"
+            disabled={!upd?.behind || job?.state === 'running'}
+            onClick={() => runJob('/api/system/update/install', 'Installing updates needs the admin PIN.')}
+          >
+            <Icon name="lock" />
+            Install update
+          </button>
+          <button
+            className="btn"
+            disabled={job?.state === 'running'}
+            onClick={() =>
+              requireAdmin(
+                () =>
+                  confirmDialog(
+                    'Roll back',
+                    'Returns to the version that was installed before the last update and applies it. Measurement data and settings stay.',
+                    'Roll back',
+                    () => runJob('/api/system/rollback', 'Rolling back needs the admin PIN.'),
+                  ),
+                'Rolling back needs the admin PIN.',
+              )
+            }
+          >
+            <Icon name="lock" />
+            Roll back
+          </button>
+          <button className="btn" disabled={job?.state === 'running'} onClick={() => runJob('/api/system/repair', 'Repair needs the admin PIN.')}>
+            <Icon name="lock" />
+            Repair
+          </button>
+        </div>
+        {job ? (
+          <>
+            <div className="log" ref={logRef} data-testid="job-log">
+              {`$ ${job.title}\n${log.join('\n')}`}
+              {job.state === 'done' ? '\n✓ Finished' : job.state === 'failed' ? `\n✗ ${job.error ?? 'Failed'}` : ''}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function NetworkPanel({ net, reload }: { net: NetworkInfo | null; reload: () => void }) {
+  const admin = useAdmin();
+  if (!net) {
+    return (
+      <section className="panel">
+        <div className="ph">
+          <h2>Tunnel network</h2>
+        </div>
+        <div className="pb muted">Loading…</div>
+      </section>
+    );
+  }
+  const a = net.ap;
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Tunnel network</h2>
+      </div>
+      <div className="pb">
+        <dl className="kv" style={{ margin: 0 }}>
+          <dt>Network name</dt>
+          <dd className="mono">{a.ssid}</dd>
+          <dt>Password</dt>
+          <dd className="mono">{admin ? <span className="muted">set under Change network</span> : '•••••••• (admin)'}</dd>
+          <dt>Pi address</dt>
+          <dd className="mono">{a.address} · windtunnel.local</dd>
+          <dt>Channel</dt>
+          <dd>{a.channel} (2.4 GHz)</dd>
+        </dl>
+        <div className="tw">
+          <table className="t" style={{ marginTop: 12 }}>
+            <thead>
+              <tr>
+                <th>Connected</th>
+                <th>Address</th>
+                <th className="r">Signal</th>
+              </tr>
+            </thead>
+            <tbody>
+              {net.clients.map((n) => (
+                <tr key={n.device_id}>
+                  <td>
+                    {n.name} <span className="muted mono">{n.device_id}</span>
+                  </td>
+                  <td className="mono">{n.ip ?? '—'}</td>
+                  <td className="r num">{n.rssi !== null && n.rssi !== undefined ? `${n.rssi} dBm` : '—'}</td>
+                </tr>
+              ))}
+              {!net.clients.length ? (
+                <tr>
+                  <td colSpan={3} className="muted">
+                    No nodes connected.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
+          <button className="btn" onClick={() => requireAdmin(() => openOverlay((c) => <ApDialog close={c} net={net} onDone={reload} />), 'Changing the network needs the admin PIN.')}>
+            <Icon name="lock" />
+            Change network
+          </button>
+          <button className="btn" onClick={() => requireAdmin(() => openOverlay((c) => <UplinkDialog close={c} net={net} onDone={reload} />), 'Changing uplink networks needs the admin PIN.')}>
+            <Icon name="lock" />
+            Internet uplink networks
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDone: () => void }) {
+  const [ssid, setSsid] = useState(net.ap.ssid);
+  const [psk, setPsk] = useState('');
+  const [channel, setChannel] = useState(net.ap.channel);
+  const [revert, setRevert] = useState<number | null>(null);
+  const [left, setLeft] = useState(0);
+  useEffect(() => {
+    if (revert === null) return;
+    const iv = window.setInterval(() => setLeft(Math.max(0, Math.round((revert - Date.now()) / 1000))), 500);
+    return () => window.clearInterval(iv);
+  }, [revert]);
+  const apply = () =>
+    adminAction(async () => {
+      const r = await api.put('/api/system/ap', { body: { ssid, psk, channel } });
+      const s = r.revert_in_s ?? 180;
+      setRevert(Date.now() + s * 1000);
+      setLeft(s);
+      onDone();
+    }, 'Changing the network needs the admin PIN.');
+  const confirm = () =>
+    adminAction(async () => {
+      await api.post('/api/system/ap/confirm');
+      close();
+      onDone();
+      toast('New network settings kept');
+    }, 'Changing the network needs the admin PIN.');
+  return (
+    <Modal
+      title="Tunnel network"
+      close={close}
+      footer={
+        revert === null ? (
+          <>
+            <button className="btn" onClick={close}>
+              Cancel
+            </button>
+            <button className="btn pri" disabled={!ssid.trim() || psk.length < 8} onClick={apply}>
+              Apply
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="btn" onClick={close}>
+              Close
+            </button>
+            <button className="btn pri" onClick={confirm}>
+              Keep new settings
+            </button>
+          </>
+        )
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <p style={{ margin: 0 }}>
+          Name, password and channel of the access point. Nodes are told the new settings first, so they follow automatically. If the touchscreen loses the
+          connection, the old settings come back after 3 minutes unless you confirm.
+        </p>
+        {revert === null ? (
+          <>
+            <div className="field">
+              <label className="label" htmlFor="ap-ssid">
+                Network name
+              </label>
+              <input id="ap-ssid" value={ssid} maxLength={32} onChange={(e) => setSsid(e.target.value)} />
+            </div>
+            <div className="field">
+              <label className="label" htmlFor="ap-psk">
+                Password (8 to 63 characters)
+              </label>
+              <input id="ap-psk" value={psk} maxLength={63} onChange={(e) => setPsk(e.target.value)} autoComplete="off" />
+            </div>
+            <div className="field">
+              <label className="label" htmlFor="ap-ch">
+                Channel
+              </label>
+              <select id="ap-ch" value={channel} onChange={(e) => setChannel(Number(e.target.value))}>
+                {Array.from({ length: 13 }, (_, i) => i + 1).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        ) : (
+          <div className="note warn">
+            New settings are active. Reconnect your devices to <b className="mono">{ssid}</b> if needed, then tap Keep new settings. Otherwise the old settings
+            come back in <b className="num">{left}</b> s.
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDone: () => void }) {
+  const [saved, setSaved] = useState<string[]>(net.uplink.saved ?? []);
+  const [ssid, setSsid] = useState('');
+  const [psk, setPsk] = useState('');
+  const refresh = async () => {
+    const n = await api.get('/api/system/network');
+    setSaved(n.uplink.saved ?? []);
+    onDone();
+  };
+  return (
+    <Modal
+      title="Internet uplink"
+      close={close}
+      footer={
+        <button className="btn pri" onClick={close}>
+          Close
+        </button>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <p style={{ margin: 0 }}>
+          Saved networks for the USB WiFi stick. The Pi joins them by itself when they appear, e.g. your phone hotspot. USB tethering needs no setup.
+        </p>
+        <table className="t">
+          <tbody>
+            {saved.map((s) => (
+              <tr key={s}>
+                <td>{s}</td>
+                <td className="r">
+                  <span className="pill">saved</span>{' '}
+                  <button
+                    className="btn sm danger"
+                    onClick={() =>
+                      adminAction(async () => {
+                        await api.delete('/api/system/uplink/{ssid}', { path: { ssid: s } });
+                        await refresh();
+                      })
+                    }
+                  >
+                    Forget
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {!saved.length ? (
+              <tr>
+                <td className="muted">No saved networks.</td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+        <div className="grid2">
+          <div className="field">
+            <label className="label" htmlFor="up-ssid">
+              Network name
+            </label>
+            <input id="up-ssid" value={ssid} maxLength={32} onChange={(e) => setSsid(e.target.value)} />
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="up-psk">
+              Password
+            </label>
+            <input id="up-psk" value={psk} maxLength={63} onChange={(e) => setPsk(e.target.value)} autoComplete="off" />
+          </div>
+        </div>
+        <button
+          className="btn"
+          style={{ alignSelf: 'flex-start' }}
+          disabled={!ssid.trim()}
+          onClick={() =>
+            adminAction(async () => {
+              await api.post('/api/system/uplink', { body: { ssid: ssid.trim(), psk } });
+              setSsid('');
+              setPsk('');
+              await refresh();
+              toast('Network saved');
+            }, 'Changing uplink networks needs the admin PIN.')
+          }
+        >
+          <Icon name="plus" />
+          Add network
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function DisplayPanel() {
+  const D = useLive((s) => s.display);
+  const set = (p: Partial<Display>) => {
+    const next = { ...D, ...p };
+    setLive({ display: next });
+    void api.put('/api/display', { body: next }).then((d) => setLive({ display: d }), fail);
+  };
+  const seg = <K extends keyof Display>(k: K, opts: [Display[K], string][]) => (
+    <div className="seg" role="group">
+      {opts.map(([v, l]) => (
+        <button key={String(v)} className={D[k] === v ? 'on' : ''} onClick={() => set({ [k]: v } as Partial<Display>)}>
+          {l}
+        </button>
+      ))}
+    </div>
+  );
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Display</h2>
+        <span className="sp" />
+        <span className="muted" style={{ fontSize: 13 }}>
+          anyone can change
+        </span>
+      </div>
+      <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div>
+          <div className="label">Theme</div>
+          {seg('theme', [
+            ['auto', 'Automatic'],
+            ['light', 'Light'],
+            ['dark', 'Dark'],
+          ])}
+        </div>
+        <div>
+          <div className="label">Airspeed unit</div>
+          {seg('vunit', [
+            ['m/s', 'm/s'],
+            ['km/h', 'km/h'],
+          ])}
+        </div>
+        <div>
+          <div className="label">Decimal separator</div>
+          {seg('decimal', [
+            ['.', '12.5'],
+            [',', '12,5'],
+          ])}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function TimePanel() {
+  const now = useNow(1000);
+  const off = useLive((s) => s.clockOffset);
+  const ok = useLive((s) => s.system?.clock_ok ?? true);
+  const nodes = useLive((s) => s.nodes);
+  const unsynced = nodes.filter((n) => n.online && n.time_synced === false);
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Time</h2>
+      </div>
+      <div className="pb">
+        <dl className="kv" style={{ margin: 0 }}>
+          <dt>Now</dt>
+          <dd className="num">{new Date(now + off).toLocaleString('en-GB')}</dd>
+          <dt>Clock</dt>
+          <dd>{ok ? 'Set (battery-backed clock, synced from the internet when available)' : <span className="err-text">Not set: set the time by hand</span>}</dd>
+          <dt>Nodes</dt>
+          <dd>{unsynced.length ? <span className="err-text">{unsynced.map((n) => n.name).join(', ')} not synced yet</span> : 'get their time from the Pi'}</dd>
+        </dl>
+        <button
+          className="btn"
+          style={{ marginTop: 10 }}
+          onClick={() => requireAdmin(() => openOverlay((c) => <TimeDialog close={c} />), 'Setting the clock needs the admin PIN.')}
+        >
+          <Icon name="lock" />
+          Set time by hand
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function TimeDialog({ close }: { close: Close }) {
+  const off = useLive.getState().clockOffset;
+  const [v, setV] = useState(() => {
+    const d = new Date(Date.now() + off);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  });
+  return (
+    <Modal
+      title="Set time by hand"
+      close={close}
+      footer={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button
+            className="btn pri"
+            disabled={!v}
+            onClick={() =>
+              adminAction(async () => {
+                await api.put('/api/system/time', { body: { iso: new Date(v).toISOString() } });
+                close();
+                toast('Time set');
+              }, 'Setting the clock needs the admin PIN.')
+            }
+          >
+            Set time
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label className="label" htmlFor="t-dt">
+          Date and time (local)
+        </label>
+        <input id="t-dt" type="datetime-local" value={v} onChange={(e) => setV(e.target.value)} />
+      </div>
+      <div className="muted" style={{ fontSize: 14 }}>
+        Only needed without internet and with an empty clock battery. Recorded data keeps the times it was stored with.
+      </div>
+    </Modal>
+  );
+}
+
+function AdminPanel() {
+  const admin = useAdmin();
+  const until = useLive((s) => s.adminUntil);
+  useNow(1000);
+  const left = Math.max(0, Math.round((until - Date.now()) / 1000));
+  const power = (action: 'restart' | 'shutdown') =>
+    adminAction(async () => {
+      await api.post('/api/system/power', { body: { action } });
+      toast(action === 'restart' ? 'Restarting…' : 'Shutting down…');
+    });
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Admin &amp; power</h2>
+        {admin ? (
+          <>
+            <span className="sp" />
+            <span className="pill warn num">
+              unlocked · {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+            </span>
+          </>
+        ) : null}
+      </div>
+      <div className="pb" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        {admin ? (
+          <button className="btn" onClick={() => void lockAdmin()}>
+            <Icon name="lock" />
+            Lock admin now
+          </button>
+        ) : (
+          <button className="btn" onClick={() => requireAdmin(() => undefined, 'Unlock admin settings.')}>
+            <Icon name="unlock" />
+            Unlock admin
+          </button>
+        )}
+        <button
+          className="btn"
+          onClick={() =>
+            requireAdmin(
+              () =>
+                keypad({
+                  title: 'New admin PIN',
+                  unit: '',
+                  value: null,
+                  min: 0,
+                  max: 99999999,
+                  dig: 0,
+                  hint: '4 to 8 digits. Write it down for the person responsible for the tunnel.',
+                  onOk: (v) => {
+                    const pin = String(Math.round(v));
+                    if (pin.length < 4) {
+                      toast('The PIN needs at least 4 digits (leading zeros are not kept)', 'err');
+                      return;
+                    }
+                    adminAction(async () => {
+                      await api.put('/api/auth/pin', { body: { pin } });
+                      toast('PIN changed');
+                    }, 'Changing the PIN needs the admin PIN.');
+                  },
+                }),
+              'Changing the PIN needs the admin PIN.',
+            )
+          }
+        >
+          <Icon name="lock" />
+          Change PIN
+        </button>
+        <button
+          className="btn"
+          onClick={() =>
+            requireAdmin(
+              () => confirmDialog('Restart Pi', 'The fan stops, the touchscreen goes dark for about 40 s, nodes reconnect by themselves.', 'Restart', () => power('restart')),
+              'Restarting needs the admin PIN.',
+            )
+          }
+        >
+          <Icon name="lock" />
+          Restart Pi
+        </button>
+        <button
+          className="btn danger"
+          onClick={() =>
+            requireAdmin(
+              () => confirmDialog('Shut down', 'The fan stops and the Pi powers off. Switch it back on at the power supply.', 'Shut down', () => power('shutdown'), 'danger'),
+              'Shutting down needs the admin PIN.',
+            )
+          }
+        >
+          <Icon name="lock" />
+          Shut down
+        </button>
+      </div>
+    </section>
+  );
+}

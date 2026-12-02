@@ -1,0 +1,333 @@
+/* Response shapes of the backend. The OpenAPI schema (schema.d.ts, generated) types the
+   requests; the backend returns plain dicts, so the responses are written down here from
+   backend/windtunnel/*.py. Times are Unix microseconds, values SI. */
+
+export type ChannelKind = 'node' | 'source' | 'derived' | 'formula' | 'system';
+
+export interface ChannelMeta {
+  key: string;
+  label: string;
+  unit: string;
+  digits: number;
+  kind: ChannelKind;
+  group: string;
+  origin: { node?: string; component?: string; channel?: string; driver?: string };
+  color: string;
+  description: string;
+  max_age_ms: number;
+}
+
+export interface Stats {
+  n: number;
+  mean: number | null;
+  sd: number | null;
+  min: number | null;
+  max: number | null;
+  rate: number;
+}
+
+/** Channel status codes (backend channels.St). */
+export const St = {
+  OK: 0,
+  SIMULATED: 1,
+  TIMEOUT: 2,
+  SENSOR_ERROR: 3,
+  OUT_OF_RANGE: 4,
+  SATURATED: 5,
+  STALE: 6,
+  NOT_COMPUTABLE: 7,
+} as const;
+
+export interface LiveValue {
+  v: number | null;
+  st: number | null;
+  t: number | null;
+  fresh: boolean;
+  stats: Stats | null;
+}
+
+export type ControllerStateName =
+  | 'stopped'
+  | 'manual'
+  | 'ramping'
+  | 'settling'
+  | 'steady'
+  | 'at_fan_limit'
+  | 'signal_lost';
+
+export interface Alarm {
+  code: string;
+  message: string;
+  t: number;
+}
+
+export interface ControlState {
+  mode: 'stopped' | 'manual' | 'airspeed';
+  target: number;
+  manual: number;
+  output: number;
+  setpoint: number | null;
+  state: ControllerStateName;
+  steady_for: number;
+  alarm: Alarm | null;
+  max_airspeed: number;
+  ramp: number;
+  sequence: string | null;
+  started_at: number | null;
+}
+
+export interface ControllerSettings {
+  kp: number;
+  ki: number;
+  feedforward: boolean;
+  ramp: number;
+  max_airspeed: number;
+  tolerance: number;
+  integ_band: number;
+  slew_up: number;
+  operator_timeout_s: number;
+}
+
+export interface NodeComponent {
+  id: string;
+  driver: string;
+  pins?: Record<string, number>;
+  params?: Record<string, unknown>;
+  uses?: Record<string, string>;
+  failsafe?: Record<string, unknown>;
+  channels: string[];
+  actions: string[];
+  status: string;
+}
+
+export interface NodeSummary {
+  device_id: string;
+  name: string;
+  alias: string | null;
+  template?: string | null;
+  adopted: boolean;
+  online: boolean;
+  fw: string | null;
+  ip?: string | null;
+  rssi?: number | null;
+  uptime_s?: number | null;
+  time_synced?: boolean | null;
+  simulated: boolean;
+  components: NodeComponent[];
+  last_seen?: number | null;
+  ota?: { percent: number | null; state: string } | null;
+  drops?: number;
+}
+
+export interface Constants {
+  model: string;
+  aoa: number;
+  chord: number;
+  span: number;
+  p_amb: number;
+  area?: number;
+}
+
+export interface Run {
+  id: number;
+  name: string;
+  notes: string;
+  t0: number;
+  t1: number | null;
+  keep: boolean;
+  meta: { constants?: Partial<Constants>; sequence?: string };
+}
+
+export type SequenceStep =
+  | { type: 'hold'; v: number; dur: number }
+  | { type: 'ramp'; from: number; to: number; dur: number };
+
+export interface Sequence {
+  id: number;
+  name: string;
+  end: 'stop' | 'hold';
+  steps: SequenceStep[];
+}
+
+export interface SequenceStatus {
+  id: number;
+  name: string;
+  index: number;
+  steps: number;
+  step: SequenceStep;
+  t_in: number;
+  paused: boolean;
+  elapsed: number;
+  total: number;
+}
+
+export interface UsbDevice {
+  present: boolean;
+  device: string;
+  label: string;
+  size: string;
+  free: string;
+  mounted: boolean;
+  path: string;
+}
+
+export interface Uplink {
+  kind: string;
+  network: string;
+  connected: boolean;
+  internet: boolean;
+  saved?: string[];
+}
+
+export interface UpdateInfo {
+  branch: string;
+  commit: string;
+  behind: number;
+  commits: string[];
+}
+
+export interface SystemFlags {
+  agent_simulated: boolean;
+  uplink: Uplink | null;
+  update: UpdateInfo | null;
+  usb: UsbDevice[] | null;
+  writer_dropped: number;
+  clock_ok: boolean;
+}
+
+export interface Firmware {
+  version?: string;
+  app?: string;
+  size?: number;
+  sha256?: string;
+  simulated?: boolean;
+}
+
+export interface SystemInfo extends SystemFlags {
+  mode: string;
+  version: { backend: string; commit?: string; branch?: string; built?: string; [k: string]: unknown };
+  firmware: Firmware;
+}
+
+export interface Display {
+  theme: 'auto' | 'light' | 'dark';
+  vunit: 'm/s' | 'km/h';
+  decimal: '.' | ',';
+}
+
+export interface Job {
+  id: string;
+  kind: string;
+  title: string;
+  state: 'running' | 'done' | 'failed';
+  progress: number | null;
+  log: string[];
+  result: unknown;
+  error: string | null;
+  started: number;
+}
+
+export interface ParamDesc {
+  name: string;
+  type: 'int' | 'float' | 'enum' | 'bool' | 'string';
+  min?: number;
+  max?: number;
+  values?: (string | number)[];
+  default?: unknown;
+}
+
+export interface DriverDesc {
+  driver: string;
+  version: number;
+  title: string;
+  pins: { name: string; role: string; required: boolean }[];
+  params: ParamDesc[];
+  uses?: { name: string; driver: string }[];
+  channels: { name: string; dir: 'in' | 'out'; unit: string; type: string; nominal_rate_hz?: number }[];
+  actions: { name: string; args: unknown[]; help?: string }[];
+}
+
+export interface NodesResponse {
+  nodes: NodeSummary[];
+  firmware: Firmware;
+  templates: Record<string, { title: string }>;
+}
+
+export interface AirspeedCalibration {
+  coeffs: number[];
+  zero_offset: number;
+  points: [number, number][];
+  reference: string;
+  tubing: string;
+  note: string;
+}
+
+export interface BalanceCalibration {
+  cells: Record<string, { k: number; tare: number }>;
+  lift_cells: string[];
+  drag_cells: string[];
+  lever_m: number;
+  method: string;
+}
+
+export interface CalibrationsResponse {
+  airspeed: AirspeedCalibration;
+  balance: BalanceCalibration;
+  history: { id: number; kind: string; created: number; active: number }[];
+  sources: { dp: string; temp: string; cells: Record<string, string> };
+}
+
+export interface Storage {
+  db_bytes: number;
+  disk_total: number;
+  disk_free: number;
+  first: number | null;
+  last: number | null;
+  idle_compaction: boolean;
+  dropped: number;
+}
+
+export interface NetworkInfo {
+  ap: { ssid: string; channel: number; address: string };
+  uplink: Uplink;
+  clients: NodeSummary[];
+}
+
+export interface ExportPreview {
+  text: string;
+  file: string;
+  rows: number;
+  columns: number;
+  bytes: number;
+}
+
+export interface ExportResult {
+  file: string;
+  rows: number;
+  download: string | null;
+  device: string | null;
+}
+
+/** [t_us, min, mean, max] */
+export type Bucket = [number, number | null, number | null, number | null];
+
+export interface HistoryResponse {
+  t0: number;
+  t1: number;
+  series: Record<string, Bucket[]>;
+}
+
+export interface FormulaRow {
+  key: string;
+  label: string;
+  unit: string;
+  expression: string;
+  digits: number;
+}
+
+export interface FormulasResponse {
+  formulas: FormulaRow[];
+  names: string[];
+}
+
+export type FormulaTestResult = { ok: true; value: number | null; names: string[] } | { ok: false; error: string };

@@ -1,0 +1,472 @@
+/* Tunnel screen (mockup WT.views.tunnel): fan control column, two live plots, value cards. */
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { api, errorMessage } from '../api/client';
+import type { ControllerStateName } from '../api/models';
+import { ChartPanel } from '../chart/ChartPanel';
+import { openPlot } from '../chart/PlotDialog';
+import { loadSources, nodeDown } from '../lib/channels';
+import { chanUnit, dur, fmt, time, vback, vconv, vunit } from '../lib/format';
+import { useNow } from '../lib/hooks';
+import { Icon } from '../lib/icons';
+import { connection } from '../store/connection';
+import { serverNow, setLive, useLive } from '../store/live';
+import { confirmDialog, keypad } from '../ui/dialogs';
+import { toast } from '../ui/overlay-store';
+
+const STATE: Record<ControllerStateName, [string, string]> = {
+  stopped: ['Stopped', ''],
+  manual: ['Manual power', 'acc'],
+  ramping: ['Ramping', 'acc'],
+  settling: ['Settling', 'acc'],
+  steady: ['Steady', 'ok'],
+  at_fan_limit: ['At fan limit', 'warn'],
+  signal_lost: ['Airspeed signal lost', 'crit'],
+};
+
+type UiMode = 'airspeed' | 'manual';
+const MODE_KEY = 'wt-mode';
+function savedMode(): UiMode {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'manual' ? 'manual' : 'airspeed';
+  } catch {
+    return 'airspeed';
+  }
+}
+
+const fail = (e: unknown) => toast(errorMessage(e), 'err');
+
+export function TunnelView() {
+  useEffect(loadSources, []);
+  return (
+    <div className="tun">
+      <div className="ctrl">
+        <FanControl />
+        <NowPanel />
+        <Measurement />
+      </div>
+      <div className="plots">
+        <ChartPanel title="Airspeed" keys={['airspeed', 'control.setpoint', 'fan.output']} span={120} onExpand={openPlot} />
+        <ChartPanel title="Forces" keys={['lift', 'drag']} span={120} onExpand={openPlot} />
+      </div>
+      <ValueCards />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- fan control
+function FanControl() {
+  const control = useLive((s) => s.control)!;
+  const [localMode, setLocalMode] = useState<UiMode>(savedMode);
+  const mode: UiMode = control.mode === 'stopped' ? localMode : control.mode;
+  const air = mode === 'airspeed';
+  const kmh = vunit() === 'km/h';
+  // value the operator is setting, shown until the server has taken it over
+  const [pending, setPending] = useState<{ v: number; at: number } | null>(null);
+  const lastSend = useRef(0);
+  const sendTimer = useRef<number | undefined>(undefined);
+  const saveTimer = useRef<number | undefined>(undefined);
+
+  const server = air ? vconv(control.target) : control.manual;
+  const now = Date.now();
+  const cur = pending && (now - pending.at < 1500 || Math.abs(pending.v - server) > 1e-6 && now - pending.at < 3000) ? pending.v : server;
+
+  const vmax = air ? vconv(control.max_airspeed) : 100;
+  const step = air ? (kmh ? 0.5 : 0.1) : 1;
+
+  useEffect(() => {
+    if (!pending) return;
+    const tm = window.setTimeout(() => setPending(null), 3100);
+    return () => window.clearTimeout(tm);
+  }, [pending]);
+
+  /** Live target while dragging: over the WebSocket, at most 20 per second (spec §10). */
+  const sendLive = (si: number) => {
+    const go = () => {
+      lastSend.current = Date.now();
+      connection.send({ t: 'target', axis: air ? 'airspeed' : 'fan', value: si });
+    };
+    window.clearTimeout(sendTimer.current);
+    const wait = 50 - (Date.now() - lastSend.current);
+    if (wait <= 0) go();
+    else sendTimer.current = window.setTimeout(go, wait);
+  };
+  /** Stored target (REST also saves it as the last value). */
+  const save = (si: number, delay = 0) => {
+    window.clearTimeout(saveTimer.current);
+    const put = () =>
+      void api.put('/api/control/target', { body: air ? { airspeed: si } : { fan: si } }).then((c) => setLive({ control: c }), fail);
+    if (delay) saveTimer.current = window.setTimeout(put, delay);
+    else put();
+  };
+  const toSi = (v: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, vback(v))) * 100) / 100 : Math.round(Math.min(100, Math.max(0, v))));
+  const setVal = (v: number) => {
+    const si = toSi(v);
+    setPending({ v: air ? vconv(si) : si, at: Date.now() });
+    save(si);
+  };
+  const drag = (v: number) => {
+    const si = toSi(v);
+    setPending({ v, at: Date.now() });
+    sendLive(si);
+    save(si, 400);
+  };
+
+  const switchMode = (m: UiMode) => {
+    setLocalMode(m);
+    try {
+      localStorage.setItem(MODE_KEY, m);
+    } catch {
+      /* private mode */
+    }
+    if (m === mode && control.mode === 'stopped') return;
+    void api.put('/api/control/mode', { body: { mode: m } }).then((c) => setLive({ control: c }), fail);
+  };
+
+  const ticks: [number, string][] = [];
+  if (air) {
+    const st = kmh ? 20 : 5;
+    for (let v = 0; v <= vmax + 1e-9; v += st) ticks.push([v, fmt(v, 0)]);
+  } else [0, 25, 50, 75, 100].forEach((x) => ticks.push([x, `${x} %`]));
+  const steps = air ? (kmh ? [-5, -0.5, 0.5, 5] : [-1, -0.1, 0.1, 1]) : [-5, -1, 1, 5];
+  const running = control.mode !== 'stopped';
+  const [label, cls] = STATE[control.state] ?? [control.state, ''];
+  const p = Math.max(0, Math.min(100, (cur / vmax) * 100));
+
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Fan control</h2>
+        <span className="sp" />
+        <span className={`pill ${cls}`} data-testid="ctl-state">
+          {label}
+        </span>
+      </div>
+      <div className="pb">
+        <div className="seg" role="group" aria-label="Control mode">
+          <button className={air ? 'on' : ''} onClick={() => switchMode('airspeed')}>
+            Airspeed
+          </button>
+          <button className={!air ? 'on' : ''} onClick={() => switchMode('manual')}>
+            Fan power
+          </button>
+        </div>
+        <div>
+          <div className="label">{air ? 'Target airspeed' : 'Fan power (open loop)'}</div>
+          <div
+            className="target"
+            tabIndex={0}
+            role="button"
+            aria-label="Enter value"
+            data-testid="target"
+            onClick={() =>
+              keypad({
+                title: air ? 'Target airspeed' : 'Fan power',
+                unit: air ? vunit() : '%',
+                value: cur,
+                min: 0,
+                max: air ? Math.round(vmax) : 100,
+                dig: air ? 1 : 0,
+                onOk: setVal,
+              })
+            }
+            onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLElement).click()}
+          >
+            <span className="v" style={{ color: air ? 'var(--set)' : 'var(--fan)' }} data-testid="target-value">
+              {fmt(cur, air ? 1 : 0)}
+            </span>
+            <span className="u">{air ? vunit() : '%'}</span>
+            <span className="e">
+              <Icon name="edit" />
+            </span>
+          </div>
+        </div>
+        <div>
+          <input
+            type="range"
+            className={`big ${air ? '' : 'fan'}`}
+            id="tgt-slider"
+            aria-label={air ? 'Target airspeed' : 'Fan power'}
+            min={0}
+            max={vmax}
+            step={step}
+            value={cur}
+            style={{ '--p': `${p}%` } as CSSProperties}
+            onChange={(e) => drag(Number(e.target.value))}
+          />
+          <div className="scale">
+            {ticks.map(([v, l]) => (
+              <span key={v} style={{ left: `calc(20px + (100% - 40px) * ${v / vmax})` }}>
+                {l}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="steps">
+          {steps.map((d) => (
+            <button key={d} className="btn" onClick={() => setVal(cur + d)}>
+              {d > 0 ? '+' : '−'}
+              {fmt(Math.abs(d), Math.abs(d) < 1 ? 1 : 0)}
+            </button>
+          ))}
+        </div>
+        <div className="runrow">
+          <button
+            className="btn go lg"
+            disabled={running}
+            onClick={() =>
+              void api.post('/api/control/start', { body: { mode } }).then((c) => {
+                setLive({ control: c });
+                toast(air ? 'Airspeed control started' : 'Fan started (manual power)');
+              }, fail)
+            }
+          >
+            <Icon name="play" />
+            Start
+          </button>
+          <button
+            className="btn lg"
+            disabled={!running}
+            onClick={() =>
+              void api.post('/api/control/stop').then((c) => {
+                setLive({ control: c });
+                toast('Fan stopped');
+              }, fail)
+            }
+          >
+            <Icon name="stop" />
+            Stop fan
+          </button>
+        </div>
+        <div className="muted" style={{ fontSize: 14 }}>
+          {air
+            ? `The setpoint is ramped at ${fmt(vconv(control.ramp), 1)} ${vunit()}/s. So far the tunnel has not gone faster than about ${fmt(vconv(20), 0)} ${vunit()}: above ~85 % fan power the speed stopped increasing (0–10 V module or drive current limit, still to be checked).`
+            : 'Fan power drives the cabinet input directly, without the airspeed controller. Use it to explore the fan; for measurements prefer airspeed control.'}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- now
+function NowPanel() {
+  const control = useLive((s) => s.control)!;
+  const tol = useLive((s) => s.controller?.tolerance ?? 0.2);
+  const v = useLive((s) => (s.values.airspeed?.fresh ? s.values.airspeed.v : null));
+  const constants = useLive((s) => s.constants);
+  const aoaNode = useLive((s) => s.nodes.find((n) => n.online && n.components.some((c) => c.driver === 'servo_pwm')));
+  const air = control.mode === 'airspeed';
+  const running = control.mode !== 'stopped';
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Now</h2>
+      </div>
+      <div className="pb">
+        <div className="state">
+          <div>
+            <small>Airspeed</small>
+            <b data-testid="now-airspeed">{v === null ? '—' : fmt(vconv(v), 2)}</b>
+          </div>
+          <div>
+            <small>Error</small>
+            <b>{air && v !== null ? fmt(vconv(control.target - v), 2) : '—'}</b>
+          </div>
+          <div>
+            <small>Fan</small>
+            <b>{fmt(control.output, 0)} %</b>
+          </div>
+        </div>
+        <dl className="kv" style={{ fontSize: 14, margin: 0 }}>
+          <dt>Steady</dt>
+          <dd>{control.state === 'steady' ? `${fmt(control.steady_for, 0)} s within ±${fmt(vconv(tol), 1)} ${vunit()}` : running ? 'not yet' : '—'}</dd>
+          <dt>Model</dt>
+          <dd>
+            {constants?.model ?? '—'} ·{' '}
+            <button
+              className="btn sm"
+              style={{ minHeight: 28 }}
+              onClick={() =>
+                keypad({
+                  title: 'Angle of attack (set by hand)',
+                  unit: '°',
+                  value: constants?.aoa ?? 0,
+                  min: -15,
+                  max: 25,
+                  dig: 1,
+                  hint: 'Enter the angle you set on the model. It is stored with the data and used for the coefficients.',
+                  onOk: (a) =>
+                    void api.patch('/api/constants', { body: { aoa: a } }).then((c) => {
+                      setLive({ constants: c });
+                      toast(`AoA set to ${fmt(a, 1)}°`);
+                    }, fail),
+                })
+              }
+            >
+              AoA <span className="num">{fmt(constants?.aoa, 1)}</span>°
+            </button>
+          </dd>
+          <dt>AoA actuator</dt>
+          <dd className="muted">{aoaNode ? `${aoaNode.name} connected; set the AoA by hand for now` : 'None connected (AoA set by hand)'}</dd>
+        </dl>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- measurement
+function Measurement() {
+  const run = useLive((s) => s.run);
+  const control = useLive((s) => s.control)!;
+  const aoa = useLive((s) => s.constants?.aoa);
+  const now = useNow(1000);
+  const [busy, setBusy] = useState<'' | 'zero' | 'tare'>('');
+  const flowOk = () => control.mode === 'stopped' && !((useLive.getState().values.airspeed?.v ?? 0) > 1.5);
+  const still = (what: 'zero' | 'tare') => {
+    if (!flowOk()) {
+      toast('Stop the fan and wait for still air first');
+      return;
+    }
+    const zero = what === 'zero';
+    confirmDialog(
+      zero ? 'Zero airspeed' : 'Tare balance',
+      zero
+        ? 'Stores the current pitot reading as zero flow. Make sure the fan is off and the air is still.'
+        : 'Averages 2 s of each load cell and stores the result as zero. Do not touch the model or the balance.',
+      zero ? 'Zero now' : 'Tare now',
+      () => {
+        setBusy(what);
+        const req = zero ? api.post('/api/calibration/zero-airspeed') : api.post('/api/calibration/tare-balance');
+        req.then(() => toast(zero ? 'Airspeed zeroed' : 'Balance tared'), fail).finally(() => setBusy(''));
+      },
+    );
+  };
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Measurement</h2>
+      </div>
+      <div className="pb">
+        <div>
+          {run ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span className="dot rec" />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b>{run.name}</b>
+                <div className="muted num" style={{ fontSize: 14 }}>
+                  since {time(run.t0 / 1e6)} · {dur((now + useLive.getState().clockOffset) / 1000 - run.t0 / 1e6)}
+                </div>
+              </div>
+              <button
+                className="btn"
+                onClick={() =>
+                  void api.post('/api/runs/end').then(() => {
+                    setLive({ run: null });
+                    toast('Run saved');
+                  }, fail)
+                }
+              >
+                <Icon name="stop" />
+                End run
+              </button>
+            </div>
+          ) : (
+            <button
+              className="btn pri"
+              style={{ width: '100%' }}
+              onClick={() =>
+                void api.post('/api/runs', { body: { name: `Run ${time(serverNow(), false)} · AoA ${fmt(aoa, 1)}°` } }).then((r) => {
+                  setLive({ run: r });
+                  toast('Run started: rename it later under Data');
+                }, fail)
+              }
+            >
+              <Icon name="flag" />
+              Start run
+            </button>
+          )}
+        </div>
+        <div className="runrow">
+          <button className="btn" title="Pitot node: zero Δp" disabled={busy !== ''} onClick={() => still('zero')}>
+            {busy === 'zero' ? 'Zeroing…' : 'Zero airspeed'}
+          </button>
+          <button className="btn" title="Force balance: tare all cells" disabled={busy !== ''} onClick={() => still('tare')}>
+            {busy === 'tare' ? 'Taring…' : 'Tare balance'}
+          </button>
+        </div>
+        <div className="muted" style={{ fontSize: 13 }}>
+          Zero and tare only with the fan stopped and no flow. Everything is recorded continuously; a run just names a time range.
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- value cards
+const CARDS: [string, boolean][] = [
+  ['airspeed', false],
+  ['q', true],
+  ['lift', false],
+  ['drag', false],
+  ['moment', true],
+  ['ld', true],
+  ['cl', true],
+  ['cd', true],
+  ['tair', true],
+  ['rho', true],
+];
+
+function ValueCards() {
+  useNow(450); // the mockup refreshes the cards about twice a second
+  const { values, channels, nodes } = useLive.getState();
+  return (
+    <div className="vals">
+      {CARDS.map(([k, small]) => {
+        const c = channels[k];
+        if (!c) return null;
+        const val = values[k];
+        const x = val?.stats;
+        const stale = !val?.fresh || !x || !x.n || x.mean === null;
+        const isV = k === 'airspeed';
+        const { unit, factor } = chanUnit(c);
+        const down = nodeDown(k, channels, nodes);
+        let pill: [string, string] | null = null;
+        if (down) pill = ['node offline', 'crit'];
+        else if (isV && !stale && x!.mean! < 3 && x!.mean! > 0.2) pill = ['low confidence', 'warn'];
+        else if (c.kind === 'formula' && (stale || val?.st === 7)) pill = ['needs flow', ''];
+        const dig = c.digits;
+        return (
+          <div
+            key={k}
+            className={`panel val ${small ? 'small' : ''} ${stale ? 'stale' : ''}`}
+            style={{ '--c': `var(${c.color || '--line'})` } as CSSProperties}
+            role="button"
+            tabIndex={0}
+            data-card={k}
+            onClick={() => openPlot([k], null, 120)}
+            onKeyDown={(e) => e.key === 'Enter' && openPlot([k], null, 120)}
+          >
+            <div className="n">
+              {c.label}
+              {pill ? <span className={`pill ${pill[1]}`}>{pill[0]}</span> : null}
+            </div>
+            <div>
+              <span className="v">{stale ? '—' : fmt(x!.mean! * factor, dig)}</span>
+              {isV ? (stale ? null : <span className="u">{unit}</span>) : <span className="u">{unit}</span>}
+            </div>
+            <div className="q">
+              {stale ? (
+                'no data'
+              ) : (
+                <>
+                  ± {fmt((x!.sd ?? 0) * factor, dig + (dig < 2 ? 1 : 0))}
+                  <br />
+                  <span className="faint">5 s · {fmt(x!.rate, 0)} Hz</span>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
