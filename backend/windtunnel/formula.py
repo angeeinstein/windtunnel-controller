@@ -154,9 +154,10 @@ class Formula:
         """Value, or None when an input is missing or the result is not a finite number."""
         try:
             v = self._ev(self.tree, env)
+            # e.g. (-1)^0.5 is complex in Python: not a measurement value
+            return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else None
         except (ZeroDivisionError, ValueError, OverflowError, TypeError):
             return None
-        return v if v is not None and math.isfinite(v) else None
 
     def _ev(self, n: Node, env: Mapping[str, float | None]) -> float | None:
         op = n.op

@@ -59,7 +59,7 @@ Every message is an object with a type field `t`:
 | `data` | node → server | Batched samples (see [Data](#data)) |
 | `set` | server → node | Actuator setpoints, fire-and-forget, high rate (see [Actuators](#actuators-and-safety)) |
 | `event` | node → server | Something happened: `ota.progress`, `component.error`, `actuator.failsafe`, `config.applied`, `log` |
-| `state` | node → server | Periodic status snapshot (every 5 s and on change) |
+| `state` | node → server | Periodic status snapshot (every 5 s and on change), with each component's state and the effective rate of its input channels (`rates`, Hz), from which the server derives when a channel is stale |
 
 The node may also send `cmd` to the server in a later version; v1 does not
 need it. Unknown `t` or `op` values are answered with

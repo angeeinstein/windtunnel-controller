@@ -41,3 +41,39 @@ def test_export_uses_stored_channels_of_offline_nodes(tmp_path: Path):
     assert list(fw.rows(t0, t0 + US))[0][-2:] == ["8", "42"]
     assert [c["key"] for c in export_channels(db, t0, t0 + US, include_raw=False)] == ["airspeed"]
     assert export_channels(db, t0 + US, t0 + 2 * US, include_raw=True) == []
+
+
+def test_slow_channels_are_not_stale_between_samples(tmp_path: Path):
+    """A HX711 at 10 Hz with avg=16 reports every 1.6 s; the node says so in its state (Codex P2)."""
+    from windtunnel.nodes import max_age_ms
+
+    assert max_age_ms(10 / 16, 100) > 1600 * 3
+    assert max_age_ms(100, 100) < 500
+    store, db = ChannelStore(), Database(tmp_path / "wt.db")
+    d = Deriver(store, db)
+    dp = store.define(Channel(d.sources["dp"], "dp", max_age_ms=max_age_ms(1, 100)))
+    t = now_us()
+    store.add(dp.key, [(t, 10.0, 0)])
+    assert store.current("airspeed", t + 2_000_000) is not None, "airspeed must follow the 1 Hz source"
+
+
+def test_node_channel_freshness_follows_reported_rates(tmp_path: Path):
+    import asyncio
+    import json
+
+    from windtunnel.nodes import TEMPLATES, NodeHub, Session, config_hash
+
+    db, store = Database(tmp_path / "wt.db"), ChannelStore()
+    hub = NodeHub(db, store, "tok", lambda *a: None)
+    cfg = TEMPLATES["balance"]["config"]
+    hub.catalog_cache["sha256:c"] = [{"driver": "hx711", "channels": [{"name": "raw", "dir": "in", "unit": "counts",
+                                                                       "nominal_rate_hz": 10}]}]
+    db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+               ("wt-1", "Balance", "balance", "balance", json.dumps(cfg), config_hash(cfg), "sha256:c"))
+    s = Session(ws=None, device_id="wt-1", hello={}, adopted=True)  # type: ignore[arg-type]
+    hub.sessions["wt-1"] = s
+    hub._define_channels("wt-1")
+    assert store.channels["balance.lift_front.raw"].max_age_ms < 1000  # 10 Hz from the config
+    state = {"t": "state", "components": {c["id"]: {"state": "ok", "rates": {"raw": 0.625}} for c in cfg["components"]}}
+    asyncio.run(hub._dispatch(s, state))  # avg=16: one sample every 1.6 s
+    assert store.channels["balance.lift_front.raw"].max_age_ms > 4800

@@ -139,12 +139,20 @@ class Deriver:
         self.db.event("constant.changed", {k: v for k, v in values.items() if k in allowed})
 
     # --- per-sample: airspeed ------------------------------------------------------------------
+    def _follow_freshness(self, src: Channel, keys: tuple[str, ...], floor_ms: int) -> None:
+        """Values derived per sample are as fresh as their source: a slow sensor must not look lost."""
+        for k in keys:
+            self.store.channels[k].max_age_ms = max(floor_ms, src.max_age_ms)
+
     def _on_samples(self, ch: Channel, samples: list[Sample]) -> None:
         if ch.key == self.sources["temp"]:
+            self._follow_freshness(ch, ("tair",), 1000)
             self.store.add("tair", samples)
             return
         if ch.key != self.sources["dp"]:
             return
+        self._follow_freshness(ch, ("airspeed", "q"), 500)
+        self._follow_freshness(ch, ("rho",), 1000)
         temp = self.store.current(self.sources["temp"])
         t_c = temp[1] if temp else 20.0
         rho = air_density(float(self.constants["p_amb"]), t_c)

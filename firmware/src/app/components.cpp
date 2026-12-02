@@ -23,8 +23,9 @@ uint32_t g_batch_ms = 100;
 
 class Ctx : public Context {
  public:
-  explicit Ctx(const std::string& id) : id_(id) {}
+  Ctx(const std::string& id, Component* c) : id_(id), c_(c) {}
   SampleRing* add_input(const char* channel, double rate_hz) override {
+    c_->rates.emplace_back(channel, rate_hz);
     return sampler::add_channel(id_ + "." + channel, ring_capacity(rate_hz, g_batch_ms));
   }
   Driver* component(const std::string& id) override {
@@ -35,6 +36,7 @@ class Ctx : public Context {
 
  private:
   std::string id_;
+  Component* c_;
 };
 
 void stop_all_locked() {
@@ -116,7 +118,7 @@ void apply(const NodeConfig& cfg) {
       c->setup_error = "driver not built into this firmware";
     } else {
       c->drv->set_id(cc->id);
-      Ctx ctx(cc->id);
+      Ctx ctx(cc->id, c.get());
       Status s = c->drv->configure(*cc, ctx);
       if (!s.ok()) {
         c->setup_error = s.msg;
@@ -194,6 +196,10 @@ cJSON* status_json() {
     if (c->lease) {
       static const char* kLease[] = {"idle", "active", "failsafe"};
       cJSON_AddStringToObject(s, "lease", kLease[int(c->lease->state())]);
+    }
+    if (!c->rates.empty()) {
+      cJSON* r = cJSON_AddObjectToObject(s, "rates");
+      for (const auto& [name, hz] : c->rates) cJSON_AddNumberToObject(r, name.c_str(), hz);
     }
     c->drv->add_status(s);
   }

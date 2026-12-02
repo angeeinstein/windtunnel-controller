@@ -56,6 +56,9 @@ def test_formula_basics():
     assert Formula("lift + 0").evaluate({"lift": 2.0}) == 2.0
     assert Formula("lift * drag").evaluate({"lift": 2.0, "drag": 0.0}) == 0.0
     assert Formula("lift - drag").evaluate({"lift": 2.0, "drag": 0.0}) == 2.0
+    # A complex result (negative base, fractional power) is no value, not an exception (Codex P2).
+    assert Formula("(-1)^0.5").evaluate({}) is None
+    assert Formula("x^0.5").evaluate({"x": -4.0}) is None
     assert Formula("1e-3 * 2").evaluate({}) == pytest.approx(0.002)
 
 

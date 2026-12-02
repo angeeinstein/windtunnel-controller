@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "actuator.hpp"
@@ -22,6 +23,9 @@ struct Component {
   std::unique_ptr<Lease> lease;  // actuators only
   std::string setup_error;       // configure() failed: the driver is not running
   int64_t next_poll_us = 0;
+  // Effective sample rate of each input channel as configured (e.g. HX711 rate_hz / avg). Reported
+  // in the status so the server knows when a channel's data is late.
+  std::vector<std::pair<std::string, double>> rates;
   bool running() const { return drv && setup_error.empty(); }
 };
 
@@ -33,7 +37,7 @@ void stop_all();
 // component.action; runs on the command worker.
 Status action(const std::string& component, const std::string& action, const cJSON* args, cJSON* result);
 
-// {"<id>": {"driver": .., "state": "ok|error|stopped|failsafe", "error": .., ...}}
+// {"<id>": {"driver": .., "state": "ok|error|stopped|failsafe", "error": .., "rates": {"<channel>": Hz}, ...}}
 cJSON* status_json();
 bool has_problem();  // a component error or an active failsafe
 

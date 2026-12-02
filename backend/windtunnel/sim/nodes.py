@@ -186,13 +186,22 @@ class SimNode:
                                       "heap": 182000, "time_synced": True,
                                       "identify": time.time() < self.identify_until,
                                       "config_hash": config_hash(self.config), "adopted": self.adopted,
-                                      "components": {c["id"]: {"driver": c["driver"], "state": "ok"}
+                                      "components": {c["id"]: {"driver": c["driver"], "state": "ok", "rates": self.rates(c)}
                                                      for c in (self.config or {}).get("components", [])}}))
             await asyncio.sleep(5)
 
+    @property
+    def period(self) -> float:
+        return 0.01 if self.kind == "pitot" else 0.1
+
+    def rates(self, comp: dict) -> dict[str, float]:
+        """Effective rate per input channel, as the firmware reports it (all simulated inputs run at `period`)."""
+        names = {"sdp8xx": ["dp", "temp"], "hx711": ["raw"], "servo_pwm": ["angle_cmd"], "sim": ["value"]}
+        return {n: 1 / self.period for n in names.get(comp.get("driver", ""), [])}
+
     async def sender(self, ws: Any) -> None:
         """Sample at the driver rate and send batches every 100 ms."""
-        period = 0.01 if self.kind == "pitot" else 0.1
+        period = self.period
         buf: dict[str, dict[str, list]] = {}
         t0 = int(time.time() * 1e6)
         last_send = time.monotonic()

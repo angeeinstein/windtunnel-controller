@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -68,6 +69,17 @@ def config_hash(config: dict | None) -> str:
 
 
 UNITS = {"degC": "°C", "deg": "°"}
+
+
+def _rates(state: dict) -> dict[str, dict[str, float]]:
+    """{component: {channel: Hz}} from a node's state message."""
+    comps = state.get("components") or {}
+    return {cid: dict(c.get("rates") or {}) for cid, c in comps.items() if isinstance(c, dict)}
+
+
+def max_age_ms(rate_hz: float, batch_ms: int) -> int:
+    """A channel is stale after three missed samples plus one batch (data arrives in batches)."""
+    return int(3000 / max(rate_hz, 0.01) + batch_ms + 300)
 
 
 def _comp_state(v: Any, online: bool) -> str:
@@ -246,7 +258,10 @@ class NodeHub:
         elif t == "data":
             self._ingest(s, msg)
         elif t == "state":
+            old_rates = _rates(s.state)
             s.state = {k: v for k, v in msg.items() if k != "t"}
+            if s.adopted and _rates(s.state) != old_rates:
+                self._define_channels(s.device_id)  # freshness follows the rates the node reports
         elif t == "event":
             await self._event(s, msg)
 
@@ -302,6 +317,9 @@ class NodeHub:
         if not row:
             return
         cat = {d["driver"]: d for d in self.catalog_cache.get(row.get("catalog_hash") or "", [])}
+        s = self.sessions.get(device_id)
+        reported = _rates(s.state) if s else {}
+        batch_ms = int((row.get("config") or {}).get("batch_ms", 100))
         for comp in (row.get("config") or {}).get("components", []):
             d = cat.get(comp.get("driver"))
             if not d:
@@ -309,15 +327,18 @@ class NodeHub:
             for ch in d.get("channels", []):
                 if ch.get("dir") != "in":
                     continue
-                rate = int(ch.get("nominal_rate_hz") or 10)
+                # The node reports each channel's effective rate (e.g. HX711 rate_hz / avg); until it
+                # has, the configured rate_hz or the catalogue's nominal rate.
+                rate = float(reported.get(comp["id"], {}).get(ch["name"])
+                             or (comp.get("params") or {}).get("rate_hz") or ch.get("nominal_rate_hz") or 10)
                 key = f"{row['alias']}.{comp['id']}.{ch['name']}"
                 unit = UNITS.get(ch.get("unit", ""), ch.get("unit", ""))
                 self.store.define(Channel(
                     key=key, label=f"{row['name']} · {comp['id']}.{ch['name']}", unit=unit,
                     digits=0 if unit == "counts" else 3, kind="node", group="Raw",
                     origin={"node": device_id, "component": comp["id"], "channel": ch["name"], "driver": comp["driver"]},
-                    max_age_ms=max(300, int(3000 / max(rate, 1)) + 300), color="--faint",
-                    description=f"{d.get('title', comp['driver'])} on node {row['name']}"), rate_hz=max(rate, 10))
+                    max_age_ms=max_age_ms(rate, batch_ms), color="--faint",
+                    description=f"{d.get('title', comp['driver'])} on node {row['name']}"), rate_hz=max(math.ceil(rate), 10))
 
     # --- commands --------------------------------------------------------------------------
     async def command(self, device_id: str, op: str, args: dict | None = None, timeout: float = 10.0) -> Any:

@@ -231,14 +231,16 @@ Sent every 5 s and within 250 ms of a change, during a session:
  "rssi":-55,"time_synced":true,"time_source":"sntp","time_offset_us":-1200,
  "config_hash":"sha256:…","adopted":true,"ota":"valid","problem":false,
  "components":{
-   "drag":{"driver":"hx711","state":"ok","tare_offset":81234},
+   "drag":{"driver":"hx711","state":"ok","rates":{"raw":0.625},"tare_offset":81234},
    "aoa":{"driver":"servo_pwm","state":"failsafe","lease":"failsafe","driving":true,"angle":7.5,"target":7.5},
    "pitot":{"driver":"sdp8xx","state":"error","error":"no valid reading from the sensor at 0x26 (ESP_FAIL)","zero_offset":0}}}
 ```
 
 Component `state`: `ok`, `error` (with `error`), `stopped`, `failsafe`
 (actuator in failsafe). Actuators add `lease`: `idle` (no setpoint since
-start), `active`, `failsafe`. `problem` is true on any component error or
+start), `active`, `failsafe`. `rates` gives each input channel's effective
+sample rate in Hz as configured (HX711: `rate_hz / avg`); the server judges a
+channel stale only after about three missed samples plus one batch. `problem` is true on any component error or
 active failsafe (the LED then shows short-long).
 
 ### Config and config_hash
