@@ -25,7 +25,7 @@ Status: **agreed draft** (decisions D18, D26–D29 in [06-decisions](../06-decis
 | Pi address | **`10.42.0.1/24`** (fixed) |
 | DHCP | NetworkManager "shared" mode (dnsmasq). Range `10.42.0.10–10.42.0.250`. |
 | Name resolution | mDNS `windtunnel.local` (avahi). dnsmasq also answers `windtunnel` → 10.42.0.1. |
-| Routing | No forwarding or NAT from the AP to the uplink. Nodes and clients on the AP never get internet access. |
+| Routing | By default, no forwarding or NAT from the AP to the uplink: nodes and clients on the AP get no internet. The option `wt_ap_share_internet` can enable it for laptops (see [deployment](deployment.md)). The AP never becomes the Pi's default route. |
 
 Node IP addresses are irrelevant to the system. Nodes connect *to* the Pi and
 are identified by their device ID ([node-protocol](node-protocol.md#identity)).

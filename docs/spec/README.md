@@ -5,6 +5,7 @@
 | [network-and-time.md](network-and-time.md) | Pi access point, addressing, update uplink, time sync and RTC | agreed draft |
 | [node-protocol.md](node-protocol.md) | Node ↔ backend protocol v1: link, messages, config model, data, commands, actuators, OTA | agreed draft |
 | [node-firmware.md](node-firmware.md) | Generic ESP-IDF node firmware: architecture, drivers, flash layout, onboarding | agreed draft |
+| [deployment.md](deployment.md) | Ansible-based provisioning, `./windtunnel` CLI, root agent, build artifacts, update and rollback flow (Outpost model) | proposed |
 | backend (to come) | Modules, state ownership, control loop, data model, API | open |
 | frontend (to come) | UI structure, live state, touch/kiosk, admin areas | open |
 

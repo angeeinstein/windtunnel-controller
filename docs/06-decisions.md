@@ -64,6 +64,17 @@ their reasons, so they don't get re-litigated later. Newest entries come last.
 | D30 | **Modularity as a design principle, where it is cheap.**<br>• Everything measured or commanded is a *channel*, and channel sources are pluggable: node drivers, backend source adapters (e.g. a laser Doppler anemometer over USB/Ethernet), derived channels.<br>• Controllable quantities are *setpoint axes* (airspeed, AoA, future actuators).<br>• Calibrations are versioned data.<br>Details in [spec/README.md](spec/README.md). | New sensors, actuators or instruments should fit without redesign. It is not a goal to support everything. |
 | – | The node-side decisions D18 and D21–D29 are specified in [spec/network-and-time.md](spec/network-and-time.md), [spec/node-protocol.md](spec/node-protocol.md) and [spec/node-firmware.md](spec/node-firmware.md). | |
 
+## 2026-12-02 (7): Product focus, data, deployment
+
+| # | Decision | Reason / notes |
+|---|---|---|
+| D31 | **Recording is continuous.** Everything is logged all the time at full rate. A **run** is a labelled time range (name, notes, start/end), created manually or by a sequence, and is used for browsing and export. | Simplest model. The tunnel is used experimentally, not as a production test rig. |
+| D32 | **Product focus: hands-on manual operation.** The main use is students setting an airspeed by hand, watching live measurements and seeing how setup and conditions affect measurement quality. **Sequences, test matrices (airspeed × AoA sweeps) and automated evaluation are optional modules.** The architecture keeps room for them, but they are not the priority. | This is the students' first hands-on contact with a wind tunnel. |
+| D33 | **Derived quantities live on the backend. Nodes send raw values.**<br>• Built-in, tested derivations where the physics matters: calibrated airspeed from Δp and density, balance forces and moment from the load cells and the balance geometry.<br>• **User-defined virtual channels**: formulas over channels and **named constants** (reference area, chord, …) with a safe expression evaluator, for C_L, C_D, L/D etc. Presets are provided for the common coefficients. | Combines the flexibility of the old "calculated sensors" with correctness for the core quantities. |
+| D34 | **No offline (USB-stick) update path.** Updates are installed from the internet over the phone uplink. | It was never needed, and the hotspot workflow is simpler. |
+| D35 | **The Pi is provisioned and updated the way the Outpost project does it.** The repository describes the whole system and is applied locally with **Ansible**; install = update = repair. A one-line installer and a `./windtunnel` CLI drive it. A small **root agent with a fixed list of actions** lets the web UI run updates and repairs as **transient systemd jobs**. Details in [spec/deployment.md](spec/deployment.md). | It has proven reliable on the Outpost (angeeinstein/outpost). A fresh SSD becomes a complete wind tunnel controller with one command. |
+| D36 | **No Docker.** The backend runs natively as a systemd service. | One application with direct hardware access (PWM, USB serial for flashing nodes). Docker would add complexity without benefit. |
+
 ## Facts established
 
 * **Fan drive:** INVENT A 1207 SM, a thyristor DC motor controller from 1987, with external setpoint 0–10 V on BNC and tacho input at 10 V/1000 rpm. Full summary: [hardware/drive-controller.md](hardware/drive-controller.md).
