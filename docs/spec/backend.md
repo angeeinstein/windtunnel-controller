@@ -193,7 +193,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 
 | Condition | Action |
 |---|---|
-| Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | The fan holds its power for up to 5 s (a short Wi-Fi gap must not stop a run), alarm *Airspeed signal lost*. Back within 5 s: control continues and the alarm goes. Not back: mode → `stopped`, and it stays stopped when the signal returns. |
+| Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | The fan holds its power for up to 5 s (a short Wi-Fi gap must not stop a run), alarm *Airspeed signal lost*. Back within 5 s: control continues and the alarm goes. Not back: mode → `stopped`, and it stays stopped when the signal returns. In `manual` (fan power) mode the airspeed sensor is optional: a missing or lost signal neither stops the fan nor raises an alarm there. |
 | Airspeed below −1.5 m/s for 1 s in `airspeed` mode (swapped pitot tubes) | Output ramps down, mode → `stopped`, alarm *airspeed reads negative*; airspeed mode cannot start while it reads negative |
 | No UI client connected for `operator_timeout` (default 60 s, 0 = off) while running | Ramp down to 0, alarm. The kiosk normally stays connected, so this catches a crashed browser or a lost laptop. |
 | Fan output above 40 % with the airspeed below 1 m/s for 10 s (a pitot tube off, or the cabinet not on external setpoint) | `airspeed` mode: stop, alarm *no airflow*. `manual` mode: alarm only. |

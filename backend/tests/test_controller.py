@@ -377,3 +377,16 @@ def test_airspeed_signal_lost_holds_the_fan_then_stops(tmp_path):
     reading[0] = 9.0
     c.tick(0.05)
     assert c.mode == "stopped"
+
+
+def test_fan_power_mode_runs_without_an_airspeed_sensor(tmp_path):
+    """The pitot node is optional in fan power mode: no reading at all, or one that goes away,
+    must not stop the fan or raise an alarm there."""
+    core = _core(tmp_path)
+    c = core.control
+    c.airspeed_now = lambda: None  # type: ignore[method-assign]
+    c.manual = 60.0
+    c.start("manual")  # no airspeed reading at all
+    for _ in range(int(60 / 0.05)):
+        c.tick(0.05)
+    assert c.mode == "manual" and c.output == 60.0 and c.alarm is None
