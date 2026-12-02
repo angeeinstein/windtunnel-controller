@@ -287,7 +287,7 @@ sample there, not over the buckets.
 
 * **Two layouts (D43):**
   * *Every 0.1 s* (`layout: frames`, the default): the legacy layout (D10). `Timestamp`, optional readable `Time`, `Run`, `Sequence`, `Step`, then one column per channel with the unit in the header; one row per 100 ms frame with the mean of each channel.
-  * *Every sample* (`layout: samples`): every stored sample at its full rate, one row each: `Timestamp` (µs), optional `Time`, `Run`, `Sequence`, `Step`, `Channel` (its label), `Key` (unique, also when two channels share a label), `Unit`, `Value`, `Status`. Nothing is averaged; the file is larger. The preview counts its rows (up to 2 million).
+  * *Every sample* (`layout: samples`): every stored sample at its full rate, one row each: `Timestamp` (µs), optional `Time`, `Run`, `Sequence`, `Step`, `Channel` (its label), `Key` (unique, also when two channels share a label), `Unit`, `Value` (exact: the shortest number that reads back as the stored value), `Status`. Nothing is averaged; the file is larger. The preview counts its rows (up to 2 million).
 * **Process:** the channels are read in time order straight from SQLite (one cursor per channel, merged), so no temporary sort is needed.
 * **Destinations:**
   * *USB stick* (`POST /api/export` with `device`): a job with progress events. It writes to the mounted stick and then runs `sync`. Detection, mounting (as the `windtunnel` user) and eject go through the agent (`usb.list / mount / eject`).

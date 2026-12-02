@@ -45,10 +45,16 @@ def file_name(t0: int, run_name: str | None, layout: str = "frames") -> str:
     return f"windtunnel_{stamp}{'_' + slug if slug else ''}{'_samples' if layout == 'samples' else ''}.csv"
 
 
-def _fmt(v: float | None, decimal: str) -> str:
+def _fmt(v: float | None, decimal: str, exact: bool = False) -> str:
+    """6 significant digits for the frame means; `exact`: the shortest text that reads back as
+    the same number (every-sample layout: raw 24-bit counts like 6000001 must not round)."""
     if v is None:
         return ""
-    s = f"{v:.6g}"
+    if exact:
+        s = repr(float(v))
+        s = s.removesuffix(".0")
+    else:
+        s = f"{v:.6g}"
     return s.replace(".", ",") if decimal == "," else s
 
 
@@ -150,7 +156,7 @@ class SampleWriter(_Writer):
             seq = seq_at(t)
             col = cols[key]
             yield [*self._stamp(t, 6), self.run, seq.get("sequence") or "", str(seq.get("step") or ""),
-                   col.get("label") or key, key, col.get("unit") or "", _fmt(v, self.decimal), STATUS.get(st, str(st))]
+                   col.get("label") or key, key, col.get("unit") or "", _fmt(v, self.decimal, exact=True), STATUS.get(st, str(st))]
             if progress and n % 2000 == 0:
                 progress(min(1.0, (t - t0) / span))
 

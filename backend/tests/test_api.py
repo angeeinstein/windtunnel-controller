@@ -621,6 +621,20 @@ def test_export_download_streams_frames_and_every_sample(client):
     assert client.post("/api/export", json=q).status_code == 400
 
 
+def test_every_sample_export_keeps_full_precision(client):
+    """Raw 24-bit counts must not be rounded to 6 digits (6000001 is not 6e+06)."""
+    core = client.app.state.core
+    cid = core.db.define_channel("wing.hx.raw", "Wing raw", "", "node")
+    t0 = 1_700_000_000_000_000
+    vals = [6000001.0, 6000002.0, 0.1, -12.345678901, 1e-7]
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)",
+                             [(cid, t0 + i * 1_000, v, 0) for i, v in enumerate(vals)])
+    q = {"t0": t0, "t1": t0 + 10_000, "include_raw": True, "layout": "samples"}
+    cells = [line.split(",")[-2] for line in client.get("/api/export/download", params=q).text.strip().splitlines()[1:]]
+    assert cells == ["6000001", "6000002", "0.1", "-12.345678901", "1e-07"]
+    assert [float(c) for c in cells] == vals
+
+
 def test_zeroing_and_repair_do_not_clear_each_others_hold(client):
     core = client.app.state.core
     client.post("/api/auth/unlock", json={"pin": "1234"})
