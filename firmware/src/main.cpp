@@ -33,6 +33,7 @@ extern "C" void app_main(void) {
   ota::boot_check();
   registry::self_check();
 
+  link::init();
   sampler::init();
   components::init();
   actuate::init();

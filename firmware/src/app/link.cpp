@@ -365,12 +365,17 @@ std::string id_json(double id) {
 
 }  // namespace
 
-void start(const Provisioning& p) {
-  g_prov = p;
+void init() {
   g_events = xEventGroupCreate();
   g_mu = xSemaphoreCreateMutex();
   g_worker_q = xQueueCreate(8, sizeof(cJSON*));
   g_event_q = xQueueCreate(24, sizeof(std::string*));
+}
+
+void start(const Provisioning& p) {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  g_prov = p;
+  xSemaphoreGive(g_mu);
   if (p.staged) g_staged_deadline = clock::mono_us() + kStagedTimeoutUs;
   xTaskCreatePinnedToCore(worker_task, "link_rx", 8192, nullptr, tasks::kPrioWorker, nullptr, tasks::kCoreNet);
   xTaskCreatePinnedToCore(link_task, "link", 4096, nullptr, tasks::kPrioLink, nullptr, tasks::kCoreNet);

@@ -12,6 +12,9 @@
 
 namespace wt::link {
 
+// Queues and locks. Before sampler::init(): link_tx drains the event queue from its first
+// batch on, long before the network is up (an unprovisioned node waits there for good).
+void init();
 void start(const Provisioning& p);
 
 bool connected();   // WebSocket is open
