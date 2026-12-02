@@ -302,7 +302,9 @@ Shape as in the spec, plus:
   strings), `string` (with `max_len`); `int`/`float` always have `min`, `max`;
 * output channels (`dir: "out"`) have no `nominal_rate_hz`; for inputs it is
   the rate with default params;
-* `actions[].args` use the param shape; actions without args have `"args": []`.
+* `actions[].args` use the param shape; actions without args have `"args": []`;
+  `"still_air": true` marks an action that changes the measurement's zero (the server
+  runs it only with the fan stopped and still air);
 * `catalog_hash` = `"sha256:"` + SHA-256 of the exact `drivers` array bytes as
   sent; treat it as an opaque cache key.
 

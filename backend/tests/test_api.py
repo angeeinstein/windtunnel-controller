@@ -286,3 +286,31 @@ def test_history_serves_as_many_channels_as_live_subscriptions(client):
         c.store.define(Channel(k, k))
     r = client.get("/api/history", params={"ch": ",".join(keys), "t0": 0, "t1": 10, "points": 10}).json()
     assert len(r["series"]) == MAX_SUBSCRIPTIONS
+
+
+def test_node_zero_and_tare_use_the_still_air_interlock(client):
+    """Zero/tare from the Nodes screen are refused while the fan runs and hold it off meanwhile (Codex P1)."""
+    from windtunnel.nodes import TEMPLATES, config_hash
+    from windtunnel.sim.nodes import CATALOG, CATALOG_HASH
+
+    c = client.app.state.core
+    cfg = TEMPLATES["pitot"]["config"]
+    c.hub.catalog_cache[CATALOG_HASH] = CATALOG
+    c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                 ("wt-9", "Pitot", "pitot", "pitot", json.dumps(cfg), config_hash(cfg), CATALOG_HASH))
+    holds: list = []
+
+    async def fake_command(did, op, args=None, timeout=None):
+        holds.append(c.control.hold)
+        return {"ok": True}
+
+    c.hub.command = fake_command
+    sdp = next(x["id"] for x in cfg["components"] if x["driver"] == "sdp8xx")
+    bus = next(x["id"] for x in cfg["components"] if x["driver"] == "i2c_bus")
+    client.post("/api/control/start", json={"mode": "manual"})
+    r = client.post("/api/nodes/wt-9/action", json={"component": sdp, "action": "zero"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "fan_running"
+    assert client.post("/api/nodes/wt-9/action", json={"component": bus, "action": "scan"}).status_code == 200
+    client.post("/api/control/stop")
+    assert client.post("/api/nodes/wt-9/action", json={"component": sdp, "action": "zero"}).status_code == 200
+    assert holds == [None, "Zero on " + sdp] and c.control.hold is None

@@ -110,8 +110,9 @@ std::vector<DriverSpec> build() {
         {"zero",
          {p_int("samples", 1, 1000, 50, "Number of readings to average")},
          "Measure the zero-flow offset and store it on the node; dp is reported minus this "
-         "offset. Only use with no flow."},
-        {"zero_clear", {}, "Remove the stored zero offset"}};
+         "offset. Only use with no flow.",
+         true},
+        {"zero_clear", {}, "Remove the stored zero offset", true}};
     v.push_back(d);
   }
   {
@@ -128,8 +129,9 @@ std::vector<DriverSpec> build() {
     d.actions = {{"tare",
                   {p_int("samples", 1, 1000, 20, "Number of conversions to average")},
                   "Measure and store the zero offset on the node; raw is reported minus this "
-                  "offset"},
-                 {"tare_clear", {}, "Remove the stored zero offset"}};
+                  "offset",
+                  true},
+                 {"tare_clear", {}, "Remove the stored zero offset", true}};
     v.push_back(d);
   }
   {
@@ -293,6 +295,7 @@ std::string build_json() {
         o += ",\"help\":";
         json::append_string(o, a.help);
       }
+      if (a.still_air) o += ",\"still_air\":true";
       o += '}';
     }
     o += "]}";
