@@ -16,6 +16,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
 from .export import FrameWriter, export_channels, file_name, free_path, preview, write_csv
@@ -158,6 +159,27 @@ def history(ch: str, t0: Micros, t1: Micros, points: int = Query(1500, ge=10, le
         else:
             out[key] = [list(r) for r in c.db.history(key, t0, t1, points)]
     return {"t0": t0, "t1": t1, "series": out}
+
+
+@router.get("/stats")
+async def stats(ch: str, t0: Micros, t1: Micros, c: Core = Depends(core)) -> dict:
+    """Exact statistics of every sample in [t0, t1] (the plots only hold bucket means for older
+    data, whose spread is far smaller than the samples' own)."""
+    keys = [k for k in ch.split(",") if k][:MAX_HISTORY_CHANNELS]
+
+    def compute() -> dict:
+        c.writer.flush()  # include the samples still on their way to the database
+        out = {}
+        for key in keys:
+            start = c.store.buffer_start(key)
+            if start is not None and t0 >= start:
+                st = stats_of(c.store.range(key, t0, t1, from_thread=True), (t1 - t0) / US)
+                out[key] = {"n": st.n, "mean": st.mean, "sd": st.sd, "min": st.min, "max": st.max}
+            else:
+                out[key] = c.db.stats(key, t0, t1)
+        return out
+
+    return {"t0": t0, "t1": t1, "stats": await asyncio.to_thread(compute)}
 
 
 def _bucket(rows: list, t0: int, t1: int, points: int) -> list:

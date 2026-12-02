@@ -500,3 +500,18 @@ def test_update_and_repair_wait_for_the_fan_to_stop(client):
         assert r.status_code == 409 and r.json()["error"]["code"] == "tunnel_running"
     client.post("/api/control/stop")
     assert client.post("/api/system/repair").status_code == 200
+
+
+def test_exact_stats_over_stored_samples(client):
+    """The plots hold bucket means for older data; /api/stats gives the samples' real spread."""
+    core = client.app.state.core
+    from windtunnel.channels import Channel
+
+    core.store.define(Channel("test.v", "Test", "m/s", 2, "derived", "Test"))
+    t0 = 1_700_000_000_000_000
+    rows = [(t0 + i * 10_000, (1.0 if i % 2 else -1.0), 0) for i in range(1000)]  # mean 0, sd 1
+    cid = core.db.define_channel("test.v", "Test", "m/s", "derived")
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)", [(cid, *r) for r in rows])
+    st = client.get("/api/stats", params={"ch": "test.v", "t0": t0, "t1": t0 + 10_000_000}).json()["stats"]["test.v"]
+    assert st["n"] == 1000 and abs(st["mean"]) < 1e-9 and abs(st["sd"] - 1.0) < 1e-9
+    assert st["min"] == -1.0 and st["max"] == 1.0

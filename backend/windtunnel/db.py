@@ -191,6 +191,17 @@ class Database:
             "AND st IN (0,1) GROUP BY b ORDER BY b", (bucket, bucket, cid, t0, t1))
         return [(r[0] + bucket // 2, r[1], r[2], r[3]) for r in rows]
 
+    def stats(self, key: str, t0: int, t1: int) -> dict:
+        """Count, mean, standard deviation, min and max of the stored valid values in [t0, t1]."""
+        cid = self._channel_ids.get(key)
+        if cid is None:
+            return {"n": 0, "mean": None, "sd": None, "min": None, "max": None}
+        n, mean, mean2, mn, mx = self.read(
+            "SELECT COUNT(v), AVG(v), AVG(v*v), MIN(v), MAX(v) FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? "
+            "AND st IN (0,1) AND v IS NOT NULL", (cid, t0, t1))[0]
+        sd = math.sqrt(max(0.0, mean2 - mean * mean)) if n else None
+        return {"n": n, "mean": mean, "sd": sd, "min": mn, "max": mx}
+
     def samples(self, keys: list[str], t0: int, t1: int) -> Iterable[tuple[str, int, float | None, int]]:
         ids = {self._channel_ids[k]: k for k in keys if k in self._channel_ids}
         if not ids:
