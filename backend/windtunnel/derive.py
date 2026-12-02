@@ -92,7 +92,7 @@ class Deriver:
         d(Channel("tair", "Air temperature", "°C", 1, "derived", "Flow", color="--temp", max_age_ms=1000,
                   description="Pitot node sensor temperature"), rate_hz=100)
         d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
-                  description="p_amb / (R · T)"), rate_hz=100)
+                  description="100 · p_amb / (R · T): p_amb in hPa, × 100 gives Pa; T in K"), rate_hz=100)
         for key, label, unit, digits, color in (("lift", "Lift", "N", 3, "--lift"), ("drag", "Drag", "N", 3, "--drag"),
                                                 ("moment", "Pitching moment", "N·m", 4, "--moment")):
             d(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500,
