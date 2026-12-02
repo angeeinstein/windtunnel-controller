@@ -67,3 +67,11 @@ def test_reversed_airspeed_stops_the_fan(tmp_path):
     c.start("airspeed")
     c.tick(0.05)
     assert c.mode == "airspeed"
+
+
+def test_reaches_setpoint_without_feedforward():
+    """With feedforward off the integral must work outside the band (Codex P2: settled at 3.3 of 10 m/s)."""
+    plant, ctl = Plant(), AirspeedController(ControllerSettings(feedforward=False))
+    ctl.reset(0.0, 0.0)
+    trace = simulate(10.0, 180, ctl, plant)
+    assert abs(trace[-1] - 10.0) < 0.3, trace[-1]

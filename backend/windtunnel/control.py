@@ -176,7 +176,10 @@ class AirspeedController:
         ff = feedforward(self.sp, c.ff_table) if c.feedforward else 0.0
         u_raw = ff + c.kp * e + self.integ
         at_limit = self.limit_for > 2.0
-        if abs(e) < c.integ_band and not ((u_raw >= 100 and e > 0) or (u_raw <= 0 and e < 0) or (at_limit and e > 0)):
+        # Integral separation (only near the target) relies on the feedforward to get there; without
+        # feedforward the integral must work over the whole range or the error never shrinks.
+        in_band = abs(e) < c.integ_band or not c.feedforward
+        if in_band and not ((u_raw >= 100 and e > 0) or (u_raw <= 0 and e < 0) or (at_limit and e > 0)):
             self.integ = max(-60.0, min(60.0, self.integ + c.ki * e * dt))
         u = max(0.0, min(100.0, ff + c.kp * e + self.integ))
         u = min(u, u_prev + c.slew_up * dt)
