@@ -588,8 +588,10 @@ function Timeline({
     ro.observe(b);
     const S = st.current;
     const tOf = (x: number) => S.t0 + (x / S.w) * (S.t1 - S.t0);
+    let before: [number, number] | null = null;
     const down = (e: PointerEvent) => {
       c.setPointerCapture(e.pointerId);
+      before = S.sel;
       S.drag = tOf(e.offsetX);
       S.sel = [S.drag, S.drag];
       drawRef.current();
@@ -633,7 +635,14 @@ function Timeline({
     c.addEventListener('pointerdown', down);
     c.addEventListener('pointermove', move);
     c.addEventListener('pointerup', up);
-    c.addEventListener('pointercancel', up);
+    // The browser took the touch over to scroll the page (a vertical swipe): no selection.
+    const cancel = () => {
+      if (S.drag === null) return;
+      S.drag = null;
+      S.sel = before;
+      drawRef.current();
+    };
+    c.addEventListener('pointercancel', cancel);
     c.addEventListener('wheel', wheel, { passive: false });
     clearRef.current = () => {
       S.sel = null;
@@ -645,7 +654,7 @@ function Timeline({
       c.removeEventListener('pointerdown', down);
       c.removeEventListener('pointermove', move);
       c.removeEventListener('pointerup', up);
-      c.removeEventListener('pointercancel', up);
+      c.removeEventListener('pointercancel', cancel);
       c.removeEventListener('wheel', wheel);
     };
   }, [clearRef]);
