@@ -37,7 +37,8 @@ def test_start_airspeed_requires_reading(client):
 
 def test_admin_pin_flow(client):
     assert client.put("/api/control/settings", json={"kp": 2}).status_code == 403
-    assert client.post("/api/auth/unlock", json={"pin": "9999"}).status_code == 401
+    for _ in range(10):  # no lockout after wrong PINs (D48)
+        assert client.post("/api/auth/unlock", json={"pin": "9999"}).status_code == 401
     r = client.post("/api/auth/unlock", json={"pin": "1234"})
     assert r.status_code == 200 and r.json()["remaining"] > 500
     assert client.put("/api/control/settings", json={"kp": 2}).json()["kp"] == 2
@@ -515,6 +516,12 @@ def test_exact_stats_over_stored_samples(client):
     st = client.get("/api/stats", params={"ch": "test.v", "t0": t0, "t1": t0 + 10_000_000}).json()["stats"]["test.v"]
     assert st["n"] == 1000 and abs(st["mean"]) < 1e-9 and abs(st["sd"] - 1.0) < 1e-9
     assert st["min"] == -1.0 and st["max"] == 1.0
+    # a small spread on a large offset (raw 24-bit load-cell counts) keeps its precision
+    cid = core.db.define_channel("test.raw", "Raw", "", "node")
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)",
+                             [(cid, t0 + i * 10_000, 8_000_000.0 + (1 if i % 2 else -1), 0) for i in range(1000)])
+    st = client.get("/api/stats", params={"ch": "test.raw", "t0": t0, "t1": t0 + 10_000_000}).json()["stats"]["test.raw"]
+    assert st["mean"] == 8_000_000.0 and abs(st["sd"] - 1.0) < 1e-9
 
 
 def test_two_nodes_adopted_at_once_get_different_aliases(tmp_path):
@@ -565,6 +572,12 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
                            "ch": {"sdp.dp": {"dt": [0, 10_000], "v": [1.0, 2.0], "st": [0, 0]}}})
     assert sess.drops == 0
     assert len(core.store.range(key, 0, now_us() + 10**7)) == 4
+    # A broken dt that dates a sample long before its batch would overwrite stored samples:
+    # dropped and counted, the rest of the batch is kept.
+    hub._ingest(sess, {"t": "data", "t0": now_us(),
+                       "ch": {"sdp.dp": {"dt": [-3_600_000_000, 0], "v": [9.0, 3.0], "st": [0, 0]}}})
+    assert sess.drops == 1
+    assert len(core.store.range(key, 0, now_us() + 10**7)) == 5
 
 
 def test_the_fan_cannot_start_while_an_update_runs(client):
@@ -619,6 +632,23 @@ def test_export_download_streams_frames_and_every_sample(client):
     assert prev["rows"] == 500 and prev["more"] is False
     # an export to the Pi's own disk is never made: POST /export needs a stick
     assert client.post("/api/export", json=q).status_code == 400
+
+
+def test_export_names_the_run_of_every_row(client):
+    """A range over two runs and the time between them: each row names its own run."""
+    core = client.app.state.core
+    cid = core.db.define_channel("test.r", "R", "", "node")
+    t0 = 1_700_000_000_000_000
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)",
+                             [(cid, t0 + i * 100_000, float(i), 0) for i in range(30)])  # 3 s at 10 Hz
+    core.db.conn.executemany("INSERT INTO runs(name, t0, t1) VALUES(?,?,?)",
+                             [("First", t0, t0 + 950_000), ("Second", t0 + 2_000_000, t0 + 2_950_000)])
+    q = {"t0": t0, "t1": t0 + 3_000_000, "include_raw": True}
+    for layout in ("frames", "samples"):
+        header, *lines = client.get("/api/export/download", params={**q, "layout": layout}).text.strip().splitlines()
+        col = header.split(",").index("Run")
+        runs = [line.split(",")[col] for line in lines]
+        assert runs[:10] == ["First"] * 10 and runs[10:20] == [""] * 10 and runs[20:] == ["Second"] * 10, layout
 
 
 def test_every_sample_export_keeps_full_precision(client):

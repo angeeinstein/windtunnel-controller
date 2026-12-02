@@ -18,6 +18,9 @@ from .channels import FUTURE_US, Channel, ChannelStore
 from .clock import now_us
 from .db import Database
 
+LATE_US = 5_000_000  # a batch start older than this: the node clock is off, receive time is used
+PAST_US = 30_000_000  # a sample older than this is not from the batch that just arrived
+
 log = logging.getLogger("windtunnel.nodes")
 
 TEMPLATES: dict[str, dict[str, Any]] = {
@@ -405,7 +408,7 @@ class NodeHub:
         # Guard against an unsynchronised node clock: fall back to receive time. Ahead by more
         # than FUTURE_US already counts (e.g. the Pi's clock stepped back a few seconds and the
         # node has not synced yet): such samples are re-timed, not dropped below.
-        if t0 > now + FUTURE_US or t0 < now - 5_000_000:
+        if t0 > now + FUTURE_US or t0 < now - LATE_US:
             t0 = now
         for name, b in (msg.get("ch") or {}).items():
             key = f"{alias}.{name}"
@@ -418,7 +421,10 @@ class NodeHub:
             samples = []
             for dt, v, st in zip(dts, vs, sts, strict=False):
                 t = t0 + int(dt)
-                if t > now + FUTURE_US:  # a sample from the future would be stored years ahead
+                # From the future it would be stored years ahead; far in the past (a broken dt) it
+                # would overwrite stored samples at the same microsecond. A batch spans well under
+                # a second, so either one is a broken message: dropped and counted.
+                if t > now + FUTURE_US or t < now - PAST_US:
                     s.drops += 1
                     continue
                 samples.append((t, None if v is None else float(v), int(st)))

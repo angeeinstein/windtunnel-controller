@@ -965,7 +965,7 @@ def _writer(body: ExportBody, c: Core) -> tuple[Any, int, int, str]:
     """The CSV writer for an export request, its range and its file name."""
     t0, t1, name = _export_range(body, c)
     cols = export_channels(c.db, t0, t1, body.include_raw)
-    fw = make_writer(body.layout, c.db, cols, body.iso_time, body.decimal, name)
+    fw = make_writer(body.layout, c.db, cols, body.iso_time, body.decimal)
     return fw, t0, t1, file_name(t0, name, body.layout)
 
 
@@ -1053,10 +1053,7 @@ class PinBody(Body):
 
 @router.post("/auth/unlock")
 async def unlock(body: PinBody, response: Response, c: Core = Depends(core)) -> dict:
-    try:
-        token = c.auth.unlock(body.pin)
-    except PermissionError as e:
-        raise fail(429, "too_many", str(e)) from e
+    token = c.auth.unlock(body.pin)
     if not token:
         raise fail(401, "wrong_pin", "Wrong PIN. Try again.")
     response.set_cookie("wt_admin", token, httponly=True, samesite="strict", max_age=24 * 3600)

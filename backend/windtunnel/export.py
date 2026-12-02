@@ -59,10 +59,10 @@ def _fmt(v: float | None, decimal: str, exact: bool = False) -> str:
 
 
 class _Writer:
-    """What both layouts share: columns, number format, and the program (sequence) state."""
+    """What both layouts share: columns, number format, the run and the program (sequence) state."""
 
-    def __init__(self, db: Database, columns: list[dict], iso_time: bool, decimal: str, run_name: str) -> None:
-        self.db, self.columns, self.iso, self.decimal, self.run = db, columns, iso_time, decimal, run_name
+    def __init__(self, db: Database, columns: list[dict], iso_time: bool, decimal: str) -> None:
+        self.db, self.columns, self.iso, self.decimal = db, columns, iso_time, decimal
         self.keys = [c["key"] for c in columns]
         self.sep = ";" if decimal == "," else ","
 
@@ -72,6 +72,23 @@ class _Writer:
         if self.iso:
             cells.append(datetime.fromtimestamp(t / US, UTC).isoformat(timespec="microseconds" if digits > 3 else "milliseconds"))
         return cells
+
+    def _run(self, t0: int, t1: int) -> Callable[[int], str]:
+        """The name of the run a time belongs to ("" between runs); called with times that never
+        go backwards."""
+        runs = [(int(a), int(b), str(n)) for a, b, n in self.db.read(
+            "SELECT t0, COALESCE(t1, ?), name FROM runs WHERE t0 <= ? AND COALESCE(t1, ?) >= ? ORDER BY t0",
+            (t1, t1, t1, t0))]
+        state = {"i": 0}
+
+        def at(t: int) -> str:
+            while state["i"] < len(runs) and runs[state["i"]][1] < t:
+                state["i"] += 1  # that run ended before t
+            if state["i"] < len(runs) and runs[state["i"]][0] <= t:
+                return runs[state["i"]][2]
+            return ""
+
+        return at
 
     def _sequence(self, t0: int, t1: int) -> Callable[[int], dict]:
         """The program state at a time; called with times that never go backwards."""
@@ -103,11 +120,14 @@ class FrameWriter(_Writer):
         return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", *names]
 
     def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
-        seq_at = self._sequence(t0, t1)
+        seq_at, run_at = self._sequence(t0, t1), self._run(t0, t1)
 
         def state_at(frame: int) -> dict:
             """Sequence state for a frame: every step event up to the frame's start applies."""
             return seq_at(frame * FRAME_US)
+
+        def run_of(frame: int) -> str:
+            return run_at(frame * FRAME_US + FRAME_US // 2)
 
         frame = None
         acc: dict[str, list[float]] = {}
@@ -117,19 +137,19 @@ class FrameWriter(_Writer):
             if frame is None:
                 frame = f
             if f != frame:
-                yield self._row(frame, acc, state_at(frame))
+                yield self._row(frame, acc, state_at(frame), run_of(frame))
                 if progress:
                     progress(min(1.0, (t - t0) / span))
                 frame, acc = f, {}
             if v is not None and st in (0, 1):
                 acc.setdefault(key, []).append(v)
         if frame is not None:
-            yield self._row(frame, acc, state_at(frame))
+            yield self._row(frame, acc, state_at(frame), run_of(frame))
 
-    def _row(self, frame: int, acc: dict[str, list[float]], seq: dict) -> list[str]:
+    def _row(self, frame: int, acc: dict[str, list[float]], seq: dict, run: str) -> list[str]:
         t = frame * FRAME_US + FRAME_US // 2
         cells = self._stamp(t, 2)
-        cells += [self.run, seq.get("sequence") or "", str(seq.get("step") or "")]
+        cells += [run, seq.get("sequence") or "", str(seq.get("step") or "")]
         for k in self.keys:
             vals = acc.get(k)
             cells.append(_fmt(sum(vals) / len(vals), self.decimal) if vals else "")
@@ -149,13 +169,13 @@ class SampleWriter(_Writer):
                 "Value", "Status"]
 
     def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
-        seq_at = self._sequence(t0, t1)
+        seq_at, run_at = self._sequence(t0, t1), self._run(t0, t1)
         cols = {c["key"]: c for c in self.columns}
         span = max(1, t1 - t0)
         for n, (key, t, v, st) in enumerate(self.db.samples(self.keys, t0, t1), start=1):
             seq = seq_at(t)
             col = cols[key]
-            yield [*self._stamp(t, 6), self.run, seq.get("sequence") or "", str(seq.get("step") or ""),
+            yield [*self._stamp(t, 6), run_at(t), seq.get("sequence") or "", str(seq.get("step") or ""),
                    col.get("label") or key, key, col.get("unit") or "", _fmt(v, self.decimal, exact=True), STATUS.get(st, str(st))]
             if progress and n % 2000 == 0:
                 progress(min(1.0, (t - t0) / span))
@@ -168,9 +188,9 @@ class SampleWriter(_Writer):
 Writer = FrameWriter | SampleWriter
 
 
-def make_writer(layout: str, db: Database, columns: list[dict], iso_time: bool, decimal: str, run_name: str) -> Writer:
+def make_writer(layout: str, db: Database, columns: list[dict], iso_time: bool, decimal: str) -> Writer:
     cls = SampleWriter if layout == "samples" else FrameWriter
-    return cls(db, columns, iso_time, decimal, run_name)
+    return cls(db, columns, iso_time, decimal)
 
 
 def preview(fw: Writer, t0: int, t1: int, n: int = 3) -> str:

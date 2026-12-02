@@ -38,7 +38,7 @@ def test_export_uses_stored_channels_of_offline_nodes(tmp_path: Path):
     db = Database(path)  # "restart": no live channels at all
     cols = export_channels(db, t0, t0 + US, include_raw=True)
     assert [c["key"] for c in cols] == ["airspeed", "pitot.sdp.dp"]
-    fw = FrameWriter(db, cols, iso_time=False, decimal=".", run_name="")
+    fw = FrameWriter(db, cols, iso_time=False, decimal=".")
     assert fw.header()[-1] == "Differential pressure [Pa]"
     assert list(fw.rows(t0, t0 + US))[0][-2:] == ["8", "42"]
     assert [c["key"] for c in export_channels(db, t0, t0 + US, include_raw=False)] == ["airspeed"]
@@ -208,7 +208,7 @@ def test_last_export_frame_gets_its_own_sequence_step(tmp_path: Path):
     db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,1,0),(?,?,2,0)", (cid, t0 + 10, cid, t0 + 100_010))
     db.event("sequence.step", {"sequence": "S", "step": 1}, t=t0)
     db.event("sequence.step", {"sequence": "S", "step": 2}, t=t0 + 100_000)
-    fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=".", run_name="")
+    fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=".")
     steps = [row[3] for row in fw.rows(t0, t0 + US)]
     assert steps == ["1", "2"]
 
@@ -334,7 +334,7 @@ def test_timestamp_uses_the_decimal_comma(tmp_path: Path):
     cid = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
     t0 = 1_800_000_000 * US
     db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,12.5,0)", (cid, t0 + 10))
-    fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=",", run_name="")
+    fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=",")
     row = next(iter(fw.rows(t0, t0 + US)))
     assert row[0] == "1800000000,05" and row[-1] == "12,5"
 

@@ -313,7 +313,6 @@ class Auth:
     def __init__(self, db: Database, initial_pin: str) -> None:
         self.db = db
         self.sessions: dict[str, float] = {}
-        self.failures: list[float] = []
         if not db.get_setting("admin_pin"):
             self.set_pin(initial_pin)
 
@@ -333,14 +332,9 @@ class Auth:
         return {"length": len(pin), "demo_pin": pin if simulated and pin == self.DEMO_PIN else None}
 
     def check(self, pin: str) -> bool:
-        now = time.monotonic()
-        self.failures = [t for t in self.failures if now - t < 60]
-        if len(self.failures) >= 5:
-            raise PermissionError("Too many attempts. Wait a minute and try again.")
-        ok = hmac.compare_digest(pin.encode(), self.pin.encode())
-        if not ok:
-            self.failures.append(now)
-        return ok
+        # No limit on attempts (D48): anyone with physical access has the Pi and the cabinet's
+        # manual switch anyway; a lockout would only lock out the people at the tunnel.
+        return hmac.compare_digest(pin.encode(), self.pin.encode())
 
     def unlock(self, pin: str) -> str | None:
         if not self.check(pin):
