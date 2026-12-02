@@ -24,10 +24,12 @@ export function DataView() {
   const [runs, reloadRuns] = useLoad(() => api.get('/api/runs'), [runsVersion, openRun]);
   const [storage] = useLoad(() => api.get('/api/storage'));
   const [selection, setSelection] = useState<[number, number] | null>(null);
+  const [view, setView] = useState<View>({ kind: 'all' });
   const clearRef = useRef<() => void>(() => undefined);
   useNow(1000);
 
   const first = storage?.first ? storage.first / 1e6 : null;
+  const [v0, v1] = viewRange(view, first, serverNow());
   const editRun = (r: Run, isNew = false) =>
     openOverlay((close) => <RunDialog close={close} run={r} isNew={isNew} onSaved={reloadRuns} />);
 
@@ -48,15 +50,52 @@ export function DataView() {
         <div className="ph">
           <h2>Recorded history</h2>
           <span className="sp" />
-          <span className="muted" style={{ fontSize: 14 }}>
-            {first ? `${serverNow() - first > 86400 ? dateTime(first) : time(first, false)} – now` : ''}
+          <span className="muted num" style={{ fontSize: 14 }}>
+            {first ? `${v1 - v0 > 86400 ? dateTime(v0) : time(v0, v1 - v0 < 3600)} – ${view.kind === 'range' ? time(v1, v1 - v0 < 3600) : 'now'}` : ''}
           </span>
         </div>
         <div className="pb">
-          <Timeline first={first} runs={runs ?? []} onSelect={setSelection} clearRef={clearRef} />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+            <div className="seg sm" role="group" aria-label="Time shown">
+              {PRESETS.map(([label, v]) => (
+                <button key={label} className={sameView(view, v) ? 'on' : ''} onClick={() => setView(v)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {runs?.length ? (
+              <select
+                aria-label="Show a run"
+                style={{ minHeight: 34, maxWidth: '100%', border: '1px solid var(--line)', borderRadius: 'var(--r-sm)', background: 'var(--panel-2)', padding: '0 10px', fontSize: 14 }}
+                value=""
+                onChange={(e) => {
+                  const r = runs.find((x) => String(x.id) === e.target.value);
+                  if (r) setView(around(r.t0 / 1e6, runEnd(r)));
+                }}
+              >
+                <option value="">Show a run…</option>
+                {runs.slice(0, 50).map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} · {date(r.t0 / 1e6)} {time(r.t0 / 1e6, false)}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            {selection && !(view.kind === 'range' && view.t0 === selection[0] && view.t1 === selection[1]) ? (
+              <button className="btn sm" onClick={() => setView({ kind: 'range', t0: selection[0], t1: selection[1] })}>
+                Zoom to selection
+              </button>
+            ) : null}
+            {view.kind !== 'all' ? (
+              <button className="btn sm" onClick={() => setView(zoomOut(v0, v1, first))}>
+                Zoom out
+              </button>
+            ) : null}
+          </div>
+          <Timeline first={first} view={view} onView={setView} runs={runs ?? []} onSelect={setSelection} clearRef={clearRef} />
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginTop: 10 }}>
             {!selection ? (
-              <span className="muted">Drag across the history to select a time range.</span>
+              <span className="muted">Drag across the history to select a time range. The mouse wheel zooms.</span>
             ) : (
               <>
                 <span className="pill acc num">
@@ -363,15 +402,56 @@ function RunDialog({ close, run, isNew, onSaved }: { close: Close; run: Run; isN
 }
 
 // ---------------------------------------------------------------- timeline
-const TSTEPS = [10, 30, 60, 300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400, 2 * 86400, 7 * 86400];
+const TSTEPS = [1, 2, 5, 10, 30, 60, 300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400, 2 * 86400, 7 * 86400, 30 * 86400];
+const MIN_SPAN = 10; // s: the shortest stretch the timeline zooms to
+
+/** What the timeline shows: everything, a stretch up to now (follows the clock), today, or a
+    fixed range (zoomed, a run, a selection). Times in seconds. */
+type View = { kind: 'all' } | { kind: 'last'; s: number } | { kind: 'today' } | { kind: 'range'; t0: number; t1: number };
+
+const PRESETS: [string, View][] = [
+  ['All', { kind: 'all' }],
+  ['7 days', { kind: 'last', s: 7 * 86400 }],
+  ['Today', { kind: 'today' }],
+  ['1 hour', { kind: 'last', s: 3600 }],
+  ['10 min', { kind: 'last', s: 600 }],
+];
+
+const sameView = (a: View, b: View) => a.kind === b.kind && (a.kind !== 'last' || (b.kind === 'last' && a.s === b.s));
+
+function viewRange(v: View, first: number | null, now: number): [number, number] {
+  if (v.kind === 'range') return [v.t0, Math.max(v.t0 + MIN_SPAN / 10, v.t1)];
+  if (v.kind === 'last') return [now - v.s, now];
+  if (v.kind === 'today') return [new Date(now * 1000).setHours(0, 0, 0, 0) / 1000, now];
+  return [Math.min(first ?? now - 3600, now - MIN_SPAN), now];
+}
+
+/** A run or a selection with a little room on both sides, so its edges show. */
+function around(t0: number, t1: number): View {
+  const pad = Math.max(2, (t1 - t0) * 0.08);
+  return { kind: 'range', t0: t0 - pad, t1: t1 + pad };
+}
+
+function zoomOut(t0: number, t1: number, first: number | null): View {
+  const now = serverNow();
+  const c = (t0 + t1) / 2;
+  const half = (t1 - t0) * 1.5;
+  if (first !== null && c - half <= first && c + half >= now) return { kind: 'all' };
+  const b = Math.min(now, c + half);
+  return { kind: 'range', t0: b - 2 * half, t1: b };
+}
 
 function Timeline({
   first,
+  view,
+  onView,
   runs,
   onSelect,
   clearRef,
 }: {
   first: number | null;
+  view: View;
+  onView: (v: View) => void;
   runs: Run[];
   onSelect: (s: [number, number] | null) => void;
   clearRef: React.MutableRefObject<() => void>;
@@ -382,6 +462,12 @@ function Timeline({
   const theme = useLive((s) => s.display.theme);
   const onSel = useRef(onSelect);
   onSel.current = onSelect;
+  const onViewRef = useRef(onView);
+  onViewRef.current = onView;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const firstRef = useRef(first);
+  firstRef.current = first;
 
   const draw = () => {
     const c = cv.current;
@@ -389,8 +475,8 @@ function Timeline({
     const ctx = c.getContext('2d')!;
     const S = st.current;
     const { w, h } = S;
-    const t0 = S.t0;
-    const t1 = Math.max(S.t0 + 1, serverNow());
+    const [t0, t1] = viewRange(viewRef.current, firstRef.current, serverNow());
+    S.t0 = t0;
     S.t1 = t1;
     const xOf = (t: number) => ((t - t0) / (t1 - t0)) * w;
     ctx.clearRect(0, 0, w, h);
@@ -435,7 +521,7 @@ function Timeline({
     for (let t = Math.ceil((t0 + tz) / step) * step - tz; t < t1; t += step) {
       const x = xOf(t);
       if (x < 16 || x > w - 16) continue;
-      ctx.fillText(step >= 86400 ? date(t).slice(5) : time(t, step < 60), x, ph + 4);
+      ctx.fillText(step >= 86400 ? date(t).slice(5) : step >= 3600 && span > 86400 ? `${date(t).slice(5)} ${time(t, false)}` : time(t, step < 60), x, ph + 4);
     }
     if (S.sel) {
       const a = xOf(Math.min(...S.sel));
@@ -454,17 +540,18 @@ function Timeline({
   useEffect(() => {
     st.current.runs = runs;
     drawRef.current();
-  }, [runs, theme]);
+  }, [runs, theme, view]);
 
-  // overview data, refreshed every 10 s
+  // airspeed for the range shown: loaded when the view changes (a moment after the last wheel
+  // step), and every 10 s while it follows the clock
+  const viewKey = JSON.stringify(view);
   useEffect(() => {
     if (first === null) return;
-    st.current.t0 = first;
     let alive = true;
     const load = () => {
-      const now = serverNow();
+      const [t0, t1] = viewRange(viewRef.current, firstRef.current, serverNow());
       api
-        .get('/api/overview', { query: { t0: Math.floor(first * 1e6), t1: Math.ceil(now * 1e6), points: Math.min(4000, Math.max(50, Math.floor(st.current.w || 800))) } })
+        .get('/api/overview', { query: { t0: Math.max(0, Math.floor(t0 * 1e6)), t1: Math.ceil(t1 * 1e6), points: Math.min(4000, Math.max(50, Math.floor(st.current.w || 800))) } })
         .then((r) => {
           if (!alive) return;
           st.current.data = r.airspeed;
@@ -472,15 +559,17 @@ function Timeline({
         })
         .catch(() => undefined);
     };
-    load();
-    const iv = window.setInterval(load, 10_000);
+    const soon = window.setTimeout(load, 150);
+    const iv = view.kind === 'range' ? undefined : window.setInterval(load, 10_000);
     const iv2 = window.setInterval(() => drawRef.current(), 2000);
     return () => {
       alive = false;
+      window.clearTimeout(soon);
       window.clearInterval(iv);
       window.clearInterval(iv2);
     };
-  }, [first]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [first, viewKey]);
 
   useEffect(() => {
     const c = cv.current!;
@@ -517,10 +606,35 @@ function Timeline({
       drawRef.current();
       onSel.current(S.sel ? [Math.min(...S.sel), Math.max(...S.sel)] : null);
     };
+    // Mouse wheel: zoom around the pointer (pinch on a touchpad sends the same); sideways
+    // scrolling or Shift + wheel moves along the time.
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const now = serverNow();
+      const lo = Math.min(firstRef.current ?? now - 3600, now - MIN_SPAN);
+      const span = S.t1 - S.t0;
+      let t0: number, t1: number;
+      const sideways = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      if (sideways) {
+        const dt = ((e.shiftKey ? e.deltaY : e.deltaX) / S.w) * span;
+        t0 = S.t0 + dt;
+        t1 = S.t1 + dt;
+      } else {
+        const k = Math.exp(e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
+        const at = tOf(e.offsetX);
+        const next = Math.min(Math.max(span * k, MIN_SPAN), (now - lo) * 1.02);
+        t0 = at - (at - S.t0) * (next / span);
+        t1 = t0 + next;
+      }
+      if (t1 > now) [t0, t1] = [t0 - (t1 - now), now];
+      if (t0 < lo) [t0, t1] = [lo, Math.min(now, t1 + (lo - t0))];
+      onViewRef.current(t0 <= lo && t1 >= now - 1 ? { kind: 'all' } : { kind: 'range', t0, t1 });
+    };
     c.addEventListener('pointerdown', down);
     c.addEventListener('pointermove', move);
     c.addEventListener('pointerup', up);
     c.addEventListener('pointercancel', up);
+    c.addEventListener('wheel', wheel, { passive: false });
     clearRef.current = () => {
       S.sel = null;
       drawRef.current();
@@ -532,6 +646,7 @@ function Timeline({
       c.removeEventListener('pointermove', move);
       c.removeEventListener('pointerup', up);
       c.removeEventListener('pointercancel', up);
+      c.removeEventListener('wheel', wheel);
     };
   }, [clearRef]);
 
