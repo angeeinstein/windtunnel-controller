@@ -1,0 +1,412 @@
+"""API tests without simulated nodes (TestClient) plus one node-protocol handshake over the real endpoint."""
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from windtunnel.app import create_app
+from windtunnel.config import Settings
+from windtunnel.provision import make_provisioning_image
+
+
+@pytest.fixture()
+def client(tmp_path: Path):
+    s = Settings(mode="dev", data_dir=tmp_path, port=8765)
+    app = create_app(s, start_sim=False)
+    with TestClient(app) as c:
+        yield c
+
+
+def test_snapshot_and_channels(client):
+    st = client.get("/api/state").json()
+    assert st["t"] == "snapshot" and st["simulated"] is True
+    keys = {c["key"] for c in st["channels"]}
+    assert {"airspeed", "lift", "cl", "fan.output"} <= keys
+    assert st["control"]["mode"] == "stopped"
+
+
+def test_start_airspeed_requires_reading(client):
+    r = client.post("/api/control/start", json={"mode": "airspeed"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "cannot_start"
+    r = client.post("/api/control/start", json={"mode": "manual"})
+    assert r.status_code == 200 and r.json()["mode"] == "manual"
+    assert client.post("/api/control/stop").json()["mode"] == "stopped"
+
+
+def test_admin_pin_flow(client):
+    assert client.put("/api/control/settings", json={"kp": 2}).status_code == 403
+    assert client.post("/api/auth/unlock", json={"pin": "9999"}).status_code == 401
+    r = client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert r.status_code == 200 and r.json()["remaining"] > 500
+    assert client.put("/api/control/settings", json={"kp": 2}).json()["kp"] == 2
+    client.post("/api/auth/lock")
+    assert client.put("/api/control/settings", json={"kp": 3}).status_code == 403
+
+
+def test_runs_and_sequences(client):
+    run = client.post("/api/runs", json={"name": "Test run"}).json()
+    assert run["t1"] is None
+    client.post("/api/runs/end")
+    runs = client.get("/api/runs").json()
+    assert runs[0]["t1"] is not None
+    seqs = client.get("/api/sequences").json()["sequences"]
+    assert len(seqs) == 3
+    bad = client.post("/api/sequences", json={"name": "x", "steps": [{"type": "hold", "v": 99, "dur": 5}]})
+    assert bad.status_code == 400
+
+
+def test_formula_test_and_constants(client):
+    assert client.post("/api/formulas/test", json={"expression": "lift / (q * area)"}).json()["ok"] is True
+    r = client.post("/api/formulas/test", json={"expression": "import os"}).json()
+    assert r["ok"] is False
+    c = client.patch("/api/constants", json={"aoa": 6.5}).json()
+    assert c["aoa"] == 6.5 and abs(c["area"] - 0.03) < 1e-9
+
+
+def test_node_handshake_and_adoption(client):
+    token = client.app.state.core.node_token
+    with client.websocket_connect("/api/nodes/ws") as ws:
+        ws.send_text(json.dumps({"t": "hello", "proto": 1, "device_id": "wt-0123456789ab", "token": token,
+                                 "fw": {"version": "1.0.0"}, "catalog_hash": "sha256:x", "config_hash": ""}))
+        w = json.loads(ws.receive_text())
+        assert w["t"] == "welcome" and w["adopted"] is False and w["need_catalog"] is True
+        nodes = client.get("/api/nodes").json()["nodes"]
+        assert any(n["device_id"] == "wt-0123456789ab" and not n["adopted"] for n in nodes)
+    with client.websocket_connect("/api/nodes/ws") as ws:
+        ws.send_text(json.dumps({"t": "hello", "device_id": "wt-0123456789ab", "token": "wrong"}))
+        with pytest.raises(Exception):  # noqa: B017 - closed with 4401
+            ws.receive_text()
+
+
+def test_ui_ws_snapshot_and_stop(client):
+    client.post("/api/control/start", json={"mode": "manual"})
+    with client.websocket_connect("/api/ui/ws") as ws:
+        snap = json.loads(ws.receive_text())
+        assert snap["t"] == "snapshot"
+        ws.send_text(json.dumps({"t": "stop"}))
+        msg = json.loads(ws.receive_text())
+        assert msg["t"] in ("state", "event")
+    assert client.get("/api/state").json()["control"]["mode"] == "stopped"
+
+
+def test_provisioning_image(tmp_path: Path):
+    out = make_provisioning_image(tmp_path / "p.bin", ssid="windtunnel", psk="secretpass", server="10.42.0.1",
+                                  token="abc", name="Pitot")
+    assert out.stat().st_size == 0x6000
+
+
+def test_config_hash_matches_firmware_reference():
+    """Same canonical form as firmware/test_host/config_hash.py (whole floats as ints, sorted keys)."""
+    import hashlib
+    import json as _json
+
+    from windtunnel.nodes import TEMPLATES, config_hash
+    cfg = {"b": 1.0, "a": [2.5, 3.0], "name": "Kraftwaage ü"}
+    text = '{"a":[2.5,3],"b":1,"name":"Kraftwaage ü"}'
+    assert config_hash(cfg) == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    # Templates must only use drivers/params the firmware catalogue knows.
+    cat = {d["driver"]: d for d in _json.loads((Path(__file__).parents[1] / "windtunnel/sim/catalog.json").read_text())}
+    for tpl in TEMPLATES.values():
+        for comp in tpl["config"]["components"]:
+            d = cat[comp["driver"]]
+            names = {p["name"]: p for p in d["params"]}
+            for k, v in comp.get("params", {}).items():
+                assert k in names, (comp["id"], k)
+                if names[k]["type"] == "enum":
+                    assert v in names[k]["values"], (comp["id"], k, v)
+            assert set(comp.get("pins", {})) <= {p["name"] for p in d["pins"]}
+
+
+def test_usb_list_is_normalised_from_agent_shape(client):
+    """The simulated agent answers like the real one; the API offers the stick for export (Codex P1)."""
+    devs = client.get("/api/usb").json()["devices"]
+    assert devs and devs[0]["present"] is True and devs[0]["device"] == "/dev/sda1"
+    assert devs[0]["size"] == "28.8 GB" and devs[0]["label"] == "DEMO-STICK"
+
+
+def test_export_to_stick_uses_agent_mountpoint(client, tmp_path):
+    import time as _t
+    client.post("/api/runs", json={"name": "r"})
+    _t.sleep(0.3)
+    client.post("/api/runs/end")
+    job = client.post("/api/export", json={"everything": True, "device": "/dev/sda1"}).json()
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "done", j
+    assert client.get("/api/usb").json()["devices"][0]["mounted"] is True
+
+
+def test_ota_sends_a_path_the_node_resolves(client):
+    """The kiosk browser talks to localhost; the node must not get that host (Codex P2)."""
+    c = client.app.state.core
+    sent: list[dict] = []
+    fw_version = "9.9.9"
+
+    async def fake_command(did, op, args=None, timeout=None):
+        sent.append(args)
+        c.hub.sessions[did].hello["fw"]["version"] = fw_version
+        return {}
+
+    class S:
+        hello = {"fw": {"version": "1.0.0"}}
+
+    c.hub.sessions["n1"] = S()
+    c.hub.command = fake_command
+    c.firmware_info = lambda: {"version": fw_version, "app": "node.bin", "sha256": "ab", "size": 10}
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/ota", json={"ids": ["n1"]}, headers={"host": "localhost"}).json()
+    import time as _t
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "done", j
+    assert sent[0]["url"] == "/firmware/9.9.9/node.bin"
+
+
+def test_fan_cannot_start_while_zeroing(client):
+    """Still-air readings (zero, tare) hold the fan off for the whole window (Codex P2)."""
+    c = client.app.state.core
+    c.control.hold = "Zeroing the airspeed"
+    r = client.post("/api/control/start", json={"mode": "manual"})
+    assert r.status_code == 409 and "Zeroing" in r.json()["error"]["message"]
+    assert client.get("/api/state").json()["control"]["hold"] == "Zeroing the airspeed"
+    assert client.post("/api/calibration/zero-airspeed").json()["error"]["code"] == "busy"
+    c.control.hold = None
+    assert client.post("/api/control/start", json={"mode": "manual"}).status_code == 200
+    client.post("/api/control/stop")
+
+
+def test_network_hides_the_ap_passphrase_without_admin(client):
+    """The agent's ap.get includes the passphrase; only the admin may see it (Codex P1)."""
+    net = client.get("/api/system/network").json()
+    assert "psk" not in net["ap"] and net["ap"]["address"] == "10.42.0.1"
+    assert net["saved"] == [{"ssid": "Phone hotspot", "active": False}]
+    assert net["uplink"]["state"] in ("none", "connected", "internet")
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.get("/api/system/network").json()["ap"]["psk"] == "demo-passphrase"
+
+
+def test_ap_change_reports_the_agents_revert_time(client):
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.put("/api/system/ap", json={"ssid": "wt2", "psk": "new-passphrase", "channel": 6}).json()
+    assert r == {"changed": True, "revert_in": 180}
+    assert client.get("/api/system/network").json()["ap"]["pending"]["revert_in"] > 170
+    second = client.put("/api/system/ap", json={"ssid": "wt3", "psk": "new-passphrase", "channel": 6})
+    assert second.status_code == 409 and second.json()["error"]["code"] == "busy"  # nodes are not told
+    assert client.post("/api/system/ap/confirm").json() == {"confirmed": True}
+    assert client.get("/api/system/network").json()["ap"]["pending"] is None
+
+
+def test_update_check_has_the_agents_shape(client):
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.post("/api/system/update/check").json()
+    assert set(r) >= {"behind", "commits", "branch", "commit", "fetch_error"}
+
+
+def test_constants_and_controller_changes_reach_other_screens(client):
+    """Every connected screen gets the new constants and controller settings (Codex P2)."""
+    with client.websocket_connect("/api/ui/ws") as ws:
+        assert json.loads(ws.receive_text())["t"] == "snapshot"
+        client.patch("/api/constants", json={"chord": 0.2})
+        client.post("/api/auth/unlock", json={"pin": "1234"})
+        client.put("/api/control/settings", json={"kp": 2.5})
+        seen = {}
+        for _ in range(200):
+            m = json.loads(ws.receive_text())
+            if m["t"] == "event" and m["kind"] in ("constants.changed", "controller.changed"):
+                seen[m["kind"]] = m["data"]
+                if len(seen) == 2:
+                    break
+    assert seen["constants.changed"]["chord"] == 0.2 and "area" in seen["constants.changed"]
+    assert seen["controller.changed"]["kp"] == 2.5
+
+
+def test_balance_calibration_rejects_a_flat_cell(client):
+    """Same counts for two masses (unloaded cell) would save k = 0 (Codex P2)."""
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.post("/api/calibrations", json={"kind": "balance", "cell": "lift_front", "points": [[100, 0], [100, 1000]]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_points"
+    r = client.post("/api/calibrations", json={"kind": "balance", "cell": "lift_front",
+                                               "points": [[0, 0], [98066.5, 1000]]})
+    assert r.status_code == 200 and abs(r.json()["k"] - 10000) < 1e-6
+
+
+def test_exports_never_overwrite_each_other(tmp_path):
+    from windtunnel.export import free_path
+
+    p = tmp_path / "windtunnel_2027-01-15_0800.csv"
+    assert free_path(p) == p
+    p.write_text("first")
+    assert free_path(p).name == "windtunnel_2027-01-15_0800_2.csv"
+    free_path(p).write_text("second")
+    assert free_path(p).name == "windtunnel_2027-01-15_0800_3.csv"
+    assert p.read_text() == "first"
+
+
+def test_formula_changes_reach_other_screens(client):
+    """Every screen reloads channel metadata when a formula is saved or deleted (Codex P2)."""
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    with client.websocket_connect("/api/ui/ws") as ws:
+        assert json.loads(ws.receive_text())["t"] == "snapshot"
+        client.put("/api/formulas/custom", json={"label": "Force", "unit": "mN", "expression": "2", "digits": 1})
+        client.delete("/api/formulas/custom")
+        keys = []
+        for _ in range(300):
+            m = json.loads(ws.receive_text())
+            if m["t"] == "event" and m["kind"] == "channels.changed":
+                keys.append(m["data"]["key"])
+                if len(keys) >= 2:
+                    break
+    assert keys == ["custom", "custom"]
+
+
+def test_zero_is_refused_with_reverse_flow(client):
+    """With reversed tubing, -10 m/s is flow too (Codex P2)."""
+    from windtunnel.clock import now_us
+
+    c = client.app.state.core
+    c.store.add("airspeed", [(now_us(), -10.0, 0)])
+    r = client.post("/api/calibration/zero-airspeed")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "flow"
+
+
+def test_history_serves_as_many_channels_as_live_subscriptions(client):
+    from windtunnel.channels import Channel
+    from windtunnel.ui_hub import MAX_SUBSCRIPTIONS
+
+    keys = [f"x{i}" for i in range(40)]
+    c = client.app.state.core
+    for k in keys:
+        c.store.define(Channel(k, k))
+    r = client.get("/api/history", params={"ch": ",".join(keys), "t0": 0, "t1": 10, "points": 10}).json()
+    assert len(r["series"]) == MAX_SUBSCRIPTIONS
+
+
+
+def test_provisioning_image_is_private(tmp_path: Path):
+    """The image holds the AP passphrase and the node token: never served, owner-only (review finding)."""
+    from windtunnel.app import Core
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    assert core.settings.firmware_dir not in core.prov_path.parents
+    make_provisioning_image(core.prov_path, ssid="windtunnel", psk="secretpass", server="10.42.0.1", token="t" * 32)
+    assert core.prov_path.stat().st_mode & 0o777 == 0o600
+    assert core.prov_path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_job_following_survives_an_agent_restart(monkeypatch):
+    """An update that restarts the agent must not be reported as failed (review finding)."""
+    import asyncio
+
+    from windtunnel import system as sysmod
+    from windtunnel.system import AgentError, follow_agent_job
+
+    calls = {"n": 0}
+
+    class FlakyAgent:
+        async def call(self, action, args=None, timeout=30.0):
+            calls["n"] += 1
+            if calls["n"] <= 3:
+                raise AgentError("The system agent is not running")
+            if action == "job.log":
+                return {"text": "PLAY RECAP ok\n", "offset": 14, "state": "done"}
+            return {"state": "done", "exit": 0}
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(sysmod.asyncio, "sleep", lambda s: real_sleep(0))
+    lines: list = []
+    assert asyncio.run(follow_agent_job(FlakyAgent(), "j1", lines.append, poll=0)) == 0
+    assert lines == ["PLAY RECAP ok"]
+
+
+def test_snapshot_carries_version_and_jobs(client):
+    with client.websocket_connect("/api/ui/ws") as ws:
+        snap = json.loads(ws.receive_text())
+    assert "backend" in snap["version"] and snap["jobs"] == []
+
+
+def test_firmware_follows_the_pinned_version(tmp_path: Path):
+    """After a rollback to a commit pinning 1.0.0, OTA and flashing use 1.0.0 (review finding)."""
+    from windtunnel.app import Core
+
+    fw = tmp_path / "firmware"
+    for ver in ("1.0.0", "1.1.0"):
+        (fw / ver).mkdir(parents=True)
+        (fw / ver / "app.bin").write_bytes(ver.encode())
+        (fw / ver / "manifest.json").write_text(json.dumps({"version": ver, "app": "app.bin"}))
+    newest = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw), start_sim=False).firmware_info()
+    pinned = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw, firmware_version="1.0.0"),
+                  start_sim=False).firmware_info()
+    missing = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw, firmware_version="2.0.0"),
+                   start_sim=False).firmware_info()
+    assert newest["version"] == "1.1.0" and pinned["version"] == "1.0.0" and missing == {}
+
+
+def test_ap_unchanged_does_not_disturb_the_nodes(client):
+    c = client.app.state.core
+    staged: list = []
+
+    async def fake_wifi(*a, **k):
+        staged.append(a)
+
+    c.nodes_wifi = fake_wifi
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    ap = c.agent.ap
+    r = client.put("/api/system/ap", json={"ssid": ap["ssid"], "psk": ap["psk"], "channel": ap["channel"]}).json()
+    assert r == {"changed": False} and staged == []
+
+
+def test_node_restore_survives_a_backend_restart(tmp_path: Path):
+    """The plan to give the nodes the old network back is stored, not only in memory (Codex P2)."""
+    import asyncio
+    import time as _t
+
+    from windtunnel.app import Core
+
+    async def main():
+        core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+        core.schedule_node_restore("windtunnel", "oldpassphrase", _t.time() + 180)
+        core.ap_restore_task.cancel()  # the backend stops here
+        core2 = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+        got: list = []
+
+        async def fake_wifi(ssid, psk):
+            got.append((ssid, psk))
+
+        core2.nodes_wifi = fake_wifi
+        pending = core2.db.get_setting("ap_rollback")
+        assert pending["ssid"] == "windtunnel"
+        core2.schedule_node_restore(pending["ssid"], pending["psk"], _t.time() + 15)  # due now
+        await asyncio.sleep(0.05)
+        assert got == [("windtunnel", "oldpassphrase")] and core2.db.get_setting("ap_rollback") is None
+        core2.schedule_node_restore("a", "b", _t.time() + 180)
+        core2.cancel_node_restore()
+        assert core2.db.get_setting("ap_rollback") is None
+
+    asyncio.run(main())
+
+
+def test_offline_node_config_is_checked_and_reported_as_saved(client):
+    from windtunnel.nodes import TEMPLATES, config_hash
+    from windtunnel.sim.nodes import CATALOG, CATALOG_HASH
+
+    c = client.app.state.core
+    cfg = TEMPLATES["pitot"]["config"]
+    c.hub.catalog_cache[CATALOG_HASH] = CATALOG
+    c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                 ("wt-7", "Pitot", "pitot", "pitot", json.dumps(cfg), config_hash(cfg), CATALOG_HASH))
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    bad = client.put("/api/nodes/wt-7/config", json={"config": {"components": [{"driver": "sdp8xx"}]}})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_config"
+    ok = client.put("/api/nodes/wt-7/config", json={"config": cfg}).json()
+    assert ok == {"ok": True, "applied": False}
+    assert client.get("/api/nodes").status_code == 200
+    assert client.delete("/api/nodes/wt-7").status_code == 200
+    assert not any(n["device_id"] == "wt-7" for n in client.get("/api/nodes").json()["nodes"])

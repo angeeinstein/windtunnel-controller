@@ -1,0 +1,6 @@
+## Managed components from the Espressif registry (components.espressif.com).
+## Versions are locked in ../dependencies.lock.
+dependencies:
+  idf: ">=5.3,<6.0"
+  espressif/esp_websocket_client: "^1.4.0"
+  espressif/mdns: "^1.8.0"

@@ -1,0 +1,20 @@
+---
+# What the installed backend dependencies were made from (the venv is synced again when
+# this changes): the dependency files, uv and the system Python.
+app_venv_wanted: >-
+  {{ (app_backend_files.results | default([]) | map(attribute='stat.checksum', default='') | join('-'))
+     ~ '-uv' ~ wt_uv_version ~ '-py' ~ ansible_facts['python_version'] }}
+# firmware/VERSION, if it holds a plain version.
+app_firmware_text: "{{ app_firmware_version.content | default('') | b64decode | trim }}"
+app_firmware_pinned: >-
+  {{ app_firmware_text if app_firmware_text is match('^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$') else '' }}
+# The fan's PWM chip number for config.toml.
+# "auto" when the chip is not visible yet (before the restart that loads the overlay):
+# the backend then finds it by its device name at runtime.
+app_pwm_found_chip: "{{ app_pwm_found.stdout_lines | default([]) | select | first | default('') }}"
+app_pwm_chip: >-
+  {{ (wt_fan_pwm_chip | int | string) if wt_fan_pwm_chip != 'auto'
+     else (app_pwm_found_chip if app_pwm_found_chip | length > 0 else '"auto"') }}
+# The real agent on the tunnel; in a demo the backend simulates it unless wt_demo_use_agent.
+app_agent_socket: >-
+  {{ '/run/windtunnel-agent/agent.sock' if (wt_profile == 'tunnel' or wt_demo_use_agent | bool) else '' }}

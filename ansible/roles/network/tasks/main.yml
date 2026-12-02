@@ -1,0 +1,283 @@
+---
+# The tunnel's own Wi-Fi (D18, docs/spec/network-and-time.md): the built-in radio is the
+# access point "windtunnel" at 10.42.0.1/24 with DHCP and DNS (NetworkManager's shared
+# mode), mDNS and NTP. The internet uplink (a second Wi-Fi adapter on a phone hotspot, or
+# USB tethering) needs nothing here: NetworkManager connects saved networks and tethered
+# phones by itself, and the access point is never the default route.
+- name: Install the network packages
+  ansible.builtin.apt:
+    name:
+      - network-manager
+      # NetworkManager's shared mode runs dnsmasq for DHCP and DNS on the access point.
+      - dnsmasq-base
+      - avahi-daemon
+      - iw
+      - nftables
+    state: present
+
+# ---- Wi-Fi country and power saving ------------------------------------------------------
+
+- name: Read the Wi-Fi country (Raspberry Pi)
+  ansible.builtin.command: raspi-config nonint get_wifi_country
+  register: network_country
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: wt_pi
+
+- name: Set the Wi-Fi country (Raspberry Pi)
+  ansible.builtin.command: raspi-config nonint do_wifi_country {{ wt_wifi_country }}
+  when: wt_pi and network_country.stdout | default('') | trim != wt_wifi_country
+  changed_when: true
+
+- name: Keep the Wi-Fi country for each start (other computers)
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/windtunnel-wifi-country.conf
+    content: "options cfg80211 ieee80211_regdom={{ wt_wifi_country }}\n"
+    mode: "0644"
+  when: not wt_pi
+
+# With power saving the Pi's Wi-Fi drops out now and then; nodes would reconnect.
+- name: Keep the Wi-Fi awake
+  ansible.builtin.copy:
+    dest: /etc/NetworkManager/conf.d/windtunnel-wifi-powersave.conf
+    content: |
+      # Managed by the wind tunnel controller (ansible/roles/network).
+      [connection]
+      wifi.powersave = 2
+    mode: "0644"
+  notify: Reload NetworkManager's settings
+
+# ---- Which adapter is the access point ---------------------------------------------------
+
+- name: Find the Wi-Fi adapters
+  ansible.builtin.shell:
+    # One line per adapter: name, MAC address, driver.
+    cmd: |
+      set -o pipefail
+      for dev in /sys/class/net/*; do
+        [ -d "$dev/wireless" ] || [ -d "$dev/phy80211" ] || continue
+        driver="$(readlink -f "$dev/device/driver" 2>/dev/null || true)"
+        echo "$(basename "$dev") $(cat "$dev/address") ${driver##*/}"
+      done
+    executable: /bin/bash
+  register: network_wifi_list
+  changed_when: false
+  check_mode: false
+
+# Named in wt_ap_interface, else the Raspberry Pi's built-in radio (driver brcmfmac),
+# else the first Wi-Fi adapter. The connection is bound to its MAC address, not its name,
+# so a USB stick that happens to be called wlan0 after a restart never becomes the AP.
+- name: Choose the access point's adapter
+  ansible.builtin.set_fact:
+    network_ap: >-
+      {{ (network_wifi_list.stdout_lines | map('split') | selectattr(0, 'equalto', wt_ap_interface) | list
+          if wt_ap_interface else [])
+         + (network_wifi_list.stdout_lines | map('split') | selectattr(2, 'defined')
+            | selectattr(2, 'equalto', 'brcmfmac') | list)
+         + (network_wifi_list.stdout_lines | map('split') | list) }}
+
+- name: Note that there is no Wi-Fi adapter for the access point
+  ansible.builtin.debug:
+    msg: >-
+      This computer has no Wi-Fi adapter{{ ' named ' ~ wt_ap_interface if wt_ap_interface else '' }};
+      the wind tunnel runs without its own Wi-Fi until one is there (then apply again).
+  when: network_ap | length == 0
+
+- name: Set up the access point
+  when: network_ap | length > 0
+  block:
+    # Name and channel: made once from wt_ap_ssid and wt_ap_channel, then changed by the
+    # agent (ap.set from the UI). The passphrase is made by the base role.
+    - name: Make the access point's settings once
+      ansible.builtin.copy:
+        dest: /etc/windtunnel/ap.json
+        content: "{{ {'ssid': wt_ap_ssid, 'channel': wt_ap_channel | int} | to_json }}\n"
+        mode: "0644"
+        force: false
+
+    - name: Read the access point's settings
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/windtunnel/ap.json
+        - /etc/windtunnel/secrets/ap_psk
+      register: network_ap_files
+      no_log: true
+      # A dry run before the first apply: not there yet; stand-ins are taken below.
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    - name: Take the access point's settings
+      ansible.builtin.set_fact:
+        network_ap_settings: >-
+          {{ network_ap_files.results[0].content | default('e30=') | b64decode | from_json }}
+        network_ap_psk: >-
+          {{ (network_ap_files.results[1].content | default('') | b64decode | trim)
+             or ('stand-in for a dry run' if ansible_check_mode else '') }}
+      no_log: true
+
+    - name: Check the access point's settings
+      ansible.builtin.assert:
+        that:
+          - network_ap_psk | length >= 8
+          - (network_ap_settings.channel | default(wt_ap_channel) | int) in range(1, 14)
+        fail_msg: >-
+          /etc/windtunnel/secrets/ap_psk needs at least 8 characters and the channel in
+          /etc/windtunnel/ap.json must be 1 to 13.
+        quiet: true
+
+    - name: Create the access point connection
+      community.general.nmcli:
+        conn_name: wt-ap
+        type: wifi
+        # Bound to the adapter's MAC address instead (see above).
+        ifname: "*"
+        ssid: "{{ network_ap_settings.ssid | default(wt_ap_ssid) }}"
+        wifi:
+          mode: ap
+          band: bg
+          channel: "{{ network_ap_settings.channel | default(wt_ap_channel) | int }}"
+          mac-address: "{{ network_ap[0][1] | upper }}"
+        wifi_sec:
+          key-mgmt: wpa-psk
+          proto: [rsn]
+          pairwise: [ccmp]
+          group: [ccmp]
+          psk: "{{ network_ap_psk }}"
+        method4: shared
+        ip4: "{{ wt_ap_address }}"
+        # Never the default route: updates go through the uplink.
+        never_default4: true
+        method6: disabled
+        autoconnect: true
+        # Wins over any client profile that could use the same adapter.
+        autoconnect_priority: 100
+        state: present
+      no_log: true
+      notify: Restart the access point
+
+    - name: Read the access point's DHCP range
+      ansible.builtin.command: nmcli -g ipv4.shared-dhcp-range connection show wt-ap
+      register: network_dhcp_range
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # 10.42.0.10-250 (network-and-time.md); NetworkManager 1.42 or newer.
+    - name: Set the access point's DHCP range
+      ansible.builtin.command:
+        argv: [nmcli, connection, modify, wt-ap, ipv4.shared-dhcp-range, "{{ wt_ap_dhcp_range }}"]
+      when: network_dhcp_range.rc == 0 and network_dhcp_range.stdout | trim != wt_ap_dhcp_range
+      changed_when: true
+      notify: Restart the access point
+
+    # Devices on the access point find the Pi as "windtunnel" too (not only by mDNS), and
+    # nodes are told where the time server is.
+    - name: Answer the Pi's names on the access point, and point to its time server
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/dnsmasq-shared.d/windtunnel.conf
+        content: |
+          # Managed by the wind tunnel controller (ansible/roles/network).
+          address=/{{ wt_hostname }}/{{ wt_ap_address | regex_replace('/.*$', '') }}
+          address=/{{ wt_hostname }}.local/{{ wt_ap_address | regex_replace('/.*$', '') }}
+          dhcp-option=option:ntp-server,{{ wt_ap_address | regex_replace('/.*$', '') }}
+        mode: "0644"
+      notify: Restart the access point
+
+    - name: Read what the access point's adapter does now
+      ansible.builtin.command:
+        argv: [nmcli, -g, GENERAL.CONNECTION, device, show, "{{ network_ap[0][0] }}"]
+      register: network_ap_now
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Not while the adapter is a client (e.g. Wi-Fi set in Raspberry Pi Imager, perhaps the
+    # internet this apply downloads through): that connection would drop mid-run. The access
+    # point has the higher priority and takes the adapter at the next start.
+    - name: Start the access point now
+      ansible.builtin.command: nmcli --wait 30 connection up wt-ap
+      when:
+        - not ansible_check_mode
+        - network_ap_now.stdout | trim in ['', '--']
+      changed_when: true
+      failed_when: false
+
+    - name: Note that the access point starts after a restart
+      ansible.builtin.debug:
+        msg: >-
+          {{ network_ap[0][0] }} is connected to the Wi-Fi network "{{ network_ap_now.stdout | trim }}".
+          The built-in Wi-Fi becomes the tunnel's access point at the next restart and then no
+          longer joins that network: for internet use a USB Wi-Fi stick or USB tethering.
+      when: network_ap_now.stdout | trim not in ['', '--', 'wt-ap']
+
+# ---- No internet for the access point's devices (unless wt_ap_share_internet) -----------
+#
+# NetworkManager's shared mode forwards and translates (NAT) the access point's traffic to
+# whichever uplink has the default route. A table of our own drops that forwarding unless
+# sharing is wanted; it lives beside NetworkManager's rules and is loaded at every start.
+- name: Create the directory for the network rules
+  ansible.builtin.file:
+    path: /etc/windtunnel/nftables
+    state: directory
+    mode: "0755"
+
+- name: Write the access point's forwarding rules
+  ansible.builtin.template:
+    src: ap-forward.nft.j2
+    dest: /etc/windtunnel/nftables/ap-forward.nft
+    mode: "0644"
+  notify: Load the access point's forwarding rules
+
+- name: Install the unit that loads them
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/windtunnel-ap-forward.service
+    content: |
+      # Managed by the wind tunnel controller (ansible/roles/network).
+      [Unit]
+      Description=Wind tunnel: access point forwarding rules (wt_ap_share_internet)
+      After=NetworkManager.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f /etc/windtunnel/nftables/ap-forward.nft
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  notify: Load the access point's forwarding rules
+  register: network_forward_unit
+
+- name: Load the forwarding rules at every start
+  ansible.builtin.systemd_service:
+    name: windtunnel-ap-forward
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not (ansible_check_mode and network_forward_unit is changed)
+
+# ---- Names: windtunnel.local -------------------------------------------------------------
+
+- name: Advertise the UI via mDNS (windtunnel.local)
+  ansible.builtin.copy:
+    dest: /etc/avahi/services/windtunnel.service
+    content: |
+      <?xml version="1.0" standalone='no'?>
+      <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+      <!-- Managed by the wind tunnel controller (ansible/roles/network). -->
+      <service-group>
+        <name replace-wildcards="yes">Wind tunnel on %h</name>
+        <service>
+          <type>_http._tcp</type>
+          <port>80</port>
+        </service>
+      </service-group>
+    mode: "0644"
+
+- name: Start avahi at boot
+  ansible.builtin.systemd_service:
+    name: avahi-daemon
+    enabled: true
+    state: started
+  when: not ansible_check_mode

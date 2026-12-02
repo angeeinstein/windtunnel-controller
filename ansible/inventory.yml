@@ -1,0 +1,6 @@
+---
+# The playbook runs on the machine itself (the Pi, or the demo container).
+all:
+  hosts:
+    windtunnel:
+      ansible_connection: local

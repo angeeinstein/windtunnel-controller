@@ -1,0 +1,253 @@
+"""Channels: the unit for every measured, computed or commanded value (spec backend §5).
+
+The ChannelStore keeps the latest sample, a full-rate ring buffer of the last hour and
+running statistics per channel, and fans new samples out to subscribers.
+"""
+
+from __future__ import annotations
+
+import math
+from array import array
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from enum import IntEnum
+
+from .clock import US, now_us
+
+
+class St(IntEnum):
+    OK = 0
+    SIMULATED = 1
+    TIMEOUT = 2
+    SENSOR_ERROR = 3
+    OUT_OF_RANGE = 4
+    SATURATED = 5
+    STALE = 6
+    NOT_COMPUTABLE = 7
+
+
+VALID = (St.OK, St.SIMULATED)
+
+
+def is_valid(st: int) -> bool:
+    return st in VALID
+
+
+@dataclass
+class Channel:
+    key: str
+    label: str
+    unit: str = ""
+    digits: int = 2
+    kind: str = "node"  # node | source | derived | formula | system
+    group: str = "Raw"
+    origin: dict = field(default_factory=dict)
+    max_age_ms: int = 500
+    color: str = ""
+    description: str = ""
+
+    def meta(self) -> dict:
+        return {
+            "key": self.key, "label": self.label, "unit": self.unit, "digits": self.digits,
+            "kind": self.kind, "group": self.group, "origin": self.origin, "color": self.color,
+            "description": self.description, "max_age_ms": self.max_age_ms,
+        }
+
+
+Sample = tuple[int, float | None, int]  # (t_us, value or None, status)
+
+
+class Ring:
+    """Fixed-capacity ring buffer of samples using compact arrays."""
+
+    def __init__(self, capacity: int) -> None:
+        self.cap = capacity
+        self.t = array("q", bytes(8 * capacity))
+        self.v = array("d", bytes(8 * capacity))
+        self.s = array("b", bytes(capacity))
+        self.start = 0
+        self.n = 0
+
+    def push(self, t: int, v: float | None, st: int) -> None:
+        if self.n < self.cap:
+            i = (self.start + self.n) % self.cap
+            self.n += 1
+        else:
+            i = self.start
+            self.start = (self.start + 1) % self.cap
+        self.t[i] = t
+        self.v[i] = math.nan if v is None else v
+        self.s[i] = st
+
+    def _idx(self, j: int) -> int:
+        return (self.start + j) % self.cap
+
+    def time_at(self, j: int) -> int:
+        return self.t[self._idx(j)]
+
+    def lower(self, t: int) -> int:
+        lo, hi = 0, self.n
+        while lo < hi:
+            m = (lo + hi) // 2
+            if self.t[self._idx(m)] < t:
+                lo = m + 1
+            else:
+                hi = m
+        return lo
+
+    def iter_range(self, t0: int, t1: int) -> Iterable[Sample]:
+        j = self.lower(t0)
+        while j < self.n:
+            i = self._idx(j)
+            t = self.t[i]
+            if t > t1:
+                break
+            v = self.v[i]
+            yield t, (None if math.isnan(v) else v), self.s[i]
+            j += 1
+
+    def first_time(self) -> int | None:
+        return self.t[self.start] if self.n else None
+
+
+@dataclass
+class Stats:
+    n: int
+    mean: float | None
+    sd: float | None
+    min: float | None
+    max: float | None
+    rate_hz: float
+
+    def as_dict(self) -> dict:
+        return {"n": self.n, "mean": self.mean, "sd": self.sd, "min": self.min, "max": self.max,
+                "rate": self.rate_hz}
+
+
+def stats_of(samples: Iterable[Sample], window_s: float) -> Stats:
+    n = 0
+    s = s2 = 0.0
+    mn, mx = math.inf, -math.inf
+    total = 0
+    for _t, v, st in samples:
+        total += 1
+        if v is None or not is_valid(st):
+            continue
+        n += 1
+        s += v
+        s2 += v * v
+        mn = min(mn, v)
+        mx = max(mx, v)
+    if not n:
+        return Stats(0, None, None, None, None, total / window_s if window_s else 0.0)
+    mean = s / n
+    sd = math.sqrt(max(0.0, s2 / n - mean * mean))
+    return Stats(n, mean, sd, mn, mx, total / window_s if window_s else 0.0)
+
+
+Subscriber = Callable[[Channel, list[Sample]], None]
+
+
+FUTURE_US = 1_000_000  # a sample more than 1 s ahead of the clock is not live data
+
+
+class ChannelStore:
+    """In-memory live data for all channels."""
+
+    def __init__(self, buffer_seconds: int = 3600, max_rate_hz: int = 20) -> None:
+        self.channels: dict[str, Channel] = {}
+        self.latest: dict[str, Sample] = {}
+        self.rings: dict[str, Ring] = {}
+        self._subs: list[Subscriber] = []
+        self._cap = buffer_seconds * max_rate_hz
+        self._channel_listeners: list[Callable[[Channel], None]] = []
+
+    # --- channel registry -------------------------------------------------
+    def define(self, ch: Channel, capacity_s: int | None = None, rate_hz: int | None = None) -> Channel:
+        existing = self.channels.get(ch.key)
+        if existing:
+            before = existing.meta()
+            existing.label, existing.unit, existing.digits = ch.label, ch.unit, ch.digits
+            existing.kind, existing.group, existing.origin = ch.kind, ch.group, ch.origin
+            existing.max_age_ms, existing.color, existing.description = ch.max_age_ms, ch.color, ch.description
+            if existing.meta() != before:  # e.g. a formula's unit was edited: the stored metadata follows
+                for fn in self._channel_listeners:
+                    fn(existing)
+            return existing
+        self.channels[ch.key] = ch
+        cap = self._cap if rate_hz is None else max(1000, (capacity_s or 3600) * rate_hz)
+        self.rings[ch.key] = Ring(cap)
+        for fn in self._channel_listeners:
+            fn(ch)
+        return ch
+
+    def reset_live(self) -> None:
+        """Forget the live buffers after the wall clock jumped back: their samples now lie in the
+        future, would stay "fresh" and break the time order of the rings. Stored data is kept."""
+        for key, ring in self.rings.items():
+            self.rings[key] = Ring(ring.cap)
+        self.latest.clear()
+
+    def remove(self, key: str) -> None:
+        self.channels.pop(key, None)
+        self.latest.pop(key, None)
+        self.rings.pop(key, None)
+
+    def on_channel(self, fn: Callable[[Channel], None]) -> None:
+        self._channel_listeners.append(fn)
+
+    def subscribe(self, fn: Subscriber) -> None:
+        self._subs.append(fn)
+
+    # --- data -------------------------------------------------------------
+    def add(self, key: str, samples: list[Sample]) -> None:
+        ch = self.channels.get(key)
+        if ch is None or not samples:
+            return
+        # NaN/inf is a sensor error everywhere: in the ring, in `latest` and for every subscriber
+        # (the controller reads `latest`; min(100, nan) would be 100 % fan).
+        samples = [(t, None, int(St.SENSOR_ERROR)) if v is not None and not math.isfinite(v) else (t, v, st)
+                   for t, v, st in samples]
+        ring = self.rings[key]
+        for t, v, st in samples:
+            ring.push(t, v, st)
+        last = samples[-1]
+        prev = self.latest.get(key)
+        if prev is None or last[0] >= prev[0] or prev[0] > now_us() + FUTURE_US:
+            self.latest[key] = last
+        for fn in self._subs:
+            fn(ch, samples)
+
+    def add_one(self, key: str, value: float | None, st: int = 0, t: int | None = None) -> None:
+        self.add(key, [(t if t is not None else now_us(), value, st)])
+
+    def current(self, key: str, now: int | None = None) -> Sample | None:
+        """Latest sample if it is fresh (younger than max_age_ms) and valid, else None."""
+        ch = self.channels.get(key)
+        s = self.latest.get(key)
+        if ch is None or s is None:
+            return None
+        now = now if now is not None else now_us()
+        age = now - s[0]
+        if age > ch.max_age_ms * 1000 or age < -FUTURE_US or s[1] is None or not is_valid(s[2]):
+            return None
+        return s
+
+    def value(self, key: str, now: int | None = None) -> float | None:
+        s = self.current(key, now)
+        return None if s is None else s[1]
+
+    def stats(self, key: str, window_s: float = 5.0, t_end: int | None = None) -> Stats:
+        ring = self.rings.get(key)
+        if ring is None:
+            return Stats(0, None, None, None, None, 0.0)
+        t1 = t_end if t_end is not None else now_us()
+        return stats_of(ring.iter_range(t1 - int(window_s * US), t1), window_s)
+
+    def range(self, key: str, t0: int, t1: int) -> list[Sample]:
+        ring = self.rings.get(key)
+        return list(ring.iter_range(t0, t1)) if ring else []
+
+    def buffer_start(self, key: str) -> int | None:
+        ring = self.rings.get(key)
+        return ring.first_time() if ring else None

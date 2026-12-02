@@ -1,0 +1,9 @@
+# Managed by the wind tunnel controller (ansible/roles/kiosk; wt_kiosk: false gives the
+# normal desktop back). labwc runs this instead of the desktop's own autostart, so there
+# is no panel and no screen blanking: the touchscreen shows only the wind tunnel UI.
+{% if wt_kiosk_keyboard | bool %}
+# On-screen keyboard: opens when a text field gets the focus (Chromium below asks for it).
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+squeekboard &
+{% endif %}
+/opt/windtunnel/bin/kiosk {{ wt_kiosk_url }} &

@@ -1,0 +1,150 @@
+/* Small typed fetch wrapper. Paths, path/query parameters and request bodies are checked against
+   the generated OpenAPI types (schema.d.ts, `npm run gen:api`); response types come from
+   ResponseMap below because the backend returns untyped dicts. */
+import type { paths } from './schema';
+import type * as M from './models';
+
+type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
+type Op<P extends keyof paths, Me extends Method> = NonNullable<paths[P][Me]>;
+export type PathsFor<Me extends Method> = {
+  [P in keyof paths]: [Op<P, Me>] extends [never] ? never : P;
+}[keyof paths];
+
+type JsonBody<O> = O extends { requestBody: { content: { 'application/json': infer B } } } ? B : never;
+type PathParams<O> = O extends { parameters: { path: infer PP } } ? PP : never;
+type QueryParams<O> = O extends { parameters: { query: infer Q } } ? Q : never;
+
+type Opts<O> = ([JsonBody<O>] extends [never] ? { body?: undefined } : { body: JsonBody<O> }) &
+  ([PathParams<O>] extends [never] ? { path?: undefined } : { path: PathParams<O> }) &
+  ([QueryParams<O>] extends [never] ? { query?: undefined } : { query: QueryParams<O> });
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+type Args<O> = {} extends Opts<O> ? [opts?: Opts<O>] : [opts: Opts<O>];
+
+/** What each endpoint returns (backend/windtunnel/api.py). */
+interface ResponseMap {
+  'get /api/state': import('./ws').SnapshotMsg;
+  'post /api/control/start': M.ControlState;
+  'post /api/control/stop': M.ControlState;
+  'put /api/control/target': M.ControlState;
+  'put /api/control/mode': M.ControlState;
+  'get /api/control/settings': M.ControllerSettings;
+  'put /api/control/settings': M.ControllerSettings;
+  'get /api/channels': M.ChannelMeta[];
+  'get /api/history': M.HistoryResponse;
+  'get /api/storage': M.Storage;
+  'get /api/overview': { airspeed: M.Bucket[] };
+  'get /api/runs': M.Run[];
+  'post /api/runs': M.Run;
+  'post /api/runs/end': { ended: M.Run | null };
+  'patch /api/runs/{run_id}': M.Run;
+  'get /api/constants': M.Constants;
+  'patch /api/constants': M.Constants;
+  'get /api/formulas': M.FormulasResponse;
+  'post /api/formulas/test': M.FormulaTestResult;
+  'put /api/formulas/{key}': M.FormulasResponse;
+  'delete /api/formulas/{key}': M.FormulasResponse;
+  'get /api/calibrations': M.CalibrationsResponse;
+  'post /api/calibrations': { coeffs?: number[]; residuals?: number[]; k?: number };
+  'post /api/calibration/zero-airspeed': { zero_offset: number };
+  'post /api/calibration/tare-balance': { tare: Record<string, number> };
+  'post /api/calibration/capture': { mean: number; sd: number; n: number };
+  'get /api/sequences': { sequences: M.Sequence[]; status: M.SequenceStatus | null };
+  'post /api/sequences': M.Sequence;
+  'put /api/sequences/{seq_id}': M.Sequence;
+  'get /api/nodes': M.NodesResponse;
+  'get /api/nodes/{device_id}/catalog': { drivers: M.DriverDesc[] };
+  'post /api/nodes/ota': M.Job;
+  'get /api/serial-ports': { ports: M.SerialPort[] };
+  'put /api/nodes/{device_id}/config': { ok: boolean; applied: boolean };
+  'post /api/nodes/flash': M.Job;
+  'get /api/system': M.SystemInfo;
+  'post /api/system/update/check': M.UpdateInfo;
+  'post /api/system/update/install': M.Job;
+  'post /api/system/rollback': M.Job;
+  'post /api/system/repair': M.Job;
+  'get /api/system/network': M.NetworkInfo;
+  'put /api/system/ap': { changed: boolean; revert_in?: number };
+  'post /api/system/uplink': { saved: boolean; connected: boolean; message: string };
+  'get /api/display': M.Display;
+  'put /api/display': M.Display;
+  'get /api/usb': { devices: M.UsbDevice[] };
+  'post /api/usb/simulate-insert': { devices: M.UsbDevice[] };
+  'post /api/export/preview': M.ExportPreview;
+  'post /api/export': M.Job;
+  'post /api/auth/unlock': { remaining: number };
+  'post /api/auth/lock': { remaining: number };
+  'get /api/auth/status': { remaining: number };
+  'get /api/jobs': M.Job[];
+  'get /api/jobs/{job_id}': M.Job;
+}
+
+type Res<Me extends Method, P> = `${Me} ${P & string}` extends keyof ResponseMap
+  ? ResponseMap[`${Me} ${P & string}`]
+  : Record<string, unknown>;
+
+export class ApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+  constructor(message: string, code: string, status: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/** Message for any thrown value, for toasts. */
+export function errorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+async function request(method: Method, path: string, opts?: { body?: unknown; path?: object; query?: object }): Promise<unknown> {
+  let url = path;
+  if (opts?.path) {
+    for (const [k, v] of Object.entries(opts.path)) url = url.replace(`{${k}}`, encodeURIComponent(String(v)));
+  }
+  if (opts?.query) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts.query)) if (v !== undefined && v !== null) q.set(k, String(v));
+    const s = q.toString();
+    if (s) url += `?${s}`;
+  }
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: method.toUpperCase(),
+      credentials: 'same-origin',
+      headers: opts?.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch {
+    throw new ApiError('Cannot reach the tunnel computer. Check the connection and try again.', 'network', 0);
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new ApiError(err?.message || `Request failed (${res.status})`, err?.code || 'http', res.status);
+  }
+  return data;
+}
+
+function bind<Me extends Method>(method: Me) {
+  return <P extends PathsFor<Me>>(path: P, ...args: Args<Op<P, Me>>): Promise<Res<Me, P>> =>
+    request(method, path as string, args[0] as never) as Promise<Res<Me, P>>;
+}
+
+export const api = {
+  get: bind('get'),
+  post: bind('post'),
+  put: bind('put'),
+  patch: bind('patch'),
+  delete: bind('delete'),
+};

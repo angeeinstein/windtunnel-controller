@@ -1,0 +1,24 @@
+---
+# Read again without dropping a connection; connections take it when they next start.
+- name: Reload NetworkManager's settings
+  ansible.builtin.command: nmcli general reload conf
+  changed_when: true
+  failed_when: false
+
+# A changed connection and its DNS settings are read when the access point starts: it is
+# started again only when it is on (nodes are away a few seconds and reconnect).
+- name: Restart the access point
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail &&
+      if nmcli -t -f NAME connection show --active | grep -qx wt-ap;
+      then nmcli connection up wt-ap; fi
+    executable: /bin/bash
+  changed_when: true
+
+- name: Load the access point's forwarding rules
+  ansible.builtin.systemd_service:
+    name: windtunnel-ap-forward
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode

@@ -1,0 +1,188 @@
+/* UI WebSocket: connect, reconnect with backoff, dispatch messages into the store and the
+   series buffers, keep the plot subscriptions. */
+import { api } from '../api/client';
+import type { Job } from '../api/models';
+import type { ClientMsg, ServerMsg } from '../api/ws';
+import { emitEvent, live, setChannels, setConn, setLive } from './live';
+import { seriesStore } from './series';
+
+const BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
+
+class Connection {
+  private ws: WebSocket | null = null;
+  private attempt = 0;
+  private timer: number | undefined;
+  private pingTimer: number | undefined;
+  private subs: string[] = [];
+  private started = false;
+  private channelTimer = 0;
+  private version: string | null = null;
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    this.connect();
+    this.pingTimer = window.setInterval(() => this.send({ t: 'ping' }), 10_000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (!this.ws || this.ws.readyState > 1)) this.reconnectNow();
+    });
+  }
+
+  stop(): void {
+    this.started = false;
+    window.clearTimeout(this.timer);
+    window.clearInterval(this.pingTimer);
+    this.ws?.close();
+  }
+
+  /** Reconnect at once, e.g. after admin unlock so the server sees the new session cookie. */
+  reconnectNow(): void {
+    window.clearTimeout(this.timer);
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
+      old.onclose = null;
+      old.close();
+      // As on any lost connection: close the live blocks, so samples missed while reconnecting
+      // count as uncovered and are fetched from history.
+      seriesStore.connectionLost();
+    }
+    this.attempt = 0;
+    this.connect();
+  }
+
+  send(msg: ClientMsg): boolean {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    }
+    return false;
+  }
+
+  setSubscriptions(keys: string[]): void {
+    this.subs = keys;
+    this.send({ t: 'subscribe', channels: keys });
+  }
+
+  private connect(): void {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/api/ui/ws`);
+    this.ws = ws;
+    if (live().conn !== 'open') setConn('connecting');
+    ws.onopen = () => {
+      this.attempt = 0;
+    };
+    ws.onmessage = (ev) => {
+      let msg: ServerMsg;
+      try {
+        msg = JSON.parse(ev.data as string) as ServerMsg;
+      } catch {
+        return;
+      }
+      this.onMessage(msg);
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      setConn('closed');
+      seriesStore.connectionLost();
+      if (!this.started) return;
+      const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
+      this.attempt++;
+      this.timer = window.setTimeout(() => this.connect(), delay);
+    };
+    ws.onerror = () => ws.close();
+  }
+
+  private onMessage(msg: ServerMsg): void {
+    switch (msg.t) {
+      case 'snapshot': {
+        // The backend was updated (the kiosk has no reload button): load the new frontend.
+        const version = JSON.stringify(msg.version);
+        if (this.version !== null && this.version !== version) {
+          location.reload();
+          return;
+        }
+        this.version = version;
+        setChannels(msg.channels);
+        setConn('open');
+        setLive({
+          ready: true,
+          clockOffset: msg.server_time / 1000 - Date.now(),
+          mode: msg.mode,
+          simulated: msg.simulated,
+          values: msg.values,
+          control: msg.control,
+          controller: msg.controller,
+          nodes: msg.nodes,
+          run: msg.run,
+          sequence: msg.sequence,
+          constants: msg.constants,
+          display: msg.display,
+          system: msg.system,
+          adminUntil: msg.admin_remaining > 0 ? Date.now() + msg.admin_remaining * 1000 : 0,
+          // Jobs as the backend knows them now: one that ended with a backend restart is gone.
+          jobs: Object.fromEntries(msg.jobs.map((j) => [j.id, j])),
+        });
+        seriesStore.connectionOpened();
+        this.send({ t: 'subscribe', channels: this.subs });
+        break;
+      }
+      case 'state': {
+        const patch: Parameters<typeof setLive>[0] = {
+          values: msg.values,
+          control: msg.control,
+          sequence: msg.sequence,
+          clockOffset: msg.server_time / 1000 - Date.now(),
+        };
+        if (msg.nodes) patch.nodes = msg.nodes;
+        if ('run' in msg) patch.run = msg.run ?? null;
+        if (msg.system) patch.system = msg.system;
+        if (msg.admin_remaining !== null && msg.admin_remaining !== undefined) {
+          patch.adminUntil = msg.admin_remaining > 0 ? Date.now() + msg.admin_remaining * 1000 : 0;
+        }
+        setLive(patch);
+        break;
+      }
+      case 'samples':
+        seriesStore.appendLive(msg.ch);
+        break;
+      case 'event':
+        this.onEvent(msg.kind, msg.data);
+        break;
+      case 'pong':
+        break;
+    }
+  }
+
+  private onEvent(kind: string, data: Record<string, unknown>): void {
+    if (kind === 'job.update') {
+      const job = data as unknown as Job;
+      setLive((s) => ({ jobs: { ...s.jobs, [job.id]: job } }));
+    } else if (kind === 'display.changed') {
+      setLive({ display: data as never });
+    } else if (kind === 'channels.changed') {
+      // A channel appeared, changed (e.g. a formula's unit) or was removed: reload the metadata,
+      // once for a burst of changes (a node defines several channels at a time).
+      window.clearTimeout(this.channelTimer);
+      this.channelTimer = window.setTimeout(() => void api.get('/api/channels').then(setChannels).catch(() => undefined), 200);
+    } else if (kind === 'clock.changed') {
+      seriesStore.clockChanged();
+    } else if (kind === 'constants.changed') {
+      setLive({ constants: data as never });
+    } else if (kind === 'controller.changed') {
+      setLive({ controller: data as never });
+    } else if (kind === 'run.started' || kind === 'run.ended') {
+      setLive((s) => ({ runsVersion: s.runsVersion + 1 }));
+      void api
+        .get('/api/runs')
+        .then((rs) => setLive({ run: rs.find((r) => r.t1 === null) ?? null }))
+        .catch(() => undefined);
+    }
+    emitEvent(kind, data);
+  }
+}
+
+export const connection = new Connection();
+
+seriesStore.onSubscriptions = (keys) => connection.setSubscriptions(keys);

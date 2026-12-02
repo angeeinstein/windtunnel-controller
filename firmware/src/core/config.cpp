@@ -1,0 +1,467 @@
+#include "config.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <set>
+
+#include "board.hpp"
+
+namespace wt {
+namespace {
+
+const ParamValue& lookup(const Params& p, const char* name) {
+  static const ParamValue empty;
+  auto it = p.values.find(name);
+  return it == p.values.end() ? empty : it->second;
+}
+
+bool is_integer(double v) { return std::isfinite(v) && v == std::floor(v); }
+
+std::string fmt_num(double v) {
+  char b[32];
+  if (is_integer(v) && std::fabs(v) < 1e15)
+    std::snprintf(b, sizeof b, "%.0f", v);
+  else
+    std::snprintf(b, sizeof b, "%g", v);
+  return b;
+}
+
+// Parses one value against its spec. Returns "" or an error message.
+std::string parse_value(const ParamSpec& s, const cJSON* v, ParamValue* out) {
+  switch (s.type) {
+    case ParamType::Int:
+    case ParamType::Float: {
+      if (!cJSON_IsNumber(v)) return "must be a number";
+      double d = v->valuedouble;
+      if (s.type == ParamType::Int && !is_integer(d)) return "must be a whole number";
+      if (d < s.min || d > s.max)
+        return "must be between " + fmt_num(s.min) + " and " + fmt_num(s.max);
+      out->num = d;
+      return "";
+    }
+    case ParamType::Bool:
+      if (!cJSON_IsBool(v)) return "must be true or false";
+      out->num = cJSON_IsTrue(v) ? 1 : 0;
+      return "";
+    case ParamType::Enum:
+      if (s.is_string_enum()) {
+        if (cJSON_IsString(v)) {
+          for (const auto& sv : s.str_values) {
+            if (sv == v->valuestring) {
+              out->str = sv;
+              return "";
+            }
+          }
+        }
+        std::string allowed;
+        for (const auto& sv : s.str_values) allowed += (allowed.empty() ? "" : ", ") + sv;
+        return "must be one of: " + allowed;
+      } else {
+        if (cJSON_IsNumber(v)) {
+          for (double ev : s.values) {
+            if (ev == v->valuedouble) {
+              out->num = ev;
+              return "";
+            }
+          }
+        }
+        std::string allowed;
+        for (double ev : s.values) allowed += (allowed.empty() ? "" : ", ") + fmt_num(ev);
+        return "must be one of: " + allowed;
+      }
+    case ParamType::String:
+      if (!cJSON_IsString(v)) return "must be a string";
+      if (std::strlen(v->valuestring) > s.max_len)
+        return "must be at most " + std::to_string(s.max_len) + " characters";
+      out->str = v->valuestring;
+      return "";
+  }
+  return "unsupported type";
+}
+
+ParamValue default_value(const ParamSpec& s) {
+  ParamValue pv;
+  pv.num = s.def;
+  pv.str = s.str_def;
+  return pv;
+}
+
+// Letters, digits and _: the id becomes part of channel names (<node>.<id>.<channel>), which
+// formulas on the server refer to; a '-' would read as a minus there.
+bool valid_id(const char* s) {
+  size_t n = std::strlen(s);
+  if (n < 1 || n > 32) return false;
+  if (!((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))) return false;
+  for (size_t i = 1; i < n; ++i) {
+    char c = s[i];
+    bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+void warn_unknown_keys(const cJSON* obj, std::initializer_list<const char*> known,
+                       const std::string& comp, std::vector<Issue>& warnings) {
+  for (const cJSON* m = obj->child; m; m = m->next) {
+    bool found = false;
+    for (const char* k : known)
+      if (std::strcmp(k, m->string) == 0) found = true;
+    if (!found) warnings.push_back({comp, m->string, "unknown field, ignored"});
+  }
+}
+
+}  // namespace
+
+double Params::num(const char* name) const { return lookup(*this, name).num; }
+int Params::integer(const char* name) const { return static_cast<int>(lookup(*this, name).num); }
+bool Params::flag(const char* name) const { return lookup(*this, name).num != 0; }
+const std::string& Params::str(const char* name) const { return lookup(*this, name).str; }
+
+const char* failsafe_action_name(FailsafeAction a) {
+  switch (a) {
+    case FailsafeAction::Hold: return "hold";
+    case FailsafeAction::Value: return "value";
+    case FailsafeAction::Disable: return "disable";
+  }
+  return "?";
+}
+
+bool parse_params(const std::vector<ParamSpec>& specs, const cJSON* obj, Params* out,
+                  std::string* err, std::string* name) {
+  out->values.clear();
+  name->clear();
+  if (obj && !cJSON_IsNull(obj) && !cJSON_IsObject(obj)) {
+    *err = "must be an object";
+    return false;
+  }
+  if (obj && cJSON_IsObject(obj)) {
+    for (const cJSON* m = obj->child; m; m = m->next) {
+      bool known = false;
+      for (const auto& s : specs)
+        if (s.name == m->string) known = true;
+      if (!known) {
+        *name = m->string;
+        *err = std::string("unknown parameter '") + m->string + "'";
+        return false;
+      }
+    }
+  }
+  for (const auto& s : specs) {
+    const cJSON* v = cJSON_IsObject(obj) ? cJSON_GetObjectItemCaseSensitive(obj, s.name.c_str())
+                                         : nullptr;
+    if (!v) {
+      out->values[s.name] = default_value(s);
+      continue;
+    }
+    ParamValue pv;
+    std::string e = parse_value(s, v, &pv);
+    if (!e.empty()) {
+      *name = s.name;
+      *err = s.name + " " + e;
+      return false;
+    }
+    out->values[s.name] = pv;
+  }
+  return true;
+}
+
+ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) {
+  ValidationResult r;
+  auto& errors = r.errors;
+  auto& warnings = r.warnings;
+  NodeConfig& cfg = r.config;
+
+  if (!cJSON_IsObject(root)) {
+    errors.push_back({"", "", "config must be a JSON object"});
+    return r;
+  }
+  warn_unknown_keys(root, {"schema", "name", "batch_ms", "components"}, "", warnings);
+
+  const cJSON* schema = cJSON_GetObjectItemCaseSensitive(root, "schema");
+  if (!cJSON_IsNumber(schema) || schema->valuedouble != kConfigSchema) {
+    errors.push_back({"", "schema", "schema must be " + std::to_string(kConfigSchema)});
+    return r;
+  }
+  const cJSON* name = cJSON_GetObjectItemCaseSensitive(root, "name");
+  if (name && !cJSON_IsNull(name)) {
+    if (!cJSON_IsString(name) || std::strlen(name->valuestring) > 64)
+      errors.push_back({"", "name", "name must be a string of at most 64 characters"});
+    else
+      cfg.name = name->valuestring;
+  }
+  const cJSON* batch = cJSON_GetObjectItemCaseSensitive(root, "batch_ms");
+  if (batch) {
+    if (!cJSON_IsNumber(batch) || !is_integer(batch->valuedouble) || batch->valuedouble < 20 ||
+        batch->valuedouble > 1000)
+      errors.push_back({"", "batch_ms", "batch_ms must be a whole number between 20 and 1000"});
+    else
+      cfg.batch_ms = static_cast<uint32_t>(batch->valuedouble);
+  }
+
+  const cJSON* comps = cJSON_GetObjectItemCaseSensitive(root, "components");
+  if (!cJSON_IsArray(comps)) {
+    errors.push_back({"", "components", "components must be an array"});
+    return r;
+  }
+  if (static_cast<size_t>(cJSON_GetArraySize(comps)) > kMaxComponents) {
+    errors.push_back({"", "components",
+                      "at most " + std::to_string(kMaxComponents) + " components are supported"});
+    return r;
+  }
+
+  // First pass: ids and drivers, so `uses` can refer to any component.
+  std::map<std::string, const DriverSpec*> drivers_by_id;
+  int index = 0;
+  for (const cJSON* c = comps->child; c; c = c->next, ++index) {
+    std::string label = "#" + std::to_string(index);
+    if (!cJSON_IsObject(c)) {
+      errors.push_back({label, "", "component must be an object"});
+      continue;
+    }
+    const cJSON* id = cJSON_GetObjectItemCaseSensitive(c, "id");
+    if (!cJSON_IsString(id) || !valid_id(id->valuestring)) {
+      errors.push_back({label, "id",
+                        "id must be 1-32 characters: a letter, then letters, digits or _"});
+      continue;
+    }
+    if (drivers_by_id.count(id->valuestring)) {
+      errors.push_back({id->valuestring, "id", "duplicate component id"});
+      continue;
+    }
+    const cJSON* drv = cJSON_GetObjectItemCaseSensitive(c, "driver");
+    const DriverSpec* spec = cJSON_IsString(drv) ? find_driver(drv->valuestring) : nullptr;
+    if (!spec) {
+      errors.push_back({id->valuestring, "driver",
+                        cJSON_IsString(drv)
+                            ? std::string("unknown driver '") + drv->valuestring + "'"
+                            : std::string("driver is missing")});
+    }
+    drivers_by_id[id->valuestring] = spec;
+  }
+
+  std::map<int, std::string> pin_owner;  // gpio -> "component.pin"
+  index = 0;
+  for (const cJSON* c = comps->child; c; c = c->next, ++index) {
+    if (!cJSON_IsObject(c)) continue;
+    const cJSON* idj = cJSON_GetObjectItemCaseSensitive(c, "id");
+    if (!cJSON_IsString(idj) || !valid_id(idj->valuestring)) continue;
+    std::string id = idj->valuestring;
+    const DriverSpec* spec = drivers_by_id[id];
+    if (!spec) continue;
+    // Skip the second of two duplicates (already reported).
+    bool dup = false;
+    for (const auto& done : cfg.components)
+      if (done.id == id) dup = true;
+    if (dup) continue;
+
+    ComponentConfig cc;
+    cc.id = id;
+    cc.driver = spec->driver;
+    cc.spec = spec;
+    warn_unknown_keys(c, {"id", "driver", "version", "pins", "params", "failsafe", "uses"}, id,
+                      warnings);
+
+    const cJSON* ver = cJSON_GetObjectItemCaseSensitive(c, "version");
+    if (ver && !(cJSON_IsNumber(ver) && ver->valuedouble == spec->version)) {
+      errors.push_back({id, "version",
+                        "this firmware has " + spec->driver + " version " +
+                            std::to_string(spec->version) + " only"});
+    }
+
+    // Pins
+    const cJSON* pins = cJSON_GetObjectItemCaseSensitive(c, "pins");
+    if (pins && !cJSON_IsObject(pins)) {
+      errors.push_back({id, "pins", "pins must be an object"});
+      pins = nullptr;
+    }
+    if (pins) {
+      for (const cJSON* p = pins->child; p; p = p->next) {
+        std::string field = std::string("pins.") + p->string;
+        const PinSpec* ps = spec->pin(p->string);
+        if (!ps) {
+          errors.push_back({id, field, std::string("unknown pin '") + p->string + "'"});
+          continue;
+        }
+        if (!cJSON_IsNumber(p) || !is_integer(p->valuedouble)) {
+          errors.push_back({id, field, "pin must be a GPIO number"});
+          continue;
+        }
+        int gpio = static_cast<int>(p->valuedouble);
+        std::string warn;
+        std::string e = board::check_pin(gpio, ps->role, &warn);
+        if (!e.empty()) {
+          errors.push_back({id, field, e});
+          continue;
+        }
+        if (!warn.empty()) warnings.push_back({id, field, warn});
+        auto owner = pin_owner.find(gpio);
+        if (owner != pin_owner.end()) {
+          errors.push_back(
+              {id, field, "GPIO " + std::to_string(gpio) + " is already used by " + owner->second});
+          continue;
+        }
+        pin_owner[gpio] = id + "." + p->string;
+        if (gpio == opt.status_led_gpio)
+          warnings.push_back({id, field,
+                              "GPIO " + std::to_string(gpio) +
+                                  " is the status LED; the LED is disabled while this config runs"});
+        cc.pins[p->string] = gpio;
+      }
+    }
+    for (const auto& ps : spec->pins) {
+      if (ps.required && !cc.pins.count(ps.name) &&
+          !(pins && cJSON_GetObjectItemCaseSensitive(pins, ps.name.c_str())))
+        errors.push_back({id, "pins." + ps.name, "required pin is missing"});
+    }
+
+    // Params
+    const cJSON* params = cJSON_GetObjectItemCaseSensitive(c, "params");
+    std::string perr, pname;
+    bool params_ok = parse_params(spec->params, params, &cc.params, &perr, &pname);
+    if (!params_ok) errors.push_back({id, pname.empty() ? "params" : "params." + pname, perr});
+
+    // Uses (bus references)
+    const cJSON* uses = cJSON_GetObjectItemCaseSensitive(c, "uses");
+    if (uses && !cJSON_IsObject(uses)) {
+      errors.push_back({id, "uses", "uses must be an object"});
+      uses = nullptr;
+    }
+    if (uses) {
+      for (const cJSON* u = uses->child; u; u = u->next) {
+        bool known = false;
+        for (const auto& us : spec->uses)
+          if (us.name == u->string) known = true;
+        if (!known)
+          errors.push_back({id, std::string("uses.") + u->string,
+                            std::string("unknown reference '") + u->string + "'"});
+      }
+    }
+    for (const auto& us : spec->uses) {
+      const cJSON* u = uses ? cJSON_GetObjectItemCaseSensitive(uses, us.name.c_str()) : nullptr;
+      std::string field = "uses." + us.name;
+      if (!cJSON_IsString(u)) {
+        errors.push_back({id, field, "missing reference to a " + us.driver + " component"});
+        continue;
+      }
+      auto target = drivers_by_id.find(u->valuestring);
+      if (target == drivers_by_id.end()) {
+        errors.push_back(
+            {id, field, std::string("there is no component '") + u->valuestring + "'"});
+        continue;
+      }
+      if (target->second && target->second->driver != us.driver) {
+        errors.push_back({id, field,
+                          std::string("'") + u->valuestring + "' is not a " + us.driver +
+                              " component"});
+        continue;
+      }
+      cc.uses[us.name] = u->valuestring;
+    }
+
+    // Failsafe (actuators only)
+    const cJSON* fs = cJSON_GetObjectItemCaseSensitive(c, "failsafe");
+    if (fs && !cJSON_IsNull(fs)) {
+      if (!spec->has_outputs()) {
+        errors.push_back({id, "failsafe", spec->driver + " has no outputs, so no failsafe"});
+      } else if (!cJSON_IsObject(fs)) {
+        errors.push_back({id, "failsafe", "failsafe must be an object"});
+      } else {
+        cc.failsafe.given = true;
+        const cJSON* to = cJSON_GetObjectItemCaseSensitive(fs, "timeout_ms");
+        if (to) {
+          if (!cJSON_IsNumber(to) || !is_integer(to->valuedouble) || to->valuedouble < 50 ||
+              to->valuedouble > 600000)
+            errors.push_back({id, "failsafe.timeout_ms",
+                              "timeout_ms must be a whole number between 50 and 600000"});
+          else
+            cc.failsafe.timeout_ms = static_cast<uint32_t>(to->valuedouble);
+        }
+        const cJSON* act = cJSON_GetObjectItemCaseSensitive(fs, "action");
+        const char* a = cJSON_IsString(act) ? act->valuestring : "";
+        if (!std::strcmp(a, "hold")) {
+          cc.failsafe.action = FailsafeAction::Hold;
+        } else if (!std::strcmp(a, "value")) {
+          cc.failsafe.action = FailsafeAction::Value;
+          const cJSON* val = cJSON_GetObjectItemCaseSensitive(fs, "value");
+          if (!cJSON_IsNumber(val))
+            errors.push_back({id, "failsafe.value", "action \"value\" needs a numeric value"});
+          else
+            cc.failsafe.value = val->valuedouble;
+        } else if (!std::strcmp(a, "disable")) {
+          cc.failsafe.action = FailsafeAction::Disable;
+        } else {
+          errors.push_back(
+              {id, "failsafe.action", "action must be one of: hold, value, disable"});
+        }
+      }
+    } else if (spec->has_outputs()) {
+      warnings.push_back({id, "failsafe",
+                          "no failsafe given; the output holds its position 1000 ms after the "
+                          "last setpoint or when the link drops"});
+    }
+
+    if (spec->check && params_ok) spec->check(cc, errors, warnings);
+    cfg.components.push_back(std::move(cc));
+  }
+
+  // Cross-component checks.
+  std::set<std::pair<std::string, int>> i2c_addrs;
+  int buses = 0, ledc = 0;
+  for (const auto& cc : cfg.components) {
+    if (cc.driver == "i2c_bus") ++buses;
+    if (cc.driver == "servo_pwm") ++ledc;
+    if (cc.driver == "sdp8xx") {
+      auto it = cc.uses.find("bus");
+      if (it != cc.uses.end() &&
+          !i2c_addrs.insert({it->second, cc.params.integer("address")}).second)
+        errors.push_back({cc.id, "params.address",
+                          "another device on bus '" + it->second + "' has the same address"});
+    }
+  }
+  if (buses > 2) errors.push_back({"", "components", "the ESP32 has only 2 I2C controllers"});
+  if (ledc > 8) errors.push_back({"", "components", "at most 8 servo_pwm outputs are supported"});
+  return r;
+}
+
+bool operator==(const ComponentConfig& a, const ComponentConfig& b) {
+  auto same_params = [](const Params& x, const Params& y) {
+    if (x.values.size() != y.values.size()) return false;
+    for (const auto& [name, v] : x.values) {
+      auto it = y.values.find(name);
+      if (it == y.values.end() || it->second.num != v.num || it->second.str != v.str) return false;
+    }
+    return true;
+  };
+  return a.id == b.id && a.driver == b.driver && a.pins == b.pins && same_params(a.params, b.params) &&
+         a.uses == b.uses && a.failsafe.timeout_ms == b.failsafe.timeout_ms &&
+         a.failsafe.action == b.failsafe.action && a.failsafe.value == b.failsafe.value;
+}
+
+cJSON* issues_to_json(const std::vector<Issue>& issues) {
+  cJSON* arr = cJSON_CreateArray();
+  for (const auto& i : issues) {
+    cJSON* o = cJSON_CreateObject();
+    if (i.component.empty())
+      cJSON_AddNullToObject(o, "component");
+    else
+      cJSON_AddStringToObject(o, "component", i.component.c_str());
+    cJSON_AddStringToObject(o, "field", i.field.c_str());
+    cJSON_AddStringToObject(o, "msg", i.msg.c_str());
+    cJSON_AddItemToArray(arr, o);
+  }
+  return arr;
+}
+
+std::string issues_summary(const std::vector<Issue>& issues) {
+  if (issues.empty()) return "";
+  const Issue& i = issues.front();
+  std::string s;
+  if (!i.component.empty()) s += i.component + ": ";
+  if (!i.field.empty()) s += i.field + ": ";
+  s += i.msg;
+  if (issues.size() > 1) s += " (and " + std::to_string(issues.size() - 1) + " more)";
+  return s;
+}
+
+}  // namespace wt

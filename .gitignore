@@ -1,0 +1,15 @@
+# Device settings (made by ./windtunnel setup from config/local.example.yml)
+/config/local.yml
+# ./windtunnel toolchain and state
+/.venv/
+/.ansible/
+/.wt.lock
+/.wt-previous-commit
+# Build output and caches of the parts
+node_modules/
+dist/
+.pio/
+.venv/
+__pycache__/
+*.pyc
+*.db

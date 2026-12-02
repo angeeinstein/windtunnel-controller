@@ -1,0 +1,16 @@
+# Managed by the wind tunnel controller (ansible/roles/network): whether devices on the
+# access point ({{ wt_ap_network }}) reach the internet through the Pi's uplink.
+# wt_ap_share_internet: {{ wt_ap_share_internet | bool | lower }}
+# The table is made whole each time (the first two lines remove an older one).
+table inet windtunnel_ap
+delete table inet windtunnel_ap
+{% if not wt_ap_share_internet | bool %}
+table inet windtunnel_ap {
+  chain forward {
+    # Before NetworkManager's own forwarding rules; a drop here is final.
+    type filter hook forward priority -10; policy accept;
+    ip saddr {{ wt_ap_network }} drop
+    ip daddr {{ wt_ap_network }} drop
+  }
+}
+{% endif %}

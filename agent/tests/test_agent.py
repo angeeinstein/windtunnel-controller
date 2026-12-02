@@ -1,0 +1,372 @@
+"""Unit tests for the agent: python3 -m unittest discover -s agent/tests
+
+They need no root, no systemd and no NetworkManager: commands that would change the
+machine are replaced by fakes, and jobs run as plain processes.
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("windtunnel_agent", os.path.join(HERE, "..", "windtunnel_agent.py"))
+agent = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(agent)
+
+
+class AgentTest(unittest.TestCase):
+    """Each test gets its own state directory, data directory and checkout."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="wt-agent-test-")
+        self.state = os.path.join(self.tmp, "state")
+        self.data = os.path.join(self.tmp, "data")
+        self.checkout = os.path.join(self.tmp, "checkout")
+        for path in (self.state, self.data, self.checkout):
+            os.makedirs(path)
+        # Job processes read their settings from the environment.
+        self.env = mock.patch.dict(os.environ, {"WT_AGENT_STATE": self.state, "WT_CHECKOUT": self.checkout})
+        self.env.start()
+        self.patches = [
+            mock.patch.object(agent, "STATE", self.state),
+            mock.patch.object(agent, "DATA_DIR", self.data),
+            mock.patch.object(agent, "CHECKOUT", self.checkout),
+            mock.patch.object(agent, "ADMIN_USER", "root"),
+            mock.patch.object(agent, "systemd_available", lambda: False),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def request(self, action, args=None):
+        return json.loads(agent.respond(json.dumps({"action": action, "args": args or {}}).encode()))
+
+    def wait_for_job(self, job_id, seconds=20):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            status = self.request("job.status", {"job": job_id})["result"]
+            if status["state"] != "running":
+                return status
+            time.sleep(0.1)
+        self.fail(f"job {job_id} did not finish")
+
+
+class ProtocolTest(AgentTest):
+    def test_ping(self):
+        reply = self.request("ping")
+        self.assertTrue(reply["ok"])
+        self.assertEqual(reply["result"]["version"], agent.VERSION)
+
+    def test_bad_requests(self):
+        cases = [
+            (b"not json\n", "not valid JSON"),
+            (b"[1, 2]\n", "JSON object"),
+            (b'{"action": "nope"}\n', "unknown action"),
+            (b'{"action": "ping", "extra": 1}\n', "unknown field"),
+            (b'{"action": "ping", "args": []}\n', "args must be"),
+            (b'{"action": "ping", "args": {"x": 1}}\n', "unknown argument"),
+            (b'{"action": "uplink.forget", "args": {}}\n', "missing argument"),
+            (b'\xff\xfe\n', "not valid JSON"),
+        ]
+        for raw, message in cases:
+            with self.subTest(raw=raw):
+                reply = json.loads(agent.respond(raw))
+                self.assertFalse(reply["ok"])
+                self.assertIn(message, reply["error"])
+                self.assertIn(reply["code"], ("invalid", "not_found"))
+
+    def test_every_action_in_the_conventions_exists(self):
+        expected = {
+            "ping", "update.check", "update.install", "apply", "rollback",
+            "uplink.list", "uplink.join", "uplink.forget", "uplink.status",
+            "ap.get", "ap.set", "ap.confirm", "usb.list", "usb.mount", "usb.eject",
+            "serial.list", "serial.flash", "time.set", "system.reboot", "system.shutdown",
+            "job.status", "job.log",
+        }
+        self.assertLessEqual(expected, set(agent.ACTIONS))
+
+    def test_socket_round_trip(self):
+        path = os.path.join(self.tmp, "agent.sock")
+        with mock.patch.object(agent, "SOCKET", path), mock.patch.object(agent, "SOCKET_GROUP", "no-such-group-xyz"):
+            server = agent.Server(path, agent.Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                # Without the group the socket stays owner-only.
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+                self.assertTrue(agent.call("ping", path=path)["ok"])
+                reply = agent.call("job.status", {"job": "../../etc/passwd"}, path=path)
+                self.assertEqual(reply, {"ok": False, "error": "unknown job", "code": "not_found"})
+                # A request without a newline at the end and a huge one are answered too.
+                with socket.socket(socket.AF_UNIX) as connection:
+                    connection.connect(path)
+                    connection.sendall(b"x" * (agent.REQUEST_MAX + 10) + b"\n")
+                    self.assertIn(b"too large", connection.recv(1000))
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+class ValidationTest(AgentTest):
+    def test_ssid(self):
+        self.assertEqual(agent.ssid_arg({"ssid": "Phone hotspot"}), "Phone hotspot")
+        for bad in ("", "x" * 33, "a\nb", 5, None, "ä" * 17):
+            with self.subTest(bad=bad), self.assertRaises(agent.Refused):
+                agent.ssid_arg({"ssid": bad})
+
+    def test_psk(self):
+        self.assertEqual(agent.psk_arg({"psk": "secret12"}), "secret12")
+        self.assertEqual(agent.psk_arg({"psk": "a" * 64}), "a" * 64)
+        self.assertEqual(agent.psk_arg({}, required=False), "")
+        for bad in ("short", "x" * 64, " leading", "tab\there1", "ümlaut123", 12345678):
+            with self.subTest(bad=bad), self.assertRaises(agent.Refused):
+                agent.psk_arg({"psk": bad})
+
+    def test_numbers(self):
+        self.assertEqual(agent.int_arg({"o": "0x1000"}, "o", 0, 2**24), 0x1000)
+        self.assertEqual(agent.int_arg({"o": 65536}, "o", 0, 2**24), 65536)
+        for bad in (True, -1, "0x", "1e3", 2**25, 1.5, "0x1000; rm -rf /"):
+            with self.subTest(bad=bad), self.assertRaises(agent.Refused):
+                agent.int_arg({"o": bad}, "o", 0, 2**24)
+
+    def test_paths_must_stay_in_the_data_dir(self):
+        image = os.path.join(self.data, "firmware", "1.0", "firmware.bin")
+        os.makedirs(os.path.dirname(image))
+        with open(image, "wb") as file:
+            file.write(b"\0" * 16)
+        self.assertEqual(agent.under_data_dir(image), os.path.realpath(image))
+        outside = os.path.join(self.tmp, "outside.bin")
+        with open(outside, "wb") as file:
+            file.write(b"\0")
+        link = os.path.join(self.data, "link.bin")
+        os.symlink(outside, link)
+        for bad in (outside, link, os.path.join(self.data, "..", "outside.bin"), "relative.bin",
+                    os.path.join(self.data, "missing.bin"), self.data + "x/a.bin"):
+            with self.subTest(bad=bad), self.assertRaises(agent.Refused):
+                agent.under_data_dir(bad)
+
+    def test_time(self):
+        with mock.patch.object(agent, "clock_synced", lambda: False):
+            for bad in ("2026-12-02T10:00:00", "yesterday", "1999-01-01T00:00:00Z", 5):
+                with self.subTest(bad=bad):
+                    self.assertFalse(self.request("time.set", {"iso": bad})["ok"])
+        with mock.patch.object(agent, "clock_synced", lambda: True):
+            reply = self.request("time.set", {"iso": "2026-12-02T10:00:00+01:00"})
+            self.assertEqual(reply["code"], "busy")
+
+    def test_clock_synced_ignores_chronys_local_reference(self):
+        """`local stratum 10` makes chrony report "Normal" without any real source."""
+        cases = {
+            "7F7F0101,,10,1764670000.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,Normal": False,
+            "00000000,,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,Not synchronised": False,
+            "C0A80001,192.168.0.1,3,1764670000.0,-0.000012,0.0,0.0,1.2,0.0,0.01,0.02,0.001,64.0,Normal": True,
+        }
+        for line, synced in cases.items():
+            with self.subTest(line=line), mock.patch.object(agent, "run", lambda argv, line=line, **kw: (0, line + "\n")):
+                self.assertIs(agent.clock_synced(), synced)
+
+    def test_nmcli_fields(self):
+        self.assertEqual(agent.nm_fields(r"My\:Net:abc:802-11-wireless:yes"),
+                         ["My:Net", "abc", "802-11-wireless", "yes"])
+
+    def test_config_values(self):
+        os.makedirs(os.path.join(self.checkout, "config"))
+        with open(os.path.join(self.checkout, "config", "local.yml"), "w") as file:
+            file.write('wt_profile: demo\nwt_branch: "dev/next"  # testing\n')
+        self.assertEqual(agent.config_value("wt_profile"), "demo")
+        self.assertEqual(agent.tracked_branch(), "dev/next")
+        with open(os.path.join(self.checkout, "config", "local.yml"), "w") as file:
+            file.write("wt_branch: ../../evil\n")
+        self.assertEqual(agent.tracked_branch(), "main")
+
+
+class JobTest(AgentTest):
+    def test_job_runs_and_logs(self):
+        job_id = agent.job_start("test", "Test", [sys.executable, "-c", "print('hello from the job')"], "test")
+        status = self.wait_for_job(job_id)
+        self.assertEqual(status["state"], "done")
+        self.assertEqual(status["exit"], 0)
+        self.assertIn("hello from the job", status["log_tail"])
+        log = self.request("job.log", {"job": job_id, "offset": 0})["result"]
+        self.assertIn("Finished.", log["text"])
+        later = self.request("job.log", {"job": job_id, "offset": log["offset"]})["result"]
+        self.assertEqual(later["text"], "")
+        self.assertIn(job_id, [j["job"] for j in self.request("job.list")["result"]["jobs"]])
+
+    def test_failed_job(self):
+        job_id = agent.job_start("test", "Test", [sys.executable, "-c", "raise SystemExit(3)"], "test")
+        status = self.wait_for_job(job_id)
+        self.assertEqual((status["state"], status["exit"]), ("failed", 3))
+
+    def test_one_job_per_group(self):
+        job_id = agent.job_start("test", "Sleep", [sys.executable, "-c", "import time; time.sleep(30)"], "system")
+        try:
+            deadline = time.time() + 10
+            while not agent.job_alive(agent.job_read(job_id)) and time.time() < deadline:
+                time.sleep(0.05)
+            with self.assertRaises(agent.Refused) as refused:
+                agent.job_start("test", "Another", [sys.executable, "-c", "pass"], "system")
+            self.assertEqual(refused.exception.code, "busy")
+            # Power actions wait for system jobs too.
+            self.assertEqual(self.request("system.reboot")["code"], "busy")
+        finally:
+            pid = agent.job_read(job_id).get("pid")
+            if pid:
+                os.kill(pid, 15)
+            self.wait_for_job(job_id)
+
+    def test_terminal_lock_blocks_system_jobs(self):
+        lock = os.path.join(self.checkout, ".wt.lock")
+        holder = subprocess.Popen(["flock", lock, "sleep", "30"], start_new_session=True)
+        try:
+            deadline = time.time() + 5
+            while not agent.cli_busy() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(agent.cli_busy())
+            with self.assertRaises(agent.Refused):
+                agent.job_start("test", "Blocked", [sys.executable, "-c", "pass"], "system")
+        finally:
+            # flock and its sleep (which holds the lock too).
+            os.killpg(holder.pid, 9)
+            holder.wait()
+        # The sleep child holds the lock as well and may exit a moment after flock: wait for it.
+        deadline = time.time() + 5
+        while agent.cli_busy() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(agent.cli_busy())
+
+    def test_cli_jobs_need_the_cli(self):
+        self.assertEqual(self.request("update.install")["code"], "unavailable")
+        cli = os.path.join(self.checkout, "windtunnel")
+        with open(cli, "w") as file:
+            file.write('#!/bin/sh\necho "cli $1 agent=$WT_AGENT"\n')
+        os.chmod(cli, 0o755)
+        reply = self.request("apply")
+        self.assertTrue(reply["ok"], reply)
+        status = self.wait_for_job(reply["result"]["job"])
+        self.assertIn("cli apply agent=1", status["log_tail"])
+        self.assertEqual(self.request("rollback")["code"], "not_found")
+
+    def test_serial_flash(self):
+        port = "/dev/ttyUSB7"
+        fake_esptool = os.path.join(self.tmp, "esptool")
+        with open(fake_esptool, "w") as file:
+            file.write('#!/bin/sh\necho "esptool $*"\n')
+        os.chmod(fake_esptool, 0o755)
+        image = os.path.join(self.data, "fw.bin")
+        with open(image, "wb") as file:
+            file.write(b"\xe9" * 32)
+        ports = [{"port": port, "by_id": None, "description": "ttyUSB7"}]
+        with mock.patch.object(agent, "serial_ports", lambda: ports), mock.patch.object(agent, "ESPTOOL", fake_esptool):
+            bad = [
+                {"port": "/dev/ttyUSB9", "images": [{"offset": 0x1000, "path": image}]},
+                {"port": port, "images": [{"offset": 0x1001, "path": image}]},
+                {"port": port, "images": [{"offset": 0x1000, "path": "/etc/passwd"}]},
+                {"port": port, "images": [{"offset": 0x1000, "path": image, "x": 1}]},
+                {"port": port, "images": []},
+                {"port": port, "images": [{"offset": 0x1000, "path": image}], "baud": 12345},
+            ]
+            for args in bad:
+                with self.subTest(args=args):
+                    self.assertFalse(self.request("serial.flash", args)["ok"])
+            reply = self.request("serial.flash", {"port": port, "images": [{"offset": "0x10000", "path": image}]})
+            self.assertTrue(reply["ok"], reply)
+            status = self.wait_for_job(reply["result"]["job"])
+        self.assertIn(f"--port {port} --baud 460800 write-flash 0x10000 {os.path.realpath(image)}", status["log_tail"])
+
+
+class UpdateCheckTest(AgentTest):
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                       env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"})
+
+    def test_behind(self):
+        origin = os.path.join(self.tmp, "origin.git")
+        work = os.path.join(self.tmp, "work")
+        self.git("init", "--quiet", "--bare", "--initial-branch=main", origin)
+        self.git("clone", "--quiet", origin, work)
+        self.git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=work)
+        self.git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+        shutil.rmtree(self.checkout)
+        self.git("clone", "--quiet", origin, self.checkout)
+        self.git("commit", "--quiet", "--allow-empty", "-m", "second: new things", cwd=work)
+        self.git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+        result = self.request("update.check")["result"]
+        self.assertEqual(result["behind"], 1)
+        self.assertEqual(result["branch"], "main")
+        self.assertFalse(result["detached"])
+        self.assertIsNone(result["fetch_error"])
+        self.assertEqual(result["commits"][0]["subject"], "second: new things")
+
+
+class AccessPointTest(AgentTest):
+    def setUp(self):
+        super().setUp()
+        self.ap_json = os.path.join(self.tmp, "ap.json")
+        self.ap_psk = os.path.join(self.tmp, "ap_psk")
+        with open(self.ap_json, "w") as file:
+            json.dump({"ssid": "windtunnel", "channel": 6}, file)
+        with open(self.ap_psk, "w") as file:
+            file.write("oldpassphrase\n")
+        self.nmcli_calls = []
+
+        def fake_nmcli(*args, timeout=30):
+            self.nmcli_calls.append(args)
+            if args[:3] == ("-t", "-f", "NAME"):
+                return 0, "wt-ap\n"
+            return 0, ""
+
+        for patch in (mock.patch.object(agent, "AP_SETTINGS", self.ap_json),
+                      mock.patch.object(agent, "AP_PSK", self.ap_psk),
+                      mock.patch.object(agent, "nmcli", fake_nmcli),
+                      mock.patch.object(agent, "require_nm", lambda: None)):
+            patch.start()
+            self.patches.append(patch)
+
+    def test_set_and_confirm(self):
+        reply = self.request("ap.set", {"ssid": "tunnel-2", "psk": "newpassphrase", "channel": 11})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(agent.ap_read(), {"ssid": "tunnel-2", "channel": 11, "psk": "newpassphrase"})
+        self.assertIn(("connection", "up", "wt-ap"), self.nmcli_calls)
+        self.assertEqual(self.request("ap.set", {"channel": 1})["code"], "busy")
+        self.assertIsNotNone(self.request("ap.get")["result"]["pending"])
+        self.assertTrue(self.request("ap.confirm")["ok"])
+        self.assertEqual(self.request("ap.confirm")["code"], "not_found")
+        self.assertEqual(agent.ap_read()["ssid"], "tunnel-2")
+
+    def test_reverted_without_confirmation(self):
+        with mock.patch.object(agent, "AP_REVERT_SECONDS", 1):
+            self.assertTrue(self.request("ap.set", {"ssid": "typo"})["ok"])
+            deadline = time.time() + 10
+            # The revert restores the settings first and then removes the pending marker (so a
+            # crash in between still reverts): wait for both.
+            while (agent.ap_read()["ssid"] != "windtunnel" or os.path.exists(agent.ap_pending_path())) \
+                    and time.time() < deadline:
+                time.sleep(0.1)
+        self.assertEqual(agent.ap_read(), {"ssid": "windtunnel", "channel": 6, "psk": "oldpassphrase"})
+        self.assertIsNone(self.request("ap.get")["result"]["pending"])
+
+    def test_invalid_settings(self):
+        for args in ({}, {"channel": 36}, {"psk": "short"}, {"ssid": ""}, {"band": "a"}):
+            with self.subTest(args=args):
+                self.assertFalse(self.request("ap.set", args)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

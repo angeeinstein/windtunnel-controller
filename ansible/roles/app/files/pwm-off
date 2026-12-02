@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+"""Sets the fan PWM to 0 and switches the channel off.
+
+ExecStopPost of windtunnel.service (hardware mode): a sysfs PWM keeps running when the
+backend process dies, so this runs after every stop, crash or kill. The chip and channel
+come from [fan] in /etc/windtunnel/config.toml. pwm_chip = "auto" (or an unreadable config)
+is resolved like the backend does it: the Raspberry Pi 5 RP1 PWM, found by its device name.
+Without that PWM channel (overlay not loaded yet, not exported, not a Raspberry Pi) there is
+nothing to do.
+
+  pwm-off [config.toml]
+"""
+
+import glob
+import os
+import sys
+
+import tomllib
+
+SYSFS = os.environ.get("WT_PWM_SYSFS", "/sys/class/pwm")
+RP1_PWM = "1f00098000.pwm"
+
+
+def rp1_chip():
+    """Path of the RP1 PWM chip, or None (same lookup as PwmSysfs in the backend)."""
+    for path in sorted(glob.glob(os.path.join(SYSFS, "pwmchip*"))):
+        if RP1_PWM in os.path.realpath(path):
+            return path
+    return None
+
+
+config = sys.argv[1] if len(sys.argv) > 1 else "/etc/windtunnel/config.toml"
+chip, channel = "auto", 0
+try:
+    with open(config, "rb") as file:
+        fan = tomllib.load(file).get("fan", {})
+    chip = fan.get("pwm_chip", "auto")
+    channel = int(fan.get("pwm_channel", 0))
+except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError) as error:
+    print(f"pwm-off: {config}: {error}; looking for the RP1 PWM, channel 0", file=sys.stderr)
+
+if chip == "auto":
+    chip_path = rp1_chip()
+else:
+    try:
+        chip_path = os.path.join(SYSFS, f"pwmchip{int(chip)}")
+    except (TypeError, ValueError):
+        print(f"pwm-off: invalid pwm_chip {chip!r}; looking for the RP1 PWM", file=sys.stderr)
+        chip_path = rp1_chip()
+if chip_path is None:
+    print("pwm-off: no RP1 PWM chip found; nothing to switch off")
+    sys.exit(0)
+
+base = os.path.join(chip_path, f"pwm{channel}")
+if not os.path.isdir(base):
+    print(f"pwm-off: {base} does not exist; nothing to switch off")
+    sys.exit(0)
+
+failed = False
+# Duty 0 first (output low at once), then the channel off.
+for name in ("duty_cycle", "enable"):
+    try:
+        with open(os.path.join(base, name), "w") as file:
+            file.write("0")
+    except OSError as error:
+        print(f"pwm-off: {base}/{name}: {error}", file=sys.stderr)
+        failed = True
+print(f"pwm-off: {base} " + ("could not be fully switched off" if failed else "set to 0 and switched off"))
+sys.exit(1 if failed else 0)

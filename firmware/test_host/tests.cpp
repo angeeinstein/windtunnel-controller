@@ -1,0 +1,577 @@
+// Host unit tests for src/core. Plain C++17, no test framework.
+//
+//   ./build/tests               run all tests
+//   ./build/tests --hash F      print the config_hash of the JSON file F
+//   ./build/tests --catalog     print the driver catalogue JSON and its hash
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#include "actuator.hpp"
+#include "batch.hpp"
+#include "board.hpp"
+#include "cJSON.h"
+#include "canonical_json.hpp"
+#include "catalog.hpp"
+#include "codecs.hpp"
+#include "config.hpp"
+#include "json_fmt.hpp"
+#include "sample.hpp"
+#include "sha256.hpp"
+#include "simgen.hpp"
+
+using namespace wt;
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK(cond)                                                    \
+  do {                                                                 \
+    ++g_checks;                                                        \
+    if (!(cond)) {                                                     \
+      ++g_failures;                                                    \
+      std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+    }                                                                  \
+  } while (0)
+
+#define CHECK_EQ(a, b)                                                                  \
+  do {                                                                                  \
+    ++g_checks;                                                                         \
+    auto va = (a);                                                                      \
+    auto vb = (b);                                                                      \
+    if (!(va == vb)) {                                                                  \
+      ++g_failures;                                                                     \
+      std::printf("  FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b);              \
+      std::ostringstream sa, sb;                                                        \
+      sa << va;                                                                         \
+      sb << vb;                                                                         \
+      std::printf("       got  %s\n       want %s\n", sa.str().c_str(), sb.str().c_str()); \
+    }                                                                                   \
+  } while (0)
+
+static std::string read_file(const char* path) {
+  std::ifstream f(path, std::ios::binary);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+struct Json {  // owns a parsed cJSON tree
+  cJSON* p;
+  explicit Json(const std::string& s) : p(cJSON_Parse(s.c_str())) {}
+  ~Json() { cJSON_Delete(p); }
+  Json(const Json&) = delete;
+  Json& operator=(const Json&) = delete;
+};
+
+static std::string num(double v) {
+  std::string s;
+  json::append_number(s, v);
+  return s;
+}
+static std::string flt(float v) {
+  std::string s;
+  json::append_float(s, v);
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+
+static void test_sha256() {
+  CHECK_EQ(sha256_hex(""), std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+  CHECK_EQ(sha256_hex("abc"), std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+  std::string million(1000000, 'a');
+  CHECK_EQ(sha256_hex(million), std::string("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+}
+
+static void test_json_fmt() {
+  CHECK_EQ(num(100.0), std::string("100"));
+  CHECK_EQ(num(-15), std::string("-15"));
+  CHECK_EQ(num(0.1), std::string("0.1"));
+  CHECK_EQ(num(7.5), std::string("7.5"));
+  CHECK_EQ(num(1e-05), std::string("1e-05"));
+  CHECK_EQ(num(-1.5e-7), std::string("-1.5e-07"));
+  CHECK_EQ(num(1.0 / 3), std::string("0.3333333333333333"));
+  CHECK_EQ(num(400000.0), std::string("400000"));
+  CHECK_EQ(num(1e20), std::string("1e+20"));
+  // Whole numbers from 2^53 up to 1e16 keep ".0", like Python's repr(float).
+  CHECK_EQ(num(9007199254740991.0), std::string("9007199254740991"));
+  CHECK_EQ(num(9007199254740992.0), std::string("9007199254740992.0"));
+  CHECK_EQ(num(9.1e15), std::string("9100000000000000.0"));
+  CHECK_EQ(num(-9999999999999998.0), std::string("-9999999999999998.0"));
+  CHECK_EQ(num(1e16), std::string("1e+16"));
+  CHECK_EQ(num(1.5e16), std::string("1.5e+16"));
+  CHECK_EQ(flt(81234.0f), std::string("81234"));
+  CHECK_EQ(flt(0.1f), std::string("0.1"));
+  CHECK_EQ(flt(-4410.5f), std::string("-4410.5"));
+  CHECK_EQ(flt(8388607.0f), std::string("8388607"));
+  CHECK_EQ(flt(NAN), std::string("null"));
+  CHECK_EQ(flt(INFINITY), std::string("null"));
+  float f = 3.14159274f;
+  CHECK_EQ(std::strtof(flt(f).c_str(), nullptr), f);
+  std::string s;
+  json::append_string(s, "a\"b\\c\n\t\x01 ü/");
+  CHECK_EQ(s, std::string("\"a\\\"b\\\\c\\n\\t\\u0001 ü/\""));
+}
+
+static void test_canonical() {
+  Json j(R"({"b":1,"a":[1.0,2.5,"x\n"],"c":{"z":true,"y":null}})");
+  CHECK(j.p != nullptr);
+  CHECK_EQ(json::canonical(j.p), std::string(R"({"a":[1,2.5,"x\n"],"b":1,"c":{"y":null,"z":true}})"));
+  // Key order and whitespace do not change the hash.
+  Json k(R"({ "c": {"y": null, "z": true}, "a": [1, 2.5, "x\n"], "b": 1.0 })");
+  CHECK_EQ(json::canonical_hash(j.p), json::canonical_hash(k.p));
+  CHECK(json::canonical_hash(j.p).rfind("sha256:", 0) == 0);
+  CHECK_EQ(json::canonical_hash(j.p).size(), size_t(7 + 64));
+}
+
+static void test_board() {
+  using board::PinRole;
+  std::string w;
+  CHECK(board::check_pin(6, PinRole::Input, &w).find("flash") != std::string::npos);
+  CHECK(board::check_pin(11, PinRole::Output, &w).find("flash") != std::string::npos);
+  CHECK(board::check_pin(34, PinRole::Output, &w).find("input-only") != std::string::npos);
+  CHECK(board::check_pin(39, PinRole::Io, &w).find("input-only") != std::string::npos);
+  CHECK(board::check_pin(34, PinRole::Input, &w).empty());
+  CHECK(board::check_pin(20, PinRole::Input, &w).find("does not exist") != std::string::npos);
+  CHECK(board::check_pin(40, PinRole::Input, &w).find("does not exist") != std::string::npos);
+  CHECK(board::check_pin(25, PinRole::Analog, &w).find("ADC1") != std::string::npos);
+  w.clear();
+  CHECK(board::check_pin(36, PinRole::Analog, &w).empty());
+  CHECK(w.empty());
+  for (int g : {0, 2, 5, 12, 15}) {
+    w.clear();
+    CHECK(board::check_pin(g, PinRole::Output, &w).empty());
+    CHECK(w.find("strapping") != std::string::npos);
+  }
+  w.clear();
+  CHECK(board::check_pin(21, PinRole::Io, &w).empty());
+  CHECK(w.empty());
+}
+
+static const cJSON* find_by(const cJSON* arr, const char* key, const char* value) {
+  for (const cJSON* e = arr ? arr->child : nullptr; e; e = e->next) {
+    const cJSON* v = cJSON_GetObjectItemCaseSensitive(e, key);
+    if (cJSON_IsString(v) && std::strcmp(v->valuestring, value) == 0) return e;
+  }
+  return nullptr;
+}
+
+static void test_catalog() {
+  const std::string& js = catalog_json();
+  CHECK(js.size() < 12 * 1024);  // must fit one message with the envelope
+  Json j(js);
+  CHECK(cJSON_IsArray(j.p));
+  for (const char* d : {"i2c_bus", "sdp8xx", "hx711", "servo_pwm", "gpio_in", "gpio_out", "adc", "sim"})
+    CHECK(find_by(j.p, "driver", d) != nullptr);
+
+  // hx711 entry in the shape of node-protocol.md
+  const cJSON* hx = find_by(j.p, "driver", "hx711");
+  CHECK_EQ(cJSON_GetObjectItem(hx, "version")->valueint, 1);
+  CHECK_EQ(std::string(cJSON_GetObjectItem(hx, "title")->valuestring), std::string("HX711 load-cell ADC"));
+  const cJSON* pins = cJSON_GetObjectItem(hx, "pins");
+  const cJSON* dout = find_by(pins, "name", "dout");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(dout, "role")->valuestring), std::string("input"));
+  CHECK(cJSON_IsTrue(cJSON_GetObjectItem(dout, "required")));
+  const cJSON* sck = find_by(pins, "name", "sck");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(sck, "role")->valuestring), std::string("output"));
+  const cJSON* gain = find_by(cJSON_GetObjectItem(hx, "params"), "name", "gain");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(gain, "type")->valuestring), std::string("enum"));
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(gain, "values")), 3);
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(gain, "values"), 0)->valueint, 128);
+  CHECK_EQ(cJSON_GetObjectItem(gain, "default")->valueint, 128);
+  const cJSON* avg = find_by(cJSON_GetObjectItem(hx, "params"), "name", "avg");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(avg, "type")->valuestring), std::string("int"));
+  CHECK_EQ(cJSON_GetObjectItem(avg, "min")->valueint, 1);
+  CHECK_EQ(cJSON_GetObjectItem(avg, "max")->valueint, 64);
+  CHECK_EQ(cJSON_GetObjectItem(avg, "default")->valueint, 1);
+  CHECK(cJSON_IsString(cJSON_GetObjectItem(avg, "help")));
+  const cJSON* raw = find_by(cJSON_GetObjectItem(hx, "channels"), "name", "raw");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(raw, "dir")->valuestring), std::string("in"));
+  CHECK_EQ(std::string(cJSON_GetObjectItem(raw, "unit")->valuestring), std::string("counts"));
+  CHECK_EQ(std::string(cJSON_GetObjectItem(raw, "type")->valuestring), std::string("float"));
+  CHECK_EQ(cJSON_GetObjectItem(raw, "nominal_rate_hz")->valueint, 10);
+  // Tare and zero are calibration data on the server: the load cell has no actions.
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(hx, "actions")), 0);
+  const cJSON* i2c = find_by(j.p, "driver", "i2c_bus");
+  const cJSON* scan = find_by(cJSON_GetObjectItem(i2c, "actions"), "name", "scan");
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(scan, "args")), 0);
+  CHECK(cJSON_IsString(cJSON_GetObjectItem(scan, "help")));
+
+  // servo: output channel has no nominal rate; sdp8xx declares its bus
+  const cJSON* servo = find_by(j.p, "driver", "servo_pwm");
+  const cJSON* angle = find_by(cJSON_GetObjectItem(servo, "channels"), "name", "angle");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(angle, "dir")->valuestring), std::string("out"));
+  CHECK(cJSON_GetObjectItem(angle, "nominal_rate_hz") == nullptr);
+  const cJSON* sdp = find_by(j.p, "driver", "sdp8xx");
+  const cJSON* bus = find_by(cJSON_GetObjectItem(sdp, "uses"), "name", "bus");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(bus, "driver")->valuestring), std::string("i2c_bus"));
+  CHECK(find_by(cJSON_GetObjectItem(sdp, "channels"), "name", "dp") != nullptr);
+  CHECK(find_by(cJSON_GetObjectItem(sdp, "channels"), "name", "temp") != nullptr);
+  const cJSON* addr = find_by(cJSON_GetObjectItem(sdp, "params"), "name", "address");
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(addr, "values"), 1)->valueint, 0x26);
+  const cJSON* adc = find_by(j.p, "driver", "adc");
+  const cJSON* atten = find_by(cJSON_GetObjectItem(adc, "params"), "name", "atten");
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(atten, "values"), 1)->valuedouble, 2.5);
+  const cJSON* sim = find_by(j.p, "driver", "sim");
+  const cJSON* wave = find_by(cJSON_GetObjectItem(sim, "params"), "name", "waveform");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(wave, "default")->valuestring), std::string("sine"));
+
+  CHECK_EQ(catalog_hash(), "sha256:" + sha256_hex(js));
+}
+
+// ---------------------------------------------------------------------------
+
+static ValidationResult validate(const std::string& text, int led = 2) {
+  Json j(text);
+  ValidateOptions opt;
+  opt.status_led_gpio = led;
+  return validate_config(j.p, opt);
+}
+
+static bool has_issue(const std::vector<Issue>& v, const char* comp, const char* field,
+                      const char* text = "") {
+  for (const auto& i : v)
+    if (i.component == comp && i.field == field && i.msg.find(text) != std::string::npos)
+      return true;
+  return false;
+}
+
+static void dump(const std::vector<Issue>& v) {
+  for (const auto& i : v) std::printf("    %s %s: %s\n", i.component.c_str(), i.field.c_str(), i.msg.c_str());
+}
+
+static void test_config_valid() {
+  ValidationResult r = validate(read_file("fixtures/force_balance.json"));
+  if (!r.ok()) dump(r.errors);
+  CHECK(r.ok());
+  CHECK_EQ(r.config.components.size(), size_t(5));
+  CHECK_EQ(r.config.batch_ms, 100u);
+  CHECK_EQ(r.config.name, std::string("Force balance"));
+  const ComponentConfig& aoa = r.config.components[4];
+  CHECK_EQ(aoa.params.integer("min_us"), 1000);
+  CHECK_EQ(aoa.params.num("min_deg"), -15.0);
+  CHECK(aoa.failsafe.action == FailsafeAction::Hold);
+  CHECK_EQ(aoa.failsafe.timeout_ms, 1000u);
+  CHECK(aoa.failsafe.given);
+  // defaults are filled in
+  CHECK_EQ(r.config.components[1].params.integer("avg"), 1);
+  CHECK(r.config.components[0].params.flag("pullup"));
+  // drag.sck on GPIO 5 is a strapping pin: warning only
+  CHECK(has_issue(r.warnings, "drag", "pins.sck", "strapping"));
+
+  ValidationResult p = validate(read_file("fixtures/pitot.json"));
+  if (!p.ok()) dump(p.errors);
+  CHECK(p.ok());
+  CHECK_EQ(p.config.components[1].uses.at("bus"), std::string("i2c0"));
+  CHECK_EQ(p.config.components[1].params.integer("address"), 38);
+  CHECK_EQ(p.config.components[2].params.str("waveform"), std::string("sine"));
+}
+
+static void test_config_errors() {
+  auto one = [](const char* comps) {
+    return validate(std::string(R"({"schema":1,"components":[)") + comps + "]}");
+  };
+  CHECK(has_issue(one(R"({"id":"x","driver":"nope"})").errors, "x", "driver", "unknown driver"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":6}})").errors, "x", "pins.pin", "flash"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_out","pins":{"pin":34}})").errors, "x", "pins.pin", "input-only"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":36}})").errors, "x", "pins.signal", "input-only"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":34}})").errors, "x", "pins.pin") == false);
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":"a"}})").errors, "x", "pins.pin", "GPIO number"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":26}},{"id":"y","driver":"gpio_out","pins":{"pin":26}})").errors,
+                  "y", "pins.pin", "already used by x.pin"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":16}})").errors, "x", "pins.sck", "already used"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16}})").errors, "x", "pins.sck", "missing"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4,"rate":2}})").errors, "x", "pins.rate", "unknown pin"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"sdp8xx"})").errors, "x", "uses.bus", "missing"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"sdp8xx","uses":{"bus":"i2c9"}})").errors, "x", "uses.bus", "no component"));
+  CHECK(has_issue(one(R"({"id":"s","driver":"sim"},{"id":"x","driver":"sdp8xx","uses":{"bus":"s"}})").errors, "x", "uses.bus", "not a i2c_bus"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4},"params":{"gain":100}})").errors, "x", "params.gain", "one of"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4},"params":{"avg":65}})").errors, "x", "params.avg", "between 1 and 64"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4},"params":{"avg":2.5}})").errors, "x", "params.avg", "whole number"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4},"params":{"gian":64}})").errors, "x", "params.gian", "unknown parameter"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"sim","params":{"waveform":"square"}})").errors, "x", "params.waveform", "sine, step, noise"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"sim"},{"id":"x","driver":"sim"})").errors, "x", "id", "duplicate"));
+  CHECK(has_issue(one(R"({"id":"a.b","driver":"sim"})").errors, "#0", "id"));
+  CHECK(has_issue(one(R"({"id":"load-cell","driver":"sim"})").errors, "#0", "id"));  // '-' reads as minus in formulas
+  CHECK(one(R"({"id":"load_cell_2","driver":"sim"})").errors.empty());
+  CHECK(has_issue(one(R"({"id":"x","driver":"sim","version":2})").errors, "x", "version"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"sim","failsafe":{"action":"hold"}})").errors, "x", "failsafe", "no outputs"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"params":{"min_us":2000,"max_us":1000}})").errors, "x", "params.max_us"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"value","value":90}})").errors, "x", "failsafe.value", "min_deg"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"value"}})").errors, "x", "failsafe.value", "numeric"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"stop"}})").errors, "x", "failsafe.action"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"hold","timeout_ms":10}})").errors, "x", "failsafe.timeout_ms"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":35},"params":{"pull":"up"}})").errors, "x", "params.pull"));
+  // HX711 DOUT on a pin without pull-up: allowed, with a warning
+  ValidationResult hx = one(R"({"id":"x","driver":"hx711","pins":{"dout":34,"sck":4}})");
+  CHECK(hx.ok());
+  CHECK(has_issue(hx.warnings, "x", "pins.dout", "pull-up"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4}})").warnings, "x", "pins.dout") == false);
+  CHECK(has_issue(one(R"({"id":"x","driver":"adc","pins":{"pin":25}})").errors, "x", "pins.pin", "ADC1"));
+  CHECK(has_issue(one(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22}},{"id":"p","driver":"sdp8xx","uses":{"bus":"b"}},{"id":"q","driver":"sdp8xx","uses":{"bus":"b"}})").errors,
+                  "q", "params.address", "same address"));
+
+  // warnings: strapping pin, LED pin, missing failsafe
+  ValidationResult w = one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":2}})");
+  CHECK(w.ok());
+  CHECK(has_issue(w.warnings, "x", "pins.signal", "strapping"));
+  CHECK(has_issue(w.warnings, "x", "pins.signal", "status LED"));
+  CHECK(has_issue(w.warnings, "x", "failsafe", "no failsafe"));
+  CHECK(w.config.components[0].failsafe.action == FailsafeAction::Hold);
+
+  // document level
+  CHECK(has_issue(validate(R"({"schema":2,"components":[]})").errors, "", "schema"));
+  CHECK(has_issue(validate(R"({"schema":1})").errors, "", "components"));
+  CHECK(has_issue(validate(R"({"schema":1,"batch_ms":5,"components":[]})").errors, "", "batch_ms"));
+  CHECK(has_issue(validate(R"([1,2])").errors, "", ""));
+  CHECK(validate(R"({"schema":1,"components":[],"template":"x"})").ok());
+  CHECK(has_issue(validate(R"({"schema":1,"components":[],"template":"x"})").warnings, "", "template"));
+
+  // issue JSON for error.details
+  ValidationResult e = one(R"({"id":"x","driver":"nope"})");
+  cJSON* d = issues_to_json(e.errors);
+  char* s = cJSON_PrintUnformatted(d);
+  CHECK_EQ(std::string(s), std::string(R"([{"component":"x","field":"driver","msg":"unknown driver 'nope'"}])"));
+  cJSON_free(s);
+  cJSON_Delete(d);
+  CHECK_EQ(issues_summary(e.errors), std::string("x: driver: unknown driver 'nope'"));
+}
+
+// Applying a config keeps components whose own config compares equal.
+static void test_config_equal() {
+  auto comp = [](const char* c) {
+    ValidationResult r = validate(std::string(R"({"schema":1,"components":[)") + c + "]}");
+    if (!r.ok()) dump(r.errors);
+    return r.config.components.at(0);
+  };
+  ComponentConfig a = comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20}})");
+  CHECK(a == comp(R"({"driver":"servo_pwm","params":{"max_rate_deg_s":20.0},"id":"aoa","pins":{"signal":25}})"));
+  // explicit default failsafe = no failsafe given; explicit default param = omitted
+  CHECK(a == comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20,"min_us":1000},"failsafe":{"timeout_ms":1000,"action":"hold"}})"));
+  CHECK(a != comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":30}})"));
+  CHECK(a != comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":26},"params":{"max_rate_deg_s":20}})"));
+  CHECK(a != comp(R"({"id":"aoa2","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20}})"));
+  CHECK(a != comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20},"failsafe":{"action":"disable"}})"));
+  CHECK(comp(R"({"id":"s","driver":"sim","params":{"waveform":"step"}})") != comp(R"({"id":"s","driver":"sim"})"));
+  CHECK(comp(R"({"id":"p","driver":"sdp8xx","uses":{"bus":"b"}},{"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22}})") !=
+        comp(R"({"id":"p","driver":"sdp8xx","uses":{"bus":"c"}},{"id":"c","driver":"i2c_bus","pins":{"sda":21,"scl":22}})"));
+}
+
+static void test_action_args() {
+  ParamSpec samples;
+  samples.name = "samples";
+  samples.type = ParamType::Int;
+  samples.min = 1;
+  samples.max = 1000;
+  samples.def = 20;
+  const std::vector<ParamSpec> args = {samples};  // an action with one argument
+  Params p;
+  std::string err, name;
+  CHECK(parse_params(args, nullptr, &p, &err, &name));
+  CHECK_EQ(p.integer("samples"), 20);
+  Json a(R"({"samples":5})");
+  CHECK(parse_params(args, a.p, &p, &err, &name));
+  CHECK_EQ(p.integer("samples"), 5);
+  Json b(R"({"samples":0})");
+  CHECK(!parse_params(args, b.p, &p, &err, &name));
+  CHECK_EQ(name, std::string("samples"));
+  CHECK(find_driver("i2c_bus")->action("scan") != nullptr);
+  CHECK(find_driver("hx711")->action("tare") == nullptr);
+}
+
+// ---------------------------------------------------------------------------
+
+static void test_ring() {
+  SampleRing r(16);
+  CHECK_EQ(r.capacity(), size_t(16));
+  for (int i = 0; i < 20; ++i) r.push({i, float(i), 0});
+  CHECK_EQ(r.size(), size_t(16));
+  CHECK_EQ(r.take_drops(), 4u);
+  CHECK_EQ(r.take_drops(), 0u);
+  Sample out[32];
+  CHECK_EQ(r.pop(out, 10), size_t(10));
+  CHECK_EQ(out[0].ts_us, int64_t(0));
+  CHECK_EQ(out[9].v, 9.0f);
+  CHECK_EQ(r.pop(out, 32), size_t(6));
+  CHECK_EQ(out[5].ts_us, int64_t(15));
+  CHECK_EQ(r.size(), size_t(0));
+  // wrap-around of the 32-bit counters
+  for (int k = 0; k < 1000; ++k) {
+    r.push({k, 0, 0});
+    CHECK_EQ(r.pop(out, 1), size_t(1));
+  }
+  CHECK_EQ(ring_capacity(10, 100), size_t(16));
+  CHECK_EQ(ring_capacity(100, 100), size_t(64));
+  CHECK_EQ(ring_capacity(1000, 1000), size_t(1024));
+}
+
+static void test_batch() {
+  std::vector<ChannelSamples> ch(3);
+  ch[0].name = "lift_front.raw";
+  ch[0].samples = {{1000100, 81234.0f, 0}, {1100112, 81240.5f, 0}, Sample::invalid(1200109, kStTimeout)};
+  ch[1].name = "drag.raw";
+  ch[1].samples = {{1003200, -4410.0f, 0}, {1103210, -4402.0f, 0}};
+  ch[2].name = "empty.raw";
+  uint32_t seq = 7;
+  auto msgs = encode_data(ch, &seq, 3, 999);
+  CHECK_EQ(msgs.size(), size_t(1));
+  CHECK_EQ(seq, 8u);
+  CHECK_EQ(msgs[0], std::string(
+      R"({"t":"data","seq":7,"t0":1000100,"ch":{"lift_front.raw":{"dt":[0,100012,200009],"v":[81234,81240.5,null],"st":[0,0,2]},)"
+      R"("drag.raw":{"dt":[3100,103110],"v":[-4410,-4402]}},"drops":3})"));
+
+  // nothing to send
+  std::vector<ChannelSamples> none(1);
+  none[0].name = "a.b";
+  CHECK(encode_data(none, &seq, 0, 5).empty());
+  auto d = encode_data(none, &seq, 4, 5);
+  CHECK_EQ(d.size(), size_t(1));
+  CHECK_EQ(d[0], std::string(R"({"t":"data","seq":8,"t0":5,"ch":{},"drops":4})"));
+
+  // splitting: many worst-case samples, small limit
+  std::vector<ChannelSamples> big(2);
+  big[0].name = "a.long_channel_name";
+  big[1].name = "b.x";
+  for (int i = 0; i < 500; ++i) {
+    big[0].samples.push_back({int64_t(1) << 50, -1.17549435e-38f, 5});
+    big[1].samples.push_back({int64_t(1) << 50, 123456.789f, 0});
+  }
+  big[0].samples[0].ts_us = -(int64_t(1) << 62);  // dt becomes huge
+  seq = 0;
+  auto parts = encode_data(big, &seq, 9, 0, 2048);
+  CHECK(parts.size() > 10);
+  CHECK_EQ(seq, uint32_t(parts.size()));
+  size_t total = 0;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    CHECK(parts[i].size() <= 2048);
+    Json j(parts[i]);
+    CHECK(j.p != nullptr);
+    CHECK_EQ(cJSON_GetObjectItem(j.p, "seq")->valueint, int(i));
+    CHECK_EQ(cJSON_GetObjectItem(j.p, "drops")->valueint, i == 0 ? 9 : 0);
+    for (const cJSON* c = cJSON_GetObjectItem(j.p, "ch")->child; c; c = c->next) {
+      int n = cJSON_GetArraySize(cJSON_GetObjectItem(c, "v"));
+      CHECK_EQ(n, cJSON_GetArraySize(cJSON_GetObjectItem(c, "dt")));
+      total += size_t(n);
+    }
+  }
+  CHECK_EQ(total, size_t(1000));
+  // default limit is 16 KiB
+  seq = 0;
+  for (const auto& m : encode_data(big, &seq, 0, 0)) CHECK(m.size() <= kMaxMessageBytes);
+}
+
+static void test_lease() {
+  Lease l(1000);
+  CHECK(l.state() == Lease::State::Idle);
+  CHECK(l.check(10'000'000, false) == FailsafeReason::None);  // idle never fails safe
+  l.on_setpoint(0);
+  CHECK(l.check(500'000, true) == FailsafeReason::None);
+  l.on_keepalive(900'000);
+  CHECK(l.check(1'800'000, true) == FailsafeReason::None);
+  CHECK(l.check(1'900'001, true) == FailsafeReason::Timeout);
+  CHECK(l.state() == Lease::State::Failsafe);
+  CHECK(l.check(5'000'000, true) == FailsafeReason::None);  // reported once
+  l.on_keepalive(5'000'000);
+  CHECK(l.state() == Lease::State::Failsafe);  // keepalive alone does not resume
+  l.on_setpoint(5'000'000);
+  CHECK(l.state() == Lease::State::Active);
+  CHECK(l.check(5'000'010, false) == FailsafeReason::LinkDown);
+  CHECK_EQ(std::string(failsafe_reason_name(FailsafeReason::LinkDown)), std::string("link_down"));
+}
+
+static void test_actuator_math() {
+  CHECK_EQ(rate_limit(0, 10, 10, 0.1f), 1.0f);
+  CHECK_EQ(rate_limit(0, -10, 10, 0.1f), -1.0f);
+  CHECK_EQ(rate_limit(0, 0.5f, 10, 0.1f), 0.5f);
+  CHECK_EQ(rate_limit(0, 10, 0, 0.1f), 10.0f);
+  CHECK_EQ(rate_limit(NAN, 3, 10, 0.1f), 3.0f);
+  CHECK_EQ(servo_deg_to_us(-15, -15, 25, 1000, 2000), 1000.0f);
+  CHECK_EQ(servo_deg_to_us(25, -15, 25, 1000, 2000), 2000.0f);
+  CHECK_EQ(servo_deg_to_us(5, -15, 25, 1000, 2000), 1500.0f);
+  CHECK_EQ(servo_deg_to_us(90, -15, 25, 1000, 2000), 2000.0f);
+  CHECK_EQ(servo_us_to_duty(1500, 16), 4915u);
+  CHECK_EQ(servo_us_to_duty(20000, 16), 65536u);
+}
+
+static void test_codecs() {
+  CHECK_EQ(hx711_to_signed(0x000001), 1);
+  CHECK_EQ(hx711_to_signed(0xFFFFFF), -1);
+  CHECK_EQ(hx711_to_signed(0x800000), -8388608);
+  CHECK_EQ(hx711_to_signed(0x7FFFFF), 8388607);
+  CHECK(hx711_saturated(8388607));
+  CHECK(hx711_saturated(-8388608));
+  CHECK(!hx711_saturated(0));
+  CHECK_EQ(hx711_gain_pulses(128), 1);
+  CHECK_EQ(hx711_gain_pulses(32), 2);
+  CHECK_EQ(hx711_gain_pulses(64), 3);
+  const uint8_t beef[2] = {0xBE, 0xEF};
+  CHECK_EQ(int(sensirion_crc8(beef, 2)), 0x92);  // datasheet example
+  // dp = 600 / 60 = 10 Pa, temp = 4600 / 200 = 23 degC
+  uint8_t f[9] = {0x02, 0x58, 0, 0x11, 0xF8, 0, 0x00, 0x3C, 0};
+  f[2] = sensirion_crc8(f, 2);
+  f[5] = sensirion_crc8(f + 3, 2);
+  f[8] = sensirion_crc8(f + 6, 2);
+  float dp = 0, t = 0;
+  CHECK(sdp_decode(f, &dp, &t) == SdpDecode::Ok);
+  CHECK_EQ(dp, 10.0f);
+  CHECK_EQ(t, 23.0f);
+  f[1] ^= 1;
+  CHECK(sdp_decode(f, &dp, &t) == SdpDecode::CrcError);
+}
+
+static void test_simgen() {
+  SimGen s(SimGen::Wave::Sine, 2, 1, 4, 0);
+  CHECK(std::fabs(s.value(1.0) - 3.0) < 1e-9);
+  CHECK(std::fabs(s.value(3.0) + 1.0) < 1e-9);
+  SimGen st(SimGen::Wave::Step, 1, 0, 2, 0);
+  CHECK_EQ(st.value(0.5), 1.0);
+  CHECK_EQ(st.value(1.5), -1.0);
+  SimGen n(SimGen::Wave::Noise, 1, 5, 1, 0);
+  double sum = 0, sq = 0;
+  for (int i = 0; i < 20000; ++i) {
+    double v = n.value(0);
+    sum += v;
+    sq += (v - 5) * (v - 5);
+  }
+  CHECK(std::fabs(sum / 20000 - 5) < 0.05);
+  CHECK(std::fabs(std::sqrt(sq / 20000) - 1) < 0.05);
+  CHECK(SimGen::wave_from_name("step") == SimGen::Wave::Step);
+}
+
+int main(int argc, char** argv) {
+  if (argc == 3 && std::strcmp(argv[1], "--hash") == 0) {
+    Json j(read_file(argv[2]));
+    if (!j.p) return 2;
+    std::printf("%s\n", json::canonical_hash(j.p).c_str());
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--catalog") == 0) {
+    std::printf("%s\n%s\n", catalog_json().c_str(), catalog_hash().c_str());
+    return 0;
+  }
+  struct {
+    const char* name;
+    void (*fn)();
+  } tests[] = {
+      {"sha256", test_sha256},           {"json_fmt", test_json_fmt},
+      {"canonical", test_canonical},     {"board", test_board},
+      {"catalog", test_catalog},         {"config_valid", test_config_valid},
+      {"config_errors", test_config_errors}, {"config_equal", test_config_equal},
+      {"action_args", test_action_args},
+      {"ring", test_ring},               {"batch", test_batch},
+      {"lease", test_lease},             {"actuator_math", test_actuator_math},
+      {"codecs", test_codecs},           {"simgen", test_simgen},
+  };
+  for (auto& t : tests) {
+    int before = g_failures;
+    t.fn();
+    std::printf("%s %s\n", g_failures == before ? "ok  " : "FAIL", t.name);
+  }
+  std::printf("%d checks, %d failures\n", g_checks, g_failures);
+  return g_failures ? 1 : 0;
+}

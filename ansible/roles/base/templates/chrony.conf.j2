@@ -1,0 +1,9 @@
+# Managed by the wind tunnel controller (ansible/roles/base; docs/spec/network-and-time.md).
+# Internet time whenever the uplink has internet; otherwise the RTC carries the time.
+{% for pool in wt_ntp_pools %}
+pool {{ pool }} iburst
+{% endfor %}
+# Serve time to the nodes on the access point, even when no internet source is
+# reachable (then the Pi's own clock, ranked low).
+allow {{ wt_ap_network }}
+local stratum 10

@@ -1,0 +1,467 @@
+# Windtunnel node firmware
+
+One generic firmware for all ESP32 nodes of the wind tunnel controller. What a
+node measures or drives is set at runtime by a config that the Pi pushes over
+the node link; adding a sensor needs no reflash. Specs:
+[node-firmware](../docs/spec/node-firmware.md),
+[node-protocol](../docs/spec/node-protocol.md) (protocol v1),
+[network-and-time](../docs/spec/network-and-time.md).
+
+* ESP-IDF 5.5.3 through PlatformIO (`espressif32@6.13.0`, env `esp32dev`), C++17
+* Target: ESP32 (ESP-WROOM-32 DevKitC, 4 MB flash)
+* Version: [`VERSION`](VERSION) (reported as `fw.version`)
+
+## Build
+
+```sh
+uv tool install platformio        # or: pip install --user platformio
+cd firmware
+pio run -e esp32dev
+```
+
+The first build downloads the toolchain, ESP-IDF and the managed components
+(`espressif/esp_websocket_client`, `espressif/mdns`; versions locked in
+`dependencies.lock`). Outputs in `.pio/build/esp32dev/`:
+
+| File | Flash offset | What |
+|---|---|---|
+| `bootloader.bin` | `0x1000` | Bootloader (with app rollback) |
+| `partitions.bin` | `0x8000` | Partition table ([`partitions.csv`](partitions.csv)) |
+| `ota_data_initial.bin` | `0xF000` | Empty OTA selection: boot `ota_0` |
+| `firmware.bin` | `0x20000` | The app; this same file is the OTA image |
+
+Settings that differ from the ESP-IDF defaults are in
+[`sdkconfig.defaults`](sdkconfig.defaults). `sdkconfig.esp32dev` is generated
+from it and is not committed.
+
+### Host unit tests
+
+The pure logic in `src/core/` (config validation, catalogue JSON, canonical
+JSON and hash, data batching, ring buffer, failsafe lease, rate limiting,
+sensor decoding, signal generator) builds with the system `g++`:
+
+```sh
+cd firmware/test_host
+make            # builds with -Wall -Wextra -Werror and ASan/UBSan, runs the tests
+```
+
+It also checks the node's `config_hash` against the Python reference
+[`test_host/config_hash.py`](test_host/config_hash.py). cJSON is taken from the
+ESP-IDF package that `pio run` installs; set `CJSON_DIR` to use another copy.
+
+`./build/tests --catalog` prints the exact driver catalogue JSON and its hash
+(handy for the backend's simulated nodes).
+
+## Flash layout
+
+| Partition | Type | Offset | Size | Content |
+|---|---|---|---|---|
+| `nvs` | data/nvs | 0x9000 | 24 KiB | Config |
+| `otadata` | data/ota | 0xF000 | 8 KiB | Active slot |
+| `phy_init` | data/phy | 0x11000 | 4 KiB | RF calibration |
+| `ota_0` | app | 0x20000 | 1.75 MiB | Firmware slot A |
+| `ota_1` | app | 0x1E0000 | 1.75 MiB | Firmware slot B |
+| `prov` | data/nvs | 0x3A0000 | 24 KiB | Provisioning (survives factory reset) |
+| `coredump` | data/coredump | 0x3B0000 | 64 KiB | Crash dumps |
+
+## Provisioning
+
+A node needs WiFi credentials, the server address and the node token. They
+live in the NVS partition `prov`, namespace `prov`:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `ssid` | yes | WiFi network (the Pi's AP) |
+| `psk` | no | WiFi password; empty = open network |
+| `server` | no | `host` or `host:port` of the backend, default `10.42.0.1` (port 80) |
+| `token` | yes | Node token (`/etc/windtunnel/secrets/node_token` on the Pi) |
+| `name` | no | Name, only shown in the node's own log |
+
+Example CSV (`prov.csv`):
+
+```csv
+key,type,encoding,value
+prov,namespace,,
+ssid,data,string,windtunnel
+psk,data,string,<ap passphrase>
+server,data,string,10.42.0.1
+token,data,string,<node token>
+name,data,string,Force balance
+```
+
+Build the 24 KiB image with
+[esp-idf-nvs-partition-gen](https://pypi.org/project/esp-idf-nvs-partition-gen/):
+
+```sh
+pip install esp-idf-nvs-partition-gen
+python -m esp_idf_nvs_partition_gen generate prov.csv prov.bin 0x6000
+```
+
+### First flash (new node)
+
+```sh
+B=.pio/build/esp32dev
+esptool.py --chip esp32 -p /dev/ttyUSB0 -b 460800 \
+  --before default_reset --after hard_reset \
+  write_flash --flash_mode dio --flash_freq 40m --flash_size 4MB \
+  0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin 0xF000 $B/ota_data_initial.bin \
+  0x20000 $B/firmware.bin 0x3A0000 prov.bin
+```
+
+(esptool 5 also accepts `write-flash`.) To re-provision only, write
+`0x3A0000 prov.bin`. To start from a blank chip, run `esptool.py erase_flash`
+first; that also erases the provisioning.
+
+A node without provisioning logs, every 30 s, that it is not provisioned and
+how to fix it, and keeps running its stored config (no fallback AP in v1).
+
+### Development without a provisioning image
+
+`pio run -e esp32dev -t menuconfig` → *Windtunnel node* has `WT_DEV_SSID`,
+`WT_DEV_PSK`, `WT_DEV_SERVER`, `WT_DEV_TOKEN`. They are used only when the
+`prov` partition has no SSID, are empty by default and end up only in the
+git-ignored `sdkconfig.esp32dev`. Never put real credentials in
+`sdkconfig.defaults`. The same menu sets the status LED GPIO (default 2, the
+DevKitC's blue LED) and the board name reported in `hello`.
+
+## Source layout
+
+```
+src/main.cpp        start-up order
+src/core/           pure C++ (host-tested): catalogue, config validation, canonical JSON,
+                    sha256, batch encoder, sample ring, lease/rate limit, codecs, sim generator
+src/app/            ESP-IDF modules: link (WebSocket, discovery, session), commands, net (WiFi,
+                    mDNS), timesync (SNTP), config_service, components (component layer,
+                    acq_poll), actuate, sampler (link_tx), ota, node_status (LED, state),
+                    logfwd, prov, store, device
+src/drivers/        driver interface, registry and one file per driver
+test_host/          host unit tests
+```
+
+Tasks: WiFi/lwIP/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
+events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
+(polled drivers) and `actuate` (100 Hz) on core 1. All long-running tasks are
+watched by the task watchdog (10 s, reboot on hang). Every hardware wait has
+a timeout.
+
+## Protocol notes for the backend
+
+These are the choices made where the protocol spec leaves room. The backend
+should match them.
+
+### Connection
+
+* URL `ws://<host>:<port>/api/nodes/ws`, text frames with JSON only. `hello`
+  advertises `"encodings": ["json"]`; a `welcome.encoding` other than `json`
+  is logged and ignored. The server must not fragment a message over several
+  WebSocket frames; messages up to 20 KiB are accepted.
+* Discovery, one candidate per attempt: provisioned `server` → DHCP gateway
+  (same port) → mDNS `windtunnel.local` (same port). Backoff after a failed
+  attempt: 1, 2, 5, then every 10 s; after a session ends the first retry is
+  after 1 s and starts again at the provisioned server.
+* The client pings every 5 s and closes after 15 s without a pong; the node
+  also closes after 15 s without any received frame (server pings count).
+* After connecting the node sends `hello` and waits 10 s for `welcome`,
+  otherwise it closes and retries.
+
+### hello
+
+As in the spec, with these details:
+
+* `config_hash` is `null` when the node has no (valid) config.
+* `fw.build` is the compile time as `YYYY-MM-DDTHH:MM:SSZ`; `fw.idf` e.g.
+  `"v5.5.3"`; `fw.partition` `"ota_0"`/`"ota_1"`.
+* `hw.rev` is the chip's major revision (3 for ESP32 v3.x); `hw.board` comes
+  from Kconfig (`esp32-devkitc`).
+* `reset_reason`: `poweron`, `external`, `software`, `panic`, `int_wdt`,
+  `task_wdt`, `wdt`, `deepsleep`, `brownout`, `sdio`, `unknown`.
+* `time_synced` is true only after an SNTP sync.
+
+### welcome
+
+* `server_time_us` sets the node clock if SNTP has not synced yet (so sample
+  timestamps are plausible right away; `state.time_source` is then
+  `"welcome"`). SNTP then runs against the same host, re-syncing every 10 min.
+* `adopted`: an un-adopted node keeps running but sends **no `data`**. A
+  `config.set` also marks the node adopted for the rest of the connection, so
+  adoption does not need a reconnect.
+* `need_catalog: true` → event `catalog` (below), before the config is applied.
+* `config` (object or null) → validate, apply, store, then event
+  `config.applied`. `welcome` also confirms a pending OTA image.
+* `seq` of `data` restarts at 0 after each `welcome`, and samples acquired
+  before it are discarded.
+
+### Envelopes
+
+```jsonc
+{"t":"reply","re":42,"ok":true,"result":{...}}
+{"t":"reply","re":42,"ok":false,"error":{"code":"invalid_config","msg":"aoa: pins.signal: ...","details":[...]}}
+{"t":"event","kind":"ota.progress","ts":1796457600123456,"data":{...}}
+```
+
+* `error.details` is always an array (empty when there is nothing per
+  component). Config issues are `{"component": "aoa" | null, "field": "pins.signal", "msg": "..."}`;
+  `component` is `null` for the document itself and `"#<index>"` when the
+  component has no valid id. `error.msg` summarises the first issue.
+* A `cmd` without a numeric `id`, or a message with an unknown `t`, gets a
+  `reply` with `"re": null` (or the message's `id` if it has one).
+* Every event carries `ts` (Unix µs) and its payload in `data`.
+
+### Events
+
+| `kind` | `data` |
+|---|---|
+| `catalog` | `{"catalog_hash": "sha256:…", "drivers": [ …catalogue… ]}` |
+| `config.applied` | ok: `{"ok": true, "config_hash", "changed", "warnings": [issues], "components": {status}}`; rejected: `{"ok": false, "error": {"code", "msg", "details"}}` |
+| `component.error` | `{"component", "msg"}`, sent when a component goes from ok to error (recovery shows in `state`) |
+| `actuator.failsafe` | `{"component", "action": "hold\|value\|disable", "reason": "timeout\|link_down", "value"?}` |
+| `ota.progress` | `{"state": "start\|download\|verify\|done\|error", "bytes", "size", "pct", "msg"?}` |
+| `log` | `{"level": "error\|warn\|info\|debug\|verbose", "tag", "msg", "dropped"?}` (max 10/s; `dropped` counts lines lost since the last one) |
+
+Events are only sent during a session (after `welcome`); others are dropped.
+`config.applied` follows a config in `welcome`, and also a `config.set` that
+changed or rejected the config (after its reply).
+
+### state
+
+Sent every 5 s and within 250 ms of a change, during a session:
+
+```json
+{"t":"state","ts":1796457600123456,"uptime_s":3600,"heap_free":180000,"heap_min":150000,
+ "rssi":-55,"time_synced":true,"time_source":"sntp","time_offset_us":-1200,
+ "config_hash":"sha256:…","adopted":true,"ota":"valid","problem":false,
+ "components":{
+   "drag":{"driver":"hx711","state":"ok","rates":{"raw":0.625}},
+   "aoa":{"driver":"servo_pwm","state":"failsafe","lease":"failsafe","driving":true,"angle":7.5,"target":7.5},
+   "pitot":{"driver":"sdp8xx","state":"error","error":"no valid reading from the sensor at 0x26 (ESP_FAIL)"}}}
+```
+
+Component `state`: `ok`, `error` (with `error`), `stopped`, `failsafe`
+(actuator in failsafe). Actuators add `lease`: `idle` (no setpoint since
+start), `active`, `failsafe`. `rates` gives the rate in Hz that each input
+channel is guaranteed to send at, as configured (HX711: `rate_hz / avg`;
+gpio_in: `1000 / report_ms`, changes come in addition); the server judges a
+channel stale only after about three missed samples plus one batch. `problem` is true on any component error or
+active failsafe (the LED then shows short-long).
+
+### Config and config_hash
+
+* Validation follows the spec; see [`src/core/config.cpp`](src/core/config.cpp).
+  Rules beyond the spec: `schema` must be 1; `batch_ms` 20–1000 (default 100);
+  `name` ≤ 64 chars; at most 16 components; `id` is 1–32 chars, a letter then
+  letters/digits/`_` (no `.` or `-`: channels are `<node>.<id>.<channel>`, and formulas refer to them by name);
+  unknown pins, params and `uses` keys are errors; unknown other fields are
+  warnings; `version`, if given, must equal the driver's version; pins must
+  exist on the ESP32 (0–19, 21–23, 25–27, 32–39), `analog` pins must be on
+  ADC1 (32–39); duplicate I²C address on one bus; at most 2 `i2c_bus` and 8
+  `servo_pwm`. Warnings: strapping pins (0, 2, 5, 12, 15), console pins (1,
+  3), the status LED pin (the LED is then switched off), an actuator without
+  `failsafe` (default `{"timeout_ms": 1000, "action": "hold"}`), HX711 `dout`
+  on GPIO 34–39 (no internal pull-up: fit an external one).
+* `failsafe` is only allowed on drivers with an output channel:
+  `timeout_ms` 50–600000 (default 1000), `action` `hold|value|disable`,
+  `value` required for `value` (servo: within min_deg..max_deg; gpio_out: 0 or 1).
+* **config_hash** = `"sha256:"` + hex SHA-256 of the **canonical JSON** of the
+  config object as received:
+  * object keys sorted (UTF-8 byte order = code point order), no whitespace;
+  * numbers: whole numbers with |x| < 2^53 as integers (`100.0` → `100`), all
+    others in the shortest form that round-trips (Python `repr(float)`, e.g.
+    `9007199254740992.0`, `1e+16`). The node cannot tell a JSON integer from
+    a float, so the hashes agree for such large numbers only when the server
+    holds them as floats;
+  * strings escaped like `json.dumps(..., ensure_ascii=False)`.
+
+  In Python (see [`test_host/config_hash.py`](test_host/config_hash.py)):
+
+  ```python
+  def canon(o):
+      if isinstance(o, float) and o.is_integer() and abs(o) < 2**53: return int(o)
+      if isinstance(o, dict): return {k: canon(v) for k, v in o.items()}
+      if isinstance(o, list): return [canon(v) for v in o]
+      return o
+  text = json.dumps(canon(cfg), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+  config_hash = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+  ```
+
+  The node stores exactly this canonical text (max 8 KiB) as a blob in NVS
+  `nvs`/`wt`/`config`; `config.get` returns it parsed, with the hash.
+  Defaults are not filled into the stored config.
+* Applying a config changes only what changed, without a reboot: a component
+  whose own entry is unchanged (same id, driver, pins, params, `uses`,
+  failsafe) keeps running, with its output, lease and samples, unless it uses
+  a component that changed or `batch_ms` changed. The others are stopped
+  (users before buses) and configured anew (buses first). A stopped
+  component's pins are left floating, with no pull resistors. A config whose
+  hash equals the running one is not re-applied (`changed: false`). If a stored config no longer
+  validates after a firmware update, the node reports `config_hash: null`, so
+  the server sends it again and sees the errors.
+* A component that validates but fails in hardware (sensor missing) is still
+  part of the applied config: it shows `state: error` and its channels send
+  `null` samples with a status.
+
+### Catalogue
+
+Shape as in the spec, plus:
+
+* pin `role`: `input`, `output`, `io` (bidirectional/open-drain, e.g. I²C;
+  needs an output-capable pin) or `analog` (ADC1 pin);
+* `uses`: `[{"name": "bus", "driver": "i2c_bus", "required": true}]`, present
+  only on drivers that reference another component;
+* param/arg `type`: `int`, `float`, `bool`, `enum` (`values` are numbers or
+  strings), `string` (with `max_len`); `int`/`float` always have `min`, `max`;
+* output channels (`dir: "out"`) have no `nominal_rate_hz`; for inputs it is
+  the rate with default params;
+* `actions[].args` use the param shape; actions without args have `"args": []`.
+* `catalog_hash` = `"sha256:"` + SHA-256 of the exact `drivers` array bytes as
+  sent; treat it as an opaque cache key.
+
+### Data
+
+```json
+{"t":"data","seq":0,"t0":1796457600000000,
+ "ch":{"lift_front.raw":{"dt":[0,100012,200009],"v":[81234,81240.5,null],"st":[0,0,2]},
+       "drag.raw":{"dt":[3100,103110],"v":[-4410,-4402]}},"drops":0}
+```
+
+* Sent every `batch_ms`, or earlier when a channel buffer is ¾ full; only in
+  a session and when adopted. Channels without new samples are left out;
+  a batch without samples is not sent (unless `drops` > 0, then with `"ch": {}`).
+* `t0` = the earliest sample time in that message; `dt` are integers ≥ 0 (µs).
+* `v`: float32 values in the shortest round-trip decimal form (integers
+  without a fraction); `null` = no valid value.
+* `st` is omitted when every sample in that channel is 0.
+* Messages are ≤ 16 KiB; a larger batch is split into several messages with
+  consecutive `seq`; `drops` is in the first of them.
+* `drops`: samples lost to full buffers since the previous batch.
+* Averaged samples (`avg` > 1) are timestamped at the mean of their
+  conversion times.
+
+### set
+
+* `{"t":"set","v":{"aoa.angle":7.5}}`: keys are `<component>.<channel>` of an
+  output channel; values are numbers. Unknown keys are ignored (rate-limited
+  log line).
+* Every `set` message (including `{}`) renews the lease of all actuators that
+  are active. An actuator in failsafe only resumes with a `set` that carries
+  a value for it.
+* Limits are applied on the node: servo angles are clamped to
+  min_deg..max_deg and rate-limited by `max_rate_deg_s`; gpio_out treats
+  values ≥ 0.5 as 1.
+* A servo is not driven (no pulses) after start until its first setpoint; the
+  first setpoint is applied directly (the real position is unknown), later
+  ones are rate-limited. Failsafe `disable` stops the pulses again. A servo
+  keeps driving across a config change that leaves its own entry unchanged;
+  one whose entry changed starts again undriven.
+* The commanded value is reported as input channel `aoa.angle_cmd` at 10 Hz
+  (`gpio_out`: `state_cmd` on change and every 1 s); `null` while the output
+  is not driven.
+
+### Commands
+
+| `op` | `args` | `result` |
+|---|---|---|
+| `node.info` | – | `hello` fields (without `t`, `token`) + `uptime_s`, `heap_free`, `heap_min`, `rssi`, `ip`, `ssid`, `server`, `adopted`, `name` (from welcome), `log_level`, `time{source,last_offset_us,last_sync_us,now_us}`, `partitions{running,boot,next_update,ota_state,slot_size}` |
+| `node.reboot` | `{delay_ms=500}` (0–60000) | `{}`, then reboot |
+| `node.identify` | `{seconds=10}` (0–600; 0 stops) | `{}` |
+| `node.factory_reset` | `{keep_provisioning=true}` | `{"kept_provisioning", "rebooting": true}`; erases the config (and `prov` if false), then reboots |
+| `config.get` | – | `{"config": {…} \| null, "config_hash": "sha256:…" \| null}` |
+| `config.set` | `{config}` | `{"config_hash", "changed", "warnings": [issues], "components": {status}}`; errors: `invalid_config` with `details` |
+| `catalog.get` | – | `{"catalog_hash", "drivers": […]}` |
+| `component.action` | `{component, action, args}` | driver-specific, e.g. scan `{"addresses": [38]}`; unknown component `invalid_args`, unknown action `unsupported` |
+| `ota.start` | `{url, sha256, size, version}` | see OTA |
+| `wifi.set` | `{ssid, psk, server?}` | `{"revert_after_s": 60}` |
+| `log.level` | `{level}`: `none\|error\|warn\|info\|debug\|verbose` (default `warn`) | `{"level"}` |
+
+Unknown `op` → `unsupported`. While an OTA update runs, `config.set`,
+`component.action`, `ota.start`, `wifi.set`, `node.reboot` and
+`node.factory_reset` answer `busy`. Commands are handled one at a time in
+arrival order.
+
+### OTA
+
+1. `ota.start {url, sha256, size, version}`. `url` may be absolute
+   (`http://…`) or a path (`/firmware/node-1.0.1.bin`, fetched from the
+   server the node is connected to). `sha256` is 64 hex digits (a `sha256:`
+   prefix is accepted) of the whole `.bin` file; `size` its length in bytes
+   (≤ slot size, 1.75 MiB).
+2. The node downloads into the inactive slot with `esp_https_ota`, sends
+   `ota.progress` every 5 % (or 2 s), checks the HTTP length and the
+   downloaded length against `size`, then reads the slot back and compares
+   its SHA-256 with `sha256` (`state: verify`).
+3. **The reply comes at the end**: `ok: true` with
+   `{"version", "bytes", "rebooting": true}` once the image is written,
+   verified and selected, then the node reboots after 1 s. On failure:
+   `ok: false` (`invalid_args` for size/hash mismatch, `hw_error` for
+   download/flash errors) plus `ota.progress` `state: error`; the old firmware
+   keeps running. The backend's timeout for `ota.start` must therefore be long
+   (minutes); progress events show it is alive.
+4. The new image boots pending verification and must receive `welcome`
+   within 120 s; it then marks itself valid. Otherwise it reboots and the
+   bootloader rolls back. `state.ota` / `node.info.partitions.ota_state` show
+   `pending_verify` until then.
+
+### wifi.set
+
+The new `ssid`/`psk`/`server` (server optional: keeps the current one) are
+staged in the `prov` partition, the reply is sent, and the node reconnects
+with them. If it gets a `welcome` within 60 s, they become permanent;
+otherwise (also across a reboot) they are dropped and the node goes back to
+the old network.
+
+### Status LED (GPIO 2)
+
+| Pattern | Meaning |
+|---|---|
+| Fast blink (100/100 ms) | Connecting to WiFi, or not provisioned |
+| Double blink | WiFi OK, server not connected |
+| Short flash every 2 s | Connected, adopted, running |
+| Solid | Connected, not adopted |
+| Rapid flash (50/50 ms) | `node.identify` |
+| Short-long | Component error or failsafe active |
+
+## Drivers
+
+Channels are `<component id>.<channel>`. Values are raw sensor units.
+
+| Driver | Pins | Params (default) | Channels | Actions |
+|---|---|---|---|---|
+| `i2c_bus` | `sda`, `scl` (io) | `freq_hz` 10k–1M (400000), `pullup` (true) | – | `scan` |
+| `sdp8xx` | – (`uses.bus`) | `address` 37/38 = 0x25/0x26 (37), `rate_hz` 1–500 (100), `averaging` (true) | `dp` Pa, `temp` degC | – |
+| `hx711` | `dout` (input), `sck` (output) | `gain` 128/64/32 (128), `avg` 1–64 (1), `rate_hz` 10/80 (10) | `raw` counts | – |
+| `servo_pwm` | `signal` (output) | `min_us`/`max_us` 500–2500 (1000/2000), `min_deg`/`max_deg` ±360 (−45/45), `max_rate_deg_s` 0–1000, 0 = none (30) | out `angle` deg, in `angle_cmd` deg | – |
+| `gpio_in` | `pin` (input) | `pull` none/up/down (none), `invert`, `debounce_ms` 0–1000 (10), `poll_hz` 1–1000 (100), `report_ms` 100–60000 (1000) | `state` 0/1 | – |
+| `gpio_out` | `pin` (output) | `initial` (false), `invert`, `open_drain` | out `state`, in `state_cmd` | – |
+| `adc` | `pin` (analog, ADC1) | `atten` 0/2.5/6/12 dB (12), `rate_hz` 1–1000 (10), `avg` 1–64 (4) | `raw` counts, `mv` mV | – |
+| `sim` | – | `waveform` sine/step/noise, `rate_hz` (10), `amplitude` (1), `offset` (0), `period_s` (10), `noise` (0) | `value` (every sample `st` = 1) | – |
+
+Driver behaviour:
+
+* **sdp8xx**: continuous differential-pressure mode (0x3615 with averaging,
+  0x361E without), read every 1/`rate_hz`; `dp` = raw / scale factor, `temp` = raw / 200. Read errors give `null` with `st` 2 (timeout) or
+  3 (NACK/CRC); after 10 bad reads the component reports an error and
+  restarts the measurement once per second.
+* **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
+  module reads as timeout, not 0; GPIO 34–39 need an external one), 24 bits
+  clocked out with short critical sections, gain pulses per `gain`. No
+  data-ready within max(100 ms, 3 periods) gives `null` with `st` 2 and a
+  component error (after a 1 s start-up grace). DOUT still low after a read
+  (shorted or unpowered module) gives `null` with `st` 3 and a component
+  error, retried once per period; reads never come faster than 1.5 ×
+  `rate_hz`. `raw` = counts (the mean of `avg` conversions); 0x7FFFFF/0x800000 are sent
+  with `st` 5 (saturated). The first conversion after start is discarded.
+* **adc**: ADC1 oneshot, 12 bit, line-fitting calibration (`default_vref`
+  1100 mV when the eFuse has none); a raw value of 4095 is sent with `st` 5.
+* Nodes report raw values only. Zero, tare and every other calibration are data
+  on the server (versioned, with their measurement points), so there is one
+  place that defines what a raw value means.
+
+## Not tested here
+
+Built and host-tested only; nothing ran on an ESP32 yet. To check on
+hardware: WiFi/discovery/reconnect against the real backend, HX711 timing
+(10 and 80 SPS), data-ready timeouts with a disconnected module and the
+error with DOUT held low, pins floating after a component is removed, a servo
+that keeps driving while another component's config changes, SDP810/811
+readout on both addresses, servo pulses on a scope, ADC calibration values,
+OTA download + rollback (power-cycle a pending image without a server),
+`wifi.set` revert, and SNTP against chrony on the Pi.

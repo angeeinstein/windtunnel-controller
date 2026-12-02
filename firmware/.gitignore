@@ -1,0 +1,6 @@
+.pio/
+managed_components/
+sdkconfig.esp32dev
+sdkconfig.esp32dev.old
+test_host/build/
+prov.bin

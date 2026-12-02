@@ -1,0 +1,102 @@
+# Spec: deployment, configuration and updates
+
+Status: **proposed** (decisions D34–D36 in [06-decisions](../06-decisions.md)).
+This spec reuses the model of the Outpost project (`angeeinstein/outpost`),
+reduced to what the wind tunnel needs.
+
+## Principles
+
+1. **The repository is the system.** Every setting on the Pi (packages, boot config, network, kiosk, services, the application) is described in this repository and applied with **Ansible**, running locally on the Pi. Anything changed by hand is put back by the next apply, or is not managed.
+2. **Install = update = repair.** One idempotent `apply` converges the Pi to the checked-out version. Running it again is always safe, including offline (no downloads are needed if nothing changed).
+3. **Device-specific settings** live in `config/local.yml` (not in git): WiFi country, timezone, the branch to track, options. **Generated secrets** live in `/etc/windtunnel/secrets/` (root only): AP passphrase, node token, first admin password, session key. They are made once by apply and shown by `./windtunnel info`.
+4. **Application data lives outside the checkout**, in `/var/lib/windtunnel/` (database, calibrations, node configs, firmware cache), so updates and re-clones never touch it.
+5. **Native services, no Docker** (D36).
+
+## Base installation
+
+1. Flash **Raspberry Pi OS (64-bit) with desktop**, current release (Trixie), onto the **NVMe SSD** with Raspberry Pi Imager. Set the user, password and SSH key in Imager. Leave WiFi empty: the built-in radio becomes the AP.
+2. Boot, connect the internet uplink (USB WiFi stick on the phone hotspot, or USB tethering), log in on the touchscreen or over SSH, and run:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/angeeinstein/windtunnel-controller/main/install.sh | bash
+   ```
+   The installer clones the repo to `~/windtunnel-controller` (or pulls if it is already there). It runs `./windtunnel setup`, which installs the Ansible toolchain into `.venv` and asks once for the WiFi country (`AT`) and the timezone (`Europe/Vienna`). Then it runs `./windtunnel apply`.
+3. Reboot if asked. The touchscreen opens the UI. The AP `windtunnel` is up at `10.42.0.1`.
+
+**Demo profile:** `… | bash -s -- --profile demo` installs the same software on any Debian 13 machine (for example an unprivileged Proxmox LXC) with simulated hardware and nodes, without the `network` and `kiosk` roles. See [backend §2 and §13](backend.md#2-run-modes).
+
+The environment variable `WT_BRANCH` (or `wt_branch` in `config/local.yml`)
+selects the branch to track. This lets a development branch be tested on the
+tunnel before it is merged.
+
+## `./windtunnel` CLI
+
+This is a thin wrapper around `ansible-playbook`. Without arguments it shows a menu.
+
+| Command | What it does |
+|---|---|
+| `setup` | Toolchain (`.venv` with pinned ansible-core and collections) and `config/local.yml` questions |
+| `plan [tags]` | Dry run with diff |
+| `apply [tags]` | Converge or repair. Tags: `base`, `network`, `kiosk`, `app`, `agent` |
+| `update` | `git pull --ff-only`, then `setup`, then `apply` |
+| `rollback` | Check out the commit that was active before the last update, then `apply` |
+| `info` | Addresses, AP name and passphrase, admin password, versions, pending reboot |
+| `logs [unit]` | journald logs of the backend, agent or kiosk |
+
+A kernel `flock` lock ensures only one change runs at a time, whether it was
+started from a terminal or from the UI (same mechanism as the Outpost).
+
+## Ansible roles
+
+| Role | Responsibility |
+|---|---|
+| `base` | Packages, hostname `windtunnel`, timezone, locale. `config.txt`: **hardware PWM on GPIO12** (`dtoverlay=pwm,pin=12,func=4`), RTC battery charging (`dtparam=rtc_bbat_vchg=…`, only when `wt_rtc_rechargeable: true`). journald size limits. **chrony**: internet pools when available, serving time on the AP (`allow 10.42.0.0/24`, `local stratum 10`). |
+| `network` | NetworkManager profiles:<br>• `wt-ap` on the built-in radio: AP, `10.42.0.1/24`, 2.4 GHz channel 6, country `AT`, `ipv4.never-default`, DHCP/DNS through shared mode;<br>• the **uplink**: any second WiFi adapter (USB stick) joins saved networks such as the phone hotspot; USB tethering (`usb0`) connects automatically;<br>• forwarding from the AP to the uplink is **off** by default (option `wt_ap_share_internet`);<br>• avahi `windtunnel.local`, and DNS on the AP answering `windtunnel` → 10.42.0.1. |
+| `kiosk` | Auto-login of the desktop user, Chromium in **kiosk mode** on `http://localhost/` (labwc autostart), no screen blanking, hidden cursor, a restart watchdog for the browser. |
+| `app` | System user `windtunnel` (groups for PWM/GPIO and USB serial). Backend in a **venv with locked dependencies**, run as the systemd service `windtunnel.service` on port 80 (capability `CAP_NET_BIND_SERVICE`, not root). **Frontend build** (see below). **Node firmware images** fetched into `/var/lib/windtunnel/firmware/` (see below). Database migrations run at startup. |
+| `agent` | `windtunnel-agent.service` (root), see below |
+
+## Privileged actions: the agent
+
+The backend runs **unprivileged**. Actions that need root go to a small
+**agent** (root, systemd). It answers JSON over a Unix socket that only the
+backend's group can open, and it offers only a **fixed list of actions**, each
+with validated arguments:
+
+| Action | Notes |
+|---|---|
+| `update.check` | `git fetch`; commits behind with their messages |
+| `update.install` | `./windtunnel update` as a job |
+| `apply` (repair) | `./windtunnel apply` as a job |
+| `rollback` | `./windtunnel rollback` as a job |
+| `uplink.list / join / forget` | Saved uplink WiFi networks (nmcli). **Changes that could cut off the uplink are reverted after 3 min unless confirmed** (as on the Outpost). |
+| `ap.settings` | AP name, passphrase, channel; nodes are re-provisioned over the link (`wifi.set`) first |
+| `system.reboot / shutdown` | Delayed by a few seconds so the reply gets through |
+| `time.set` | Set the clock by hand when it was never synced (RTC battery empty) |
+| `serial.flash` | Flash a node connected to the Pi's USB (esptool) with the generated provisioning image |
+
+Long actions run as **jobs in their own transient systemd unit**
+(`systemd-run`). A job therefore survives the backend and agent restarting
+during an update. Job logs are kept in `/var/lib/windtunnel-agent/jobs/`, and
+the UI streams them live and reconnects when the backend comes back.
+
+## Build artifacts
+
+* **Frontend:** built **on the Pi during apply**, and only when the frontend sources or lockfile changed. It uses Node.js from Debian and `npm ci && npm run build`; Vite builds take well under a minute on a Pi 5. The last build is kept, so a repair works offline.
+* **Node firmware:** the ESP-IDF toolchain is too heavy for the Pi. **CI builds the firmware** and publishes the images as GitHub release assets on tags `fw-v*`. The file `firmware/VERSION` in the repo pins the version the backend expects. Apply downloads and verifies (SHA-256) that version into `/var/lib/windtunnel/firmware/` once, keeping previous versions for rollback. The UI then offers to update the nodes ([node-protocol](node-protocol.md#ota-update)).
+
+## Update flow (from the UI)
+
+1. Admin → System → Update shows the uplink state (none, connected, internet reachable), the current version and branch.
+2. **Check** lists the new commits. **Install** starts the job, shows the live log, and the UI reconnects after the backend restarts.
+3. If the firmware pin changed, the UI offers **Update nodes** (OTA with rollback on each node).
+4. **Roll back** returns to the previous version if something is wrong.
+
+## CI (GitHub Actions)
+
+* Backend: lint, type check, tests (including the simulated-node integration tests).
+* Frontend: type check, lint, build.
+* Firmware: build, plus host unit tests. Release assets on `fw-v*` tags.
+* Ansible: `ansible-lint`, `yamllint`.
+
+To keep Actions minutes low, the checks run when a pull request is marked
+ready, not on every draft push (as on the Outpost).

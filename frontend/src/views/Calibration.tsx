@@ -1,0 +1,663 @@
+/* Calibration screen (mockup WT.views.calibration): airspeed curve, zero, new airspeed
+   calibration, force balance cells, tare, weight calibration, controller tuning. */
+import { useEffect, useRef, useState } from 'react';
+import { api, errorMessage } from '../api/client';
+import type { AirspeedCalibration, CalibrationsResponse, ControllerSettings } from '../api/models';
+import { cssVar, dateTime, fmt } from '../lib/format';
+import { useLoad, useNow } from '../lib/hooks';
+import { Icon } from '../lib/icons';
+import { onEvent, setLive, useLive } from '../store/live';
+import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
+import { Modal } from '../ui/Modal';
+import { openOverlay, toast, type Close } from '../ui/overlay-store';
+
+const fail = (e: unknown) => toast(errorMessage(e), 'err');
+const cellName = (c: string) => (c.charAt(0).toUpperCase() + c.slice(1)).replace(/_/g, ' ');
+const poly = (coeffs: number[], s: number) => coeffs.reduce((a, c, i) => a + c * Math.pow(s, i), 0);
+const RHO = 1.2;
+const vOf = (dp: number) => Math.sqrt((2 * Math.max(0, dp)) / RHO);
+
+/** Least squares y = a·x + b·x² (through the origin), as the backend fits it. */
+function fitQuad(pts: [number, number][]): [number, number] | null {
+  let s11 = 0;
+  let s12 = 0;
+  let s22 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  for (const [x, y] of pts) {
+    s11 += x * x;
+    s12 += x * x * x;
+    s22 += x * x * x * x;
+    y1 += x * y;
+    y2 += x * x * y;
+  }
+  const det = s11 * s22 - s12 * s12;
+  if (Math.abs(det) < 1e-12) return null;
+  return [(y1 * s22 - y2 * s12) / det, (s11 * y2 - s12 * y1) / det];
+}
+
+/** Largest airspeed deviation of the points from the curve above 3 m/s. */
+function accuracy(cal: AirspeedCalibration): number | null {
+  let worst: number | null = null;
+  for (const [s, p] of cal.points) {
+    const vr = vOf(p);
+    if (vr < 3) continue;
+    const d = Math.abs(vOf(poly(cal.coeffs, s - cal.zero_offset)) - vr);
+    worst = worst === null ? d : Math.max(worst, d);
+  }
+  return worst;
+}
+
+export function CalibrationView() {
+  const [cal, reload] = useLoad(() => api.get('/api/calibrations'));
+  const [ctl, reloadCtl] = useLoad(() => api.get('/api/control/settings'));
+  useEffect(() => onEvent('calibration.changed', reload), [reload]);
+  useEffect(() => onEvent('controller.changed', reloadCtl), [reloadCtl]);
+  useNow(500);
+  const values = useLive.getState().values;
+  const control = useLive((s) => s.control);
+
+  if (!cal) {
+    return (
+      <div className="page">
+        <p className="muted">Loading calibration…</p>
+      </div>
+    );
+  }
+  const A = cal.airspeed;
+  const B = cal.balance;
+  const created = (kind: string) => {
+    const data = (kind === 'airspeed' ? A : B) as { calibrated?: string };
+    if (data.calibrated) return data.calibrated;
+    const h = cal.history.find((x) => x.kind === kind && x.active);
+    return h ? dateTime(h.created / 1e6) : '—';
+  };
+  const acc = accuracy(A);
+  const c1 = A.coeffs[1] ?? 0;
+  const c2 = A.coeffs[2] ?? 0;
+  const tare = () =>
+    control?.mode !== 'stopped'
+      ? toast('Stop the fan first')
+      : confirmDialog('Tare balance', 'Averages 2 s of each load cell and stores it as zero. Do not touch the model.', 'Tare now', () =>
+          void api.post('/api/calibration/tare-balance').then(() => {
+            toast('Balance tared');
+            reload();
+          }, fail),
+        );
+
+  return (
+    <div className="page">
+      <div className="page-h">
+        <div>
+          <h1>Calibration</h1>
+          <p>Zeroing and taring are part of normal use. New calibrations and controller tuning need the admin PIN.</p>
+        </div>
+      </div>
+      <div className="cols">
+        <section className="panel">
+          <div className="ph">
+            <h2>Airspeed (pitot + SDP811)</h2>
+            <span className="sp" />
+            <button
+              className="btn sm"
+              onClick={() => requireAdmin(() => openOverlay((close) => <AirspeedWizard close={close} cal={cal} onSaved={reload} />), 'A new airspeed calibration needs the admin PIN.')}
+            >
+              <Icon name="lock" />
+              New calibration
+            </button>
+          </div>
+          <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Curve cal={A} now={values[cal.sources.dp]?.fresh ? values[cal.sources.dp].v : null} />
+            <div className="code">
+              {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ),   ρ = p_amb / (287.05 · T)`}
+            </div>
+            <dl className="kv">
+              <dt>Calibrated</dt>
+              <dd>
+                {created('airspeed')} · {A.note}
+              </dd>
+              <dt>Reference</dt>
+              <dd>{A.reference}</dd>
+              <dt>Tubing</dt>
+              <dd>{A.tubing}. Changing tubes or the Prandtl tube needs a new calibration.</dd>
+              <dt>Accuracy</dt>
+              <dd>{acc === null ? 'not enough points above 3 m/s' : `±${fmt(acc, 2)} m/s above 3 m/s (fit residuals); below 3 m/s low confidence`}</dd>
+              <dt>Zero offset</dt>
+              <dd className="num">{fmt(A.zero_offset, 3)} Pa (zero with the fan stopped on the Tunnel screen)</dd>
+            </dl>
+          </div>
+        </section>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <section className="panel">
+            <div className="ph">
+              <h2>Force balance</h2>
+              <span className="sp" />
+              <button className="btn sm" onClick={tare}>
+                Tare
+              </button>
+              <button
+                className="btn sm"
+                onClick={() => requireAdmin(() => openOverlay((close) => <BalanceWizard close={close} cal={cal} onSaved={reload} />), 'Calibrating the balance needs the admin PIN.')}
+              >
+                <Icon name="lock" />
+                Calibrate
+              </button>
+            </div>
+            <div className="tw">
+              <table className="t">
+                <thead>
+                  <tr>
+                    <th>Load cell</th>
+                    <th className="r">Factor</th>
+                    <th className="r">Tare</th>
+                    <th className="r">Now</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(B.cells).map(([cell, c]) => {
+                    const v = values[cal.sources.cells[cell]];
+                    return (
+                      <tr key={cell}>
+                        <td>{cellName(cell)}</td>
+                        <td className="r num">{fmt(c.k, 0)} counts/N</td>
+                        <td className="r num">{fmt(c.tare, 0)}</td>
+                        <td className="r num">{v?.fresh ? fmt(v.v, 0) : '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="pb">
+              <dl className="kv">
+                <dt>Geometry</dt>
+                <dd>Lift cells {fmt(B.lever_m * 1000, 0)} mm apart; moment about the balance centre</dd>
+                <dt>Calibrated</dt>
+                <dd>
+                  {created('balance')} · {B.method}
+                </dd>
+              </dl>
+            </div>
+          </section>
+          <section className="panel">
+            <div className="ph">
+              <h2>Airspeed controller</h2>
+              <span className="sp" />
+              <button
+                className="btn sm"
+                onClick={() =>
+                  requireAdmin(
+                    () => openOverlay((close) => <TuneDialog close={close} initial={ctl} onChanged={reloadCtl} />),
+                    'Controller tuning needs the admin PIN.',
+                  )
+                }
+              >
+                <Icon name="lock" />
+                Tune
+              </button>
+            </div>
+            <div className="pb">
+              {ctl ? (
+                <dl className="kv">
+                  <dt>Structure</dt>
+                  <dd>PI + feedforward from the fan map, anti-windup</dd>
+                  <dt>Gains</dt>
+                  <dd className="num">
+                    Kp {fmt(ctl.kp, 2)} %/(m/s) · Ki {fmt(ctl.ki, 2)} %/(m·s⁻¹·s)
+                  </dd>
+                  <dt>Feedforward</dt>
+                  <dd>{ctl.feedforward ? 'on' : 'off'}</dd>
+                  <dt>Setpoint ramp</dt>
+                  <dd className="num">{fmt(ctl.ramp, 1)} m/s per s</dd>
+                  <dt>Max airspeed</dt>
+                  <dd className="num">{fmt(ctl.max_airspeed, 1)} m/s</dd>
+                  <dt>Steady within</dt>
+                  <dd className="num">±{fmt(ctl.tolerance, 2)} m/s</dd>
+                  <dt>No screen</dt>
+                  <dd>{ctl.operator_timeout_s > 0 ? `the fan stops after ${fmt(ctl.operator_timeout_s, 0)} s without a connected screen` : 'the fan keeps running'}</dd>
+                </dl>
+              ) : (
+                <span className="muted">Loading…</span>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
+  const box = useRef<HTMLDivElement>(null);
+  const cv = useRef<HTMLCanvasElement>(null);
+  const theme = useLive((s) => s.display.theme);
+  const drawRef = useRef<() => void>(() => undefined);
+  drawRef.current = () => {
+    const b = box.current;
+    const c = cv.current;
+    if (!b || !c) return;
+    const r = b.getBoundingClientRect();
+    const d = window.devicePixelRatio || 1;
+    if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) {
+      c.width = Math.round(r.width * d);
+      c.height = Math.round(r.height * d);
+    }
+    const ctx = c.getContext('2d')!;
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    const w = r.width;
+    const hh = r.height;
+    ctx.clearRect(0, 0, w, hh);
+    const sMax = Math.max(14, Math.ceil(Math.max(0, ...cal.points.map((p) => p[0])) / 2) * 2);
+    const pMax = Math.max(250, Math.ceil(Math.max(0, ...cal.points.map((p) => p[1])) / 50) * 50);
+    const L = 46;
+    const Bm = 34;
+    const pw = w - L - 12;
+    const ph = hh - Bm - 10;
+    const X = (s: number) => L + (s / sMax) * pw;
+    const Y = (p: number) => 10 + ph - (p / pMax) * ph;
+    ctx.strokeStyle = cssVar('--line-2');
+    ctx.fillStyle = cssVar('--muted');
+    ctx.font = '12px Barlow, system-ui';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    ctx.lineWidth = 1;
+    for (let p = 0; p <= pMax; p += 50) {
+      ctx.beginPath();
+      ctx.moveTo(L, Y(p));
+      ctx.lineTo(L + pw, Y(p));
+      ctx.stroke();
+      ctx.fillText(String(p), L - 6, Y(p));
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (let s = 0; s <= sMax; s += 2) ctx.fillText(String(s), X(s), 10 + ph + 4);
+    ctx.fillText('SDP811 reading s [Pa]', L + pw / 2, 10 + ph + 18);
+    ctx.save();
+    ctx.translate(12, 10 + ph / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText('Reference Δp [Pa]', 0, 0);
+    ctx.restore();
+    ctx.strokeStyle = cssVar('--faint');
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(X(0), Y(0));
+    ctx.lineTo(X(sMax), Y(sMax * 17.5));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = cssVar('--accent');
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let s = 0; s <= sMax - 0.1; s += 0.1) {
+      const p = poly(cal.coeffs, s);
+      if (s) ctx.lineTo(X(s + cal.zero_offset), Y(p));
+      else ctx.moveTo(X(s + cal.zero_offset), Y(p));
+    }
+    ctx.stroke();
+    ctx.fillStyle = cssVar('--set');
+    for (const [s, p] of cal.points) {
+      ctx.beginPath();
+      ctx.arc(X(s), Y(p), 4.5, 0, 7);
+      ctx.fill();
+    }
+    if (now !== null) {
+      ctx.strokeStyle = cssVar('--fg');
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(X(now), 10);
+      ctx.lineTo(X(now), 10 + ph);
+      ctx.stroke();
+    }
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = cssVar('--muted');
+    ctx.fillText('● measured points   — fitted curve   - - old factor 17.5   | now', L + 8, 14);
+  };
+  useEffect(() => {
+    drawRef.current();
+  });
+  useEffect(() => {
+    const ro = new ResizeObserver(() => drawRef.current());
+    ro.observe(box.current!);
+    return () => ro.disconnect();
+  }, [theme]);
+  return (
+    <div style={{ height: 260, position: 'relative' }} ref={box}>
+      <canvas ref={cv} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-label="Airspeed calibration curve" />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- wizards
+function fanAt(u: number): void {
+  const c = useLive.getState().control;
+  void (async () => {
+    try {
+      if (u === 0) {
+        setLive({ control: await api.post('/api/control/stop') });
+        return;
+      }
+      if (!c || c.mode === 'stopped') {
+        await api.put('/api/control/target', { body: { fan: u } });
+        setLive({ control: await api.post('/api/control/start', { body: { mode: 'manual' } }) });
+        return;
+      }
+      // Switch first: the bumpless switch to manual takes over the current output as the target.
+      if (c.mode !== 'manual') await api.put('/api/control/mode', { body: { mode: 'manual' } });
+      setLive({ control: await api.put('/api/control/target', { body: { fan: u } }) });
+    } catch (e) {
+      fail(e);
+    }
+  })();
+}
+
+function useCapture() {
+  const [busy, setBusy] = useState(false);
+  const capture = (body: { kind: 'airspeed' | 'balance'; cell?: string }, then: (mean: number) => void) =>
+    adminAction(async () => {
+      setBusy(true);
+      try {
+        const r = await api.post('/api/calibration/capture', { body: { ...body, seconds: 5 } });
+        then(r.mean);
+      } finally {
+        setBusy(false);
+      }
+    }, 'Capturing calibration points needs the admin PIN.');
+  return { busy, capture };
+}
+
+function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: CalibrationsResponse; onSaved: () => void }) {
+  const [pts, setPts] = useState<[number, number][]>([]);
+  const [reference, setReference] = useState(cal.airspeed.reference);
+  const [tubing, setTubing] = useState(cal.airspeed.tubing);
+  const output = useLive((s) => s.control?.output ?? 0);
+  const { busy, capture } = useCapture();
+  const z = cal.airspeed.zero_offset;
+  const fit = pts.length >= 3 ? fitQuad(pts.map(([s, p]) => [s - z, p])) : null;
+  const maxRes = fit ? Math.max(...pts.map(([s, p]) => Math.abs(p - (fit[0] * (s - z) + fit[1] * (s - z) ** 2)))) : null;
+  const save = () => {
+    if (pts.length < 3) {
+      toast('Capture at least 3 points');
+      return;
+    }
+    adminAction(async () => {
+      const r = await api.post('/api/calibrations', { body: { kind: 'airspeed', points: pts, reference, tubing, note: 'Calibrated in the UI' } });
+      close();
+      onSaved();
+      const res = r.residuals ?? [];
+      toast(`Airspeed calibration saved (largest residual ${fmt(Math.max(0, ...res.map(Math.abs)), 1)} Pa)`);
+    }, 'A new airspeed calibration needs the admin PIN.');
+  };
+  return (
+    <Modal
+      title="New airspeed calibration"
+      close={close}
+      footer={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn pri" onClick={save}>
+            Save calibration
+          </button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <p style={{ margin: 0 }}>
+          Set a steady airspeed (Tunnel screen or the buttons below), hold the reference instrument next to the Prandtl tube, then capture. Repeat over the
+          whole range; 8–15 points recommended.
+        </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {[20, 35, 50, 65, 80].map((u) => (
+            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} onClick={() => fanAt(u)}>
+              Fan {u} %
+            </button>
+          ))}
+          <button className="btn sm" onClick={() => fanAt(0)}>
+            Stop
+          </button>
+          <span className="muted num" style={{ fontSize: 14 }}>
+            now {fmt(output, 0)} %
+          </span>
+        </div>
+        <PointTable pts={pts} setPts={setPts} xHead="Sensor s [Pa]" yHead="Reference [Pa]" xDig={2} />
+        <button
+          className="btn pri"
+          disabled={busy}
+          onClick={() =>
+            capture({ kind: 'airspeed' }, (x) =>
+              keypad({
+                title: 'Reference reading',
+                unit: 'Pa',
+                value: null,
+                min: 0,
+                max: 2000,
+                dig: 1,
+                hint: `Sensor average ${fmt(x, 2)} Pa. Enter the value shown by the handheld instrument.`,
+                onOk: (v) => setPts((p) => [...p, [x, v]]),
+              }),
+            )
+          }
+        >
+          <Icon name="plus" />
+          {busy ? 'Averaging 5 s…' : 'Capture point (average 5 s)'}
+        </button>
+        <div className="note">
+          {fit
+            ? `Fit: Δp = ${fmt(fit[0], 3)} · s ${fit[1] < 0 ? '−' : '+'} ${fmt(Math.abs(fit[1]), 5)} · s² · largest residual ${fmt(maxRes, 1)} Pa (old curve ≈ ${fmt(cal.airspeed.coeffs[1], 1)} · s).`
+            : 'Capture at least 3 points to see the fit.'}
+        </div>
+        <div className="grid2">
+          <div className="field">
+            <label className="label" htmlFor="cal-ref">
+              Reference instrument
+            </label>
+            <input id="cal-ref" value={reference} onChange={(e) => setReference(e.target.value)} />
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="cal-tube">
+              Tubing
+            </label>
+            <input id="cal-tube" value={tubing} onChange={(e) => setTubing(e.target.value)} />
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function PointTable({
+  pts,
+  setPts,
+  xHead,
+  yHead,
+  xDig,
+}: {
+  pts: [number, number][];
+  setPts: (f: (p: [number, number][]) => [number, number][]) => void;
+  xHead: string;
+  yHead: string;
+  xDig: number;
+}) {
+  return (
+    <div className="tw">
+      <table className="t">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th className="r">{xHead}</th>
+            <th className="r">{yHead}</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {pts.map((p, i) => (
+            <tr key={i}>
+              <td>{i + 1}</td>
+              <td className="r num">{fmt(p[0], xDig)}</td>
+              <td className="r num">{fmt(p[1], 1)}</td>
+              <td className="r">
+                <button className="iconbtn" aria-label="Remove point" onClick={() => setPts((x) => x.filter((_, j) => j !== i))}>
+                  <Icon name="x" />
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: CalibrationsResponse; onSaved: () => void }) {
+  const cells = Object.keys(cal.balance.cells);
+  const [cell, setCell] = useState(cells[0] ?? '');
+  const [all, setAll] = useState<Record<string, [number, number][]>>({});
+  const pts = all[cell] ?? [];
+  const setPts = (f: (p: [number, number][]) => [number, number][]) => setAll((a) => ({ ...a, [cell]: f(a[cell] ?? []) }));
+  const { busy, capture } = useCapture();
+  let k: number | null = null;
+  if (pts.length >= 2) {
+    const xy = pts.map(([raw, m]) => [(m * 9.80665) / 1000, raw]);
+    const n = xy.length;
+    let sx = 0;
+    let sy = 0;
+    let sxx = 0;
+    let sxy = 0;
+    for (const [x, y] of xy) {
+      sx += x;
+      sy += y;
+      sxx += x * x;
+      sxy += x * y;
+    }
+    const den = n * sxx - sx * sx;
+    k = Math.abs(den) > 1e-12 ? (n * sxy - sx * sy) / den : null;
+  }
+  const save = () => {
+    if (pts.length < 2) {
+      toast('Capture at least 2 points with different masses');
+      return;
+    }
+    adminAction(async () => {
+      const r = await api.post('/api/calibrations', { body: { kind: 'balance', cell, points: pts, note: `${cellName(cell)} with known masses` } });
+      onSaved();
+      toast(`${cellName(cell)}: ${fmt(r.k, 0)} counts/N saved`);
+      setAll((a) => ({ ...a, [cell]: [] }));
+    }, 'Calibrating the balance needs the admin PIN.');
+  };
+  return (
+    <Modal
+      title="Calibrate force balance"
+      close={close}
+      footer={
+        <>
+          <button className="btn" onClick={close}>
+            Close
+          </button>
+          <button className="btn pri" onClick={save}>
+            Save calibration
+          </button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <p style={{ margin: 0 }}>Choose a load cell, hang a known mass on the model and capture. Start with no mass, then add weights.</p>
+        <div className="seg sm">
+          {cells.map((c) => (
+            <button key={c} className={c === cell ? 'on' : ''} onClick={() => setCell(c)}>
+              {cellName(c)}
+            </button>
+          ))}
+        </div>
+        <PointTable pts={pts} setPts={setPts} xHead="Raw [counts]" yHead="Mass [g]" xDig={0} />
+        <button
+          className="btn pri"
+          disabled={busy}
+          onClick={() =>
+            capture({ kind: 'balance', cell }, (x) =>
+              keypad({
+                title: 'Known mass',
+                unit: 'g',
+                value: null,
+                min: 0,
+                max: 20000,
+                dig: 1,
+                hint: `Raw average ${fmt(x, 0)} counts. Enter the total mass hanging on the model.`,
+                onOk: (v) => setPts((p) => [...p, [x, v]]),
+              }),
+            )
+          }
+        >
+          <Icon name="plus" />
+          {busy ? 'Averaging 5 s…' : 'Capture point (average 5 s)'}
+        </button>
+        <div className="note">
+          {k !== null ? (
+            <>
+              Factor: <b className="num">{fmt(k, 0)}</b> counts/N from {pts.length} points (now {fmt(cal.balance.cells[cell]?.k, 0)}).
+            </>
+          ) : (
+            'Capture at least 2 points with different masses to see the factor.'
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+type TuneKey = 'kp' | 'ki' | 'ramp' | 'max_airspeed' | 'tolerance';
+
+function TuneDialog({ close, initial, onChanged }: { close: Close; initial: ControllerSettings | null; onChanged: () => void }) {
+  const [s, setS] = useState<ControllerSettings | null>(initial);
+  useEffect(() => {
+    if (!initial) void api.get('/api/control/settings').then(setS, fail);
+  }, [initial]);
+  const put = (body: Partial<ControllerSettings>) =>
+    adminAction(async () => {
+      const r = await api.put('/api/control/settings', { body });
+      setS(r);
+      onChanged();
+    }, 'Controller tuning needs the admin PIN.');
+  const rows: [TuneKey, string, string, number, number, number][] = [
+    ['kp', 'Kp', '%/(m/s)', 0, 50, 2],
+    ['ki', 'Ki', '', 0, 20, 2],
+    ['ramp', 'Setpoint ramp', 'm/s per s', 0.2, 20, 1],
+    ['max_airspeed', 'Max airspeed', 'm/s', 5, 40, 1],
+    ['tolerance', 'Steady within ±', 'm/s', 0.05, 5, 2],
+  ];
+  return (
+    <Modal
+      title="Tune airspeed controller"
+      close={close}
+      footer={
+        <button className="btn pri" onClick={close}>
+          Done
+        </button>
+      }
+    >
+      {s ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {rows.map(([k, n, u, mn, mx, dg]) => (
+            <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ flex: 1 }}>
+                {n} <span className="muted">{u}</span>
+              </span>
+              <button className="btn num" onClick={() => keypad({ title: n, unit: u, value: s[k], min: mn, max: mx, dig: dg, onOk: (v) => put({ [k]: v }) })}>
+                {fmt(s[k], dg)}
+              </button>
+            </div>
+          ))}
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input type="checkbox" checked={s.feedforward} onChange={(e) => put({ feedforward: e.target.checked })} style={{ width: 20, height: 20 }} /> Feedforward
+            from fan map
+          </label>
+          <div className="note" style={{ fontSize: 14 }}>
+            Tip: change one gain at a time and watch the airspeed plot after a setpoint step. Changes apply immediately.
+          </div>
+        </div>
+      ) : (
+        <span className="muted">Loading…</span>
+      )}
+    </Modal>
+  );
+}

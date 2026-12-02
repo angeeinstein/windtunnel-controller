@@ -1,0 +1,90 @@
+#include "device.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+#include "esp_app_desc.h"
+#include "esp_chip_info.h"
+#include "esp_flash.h"
+#include "esp_mac.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "sdkconfig.h"
+
+namespace wt::device {
+namespace {
+
+std::string g_id;
+std::string g_build;
+
+std::string iso_build_time(const char* date, const char* time) {
+  // __DATE__ "Dec  2 2026", __TIME__ "12:00:00"
+  static const char* months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  char mon[4] = {};
+  int day = 0, year = 0;
+  if (std::sscanf(date, "%3s %d %d", mon, &day, &year) != 3) return "";
+  const char* m = std::strstr(months, mon);
+  int month = m ? int(m - months) / 3 + 1 : 1;
+  char out[32];
+  std::snprintf(out, sizeof out, "%04d-%02d-%02dT%.8sZ", year, month, day, time);
+  return out;
+}
+
+}  // namespace
+
+void init() {
+  uint8_t mac[6] = {};
+  esp_efuse_mac_get_default(mac);
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "wt-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  g_id = buf;
+  const esp_app_desc_t* d = esp_app_get_description();
+  g_build = iso_build_time(d->date, d->time);
+}
+
+const std::string& id() { return g_id; }
+const char* fw_version() { return esp_app_get_description()->version; }
+const std::string& build_time() { return g_build; }
+
+const char* running_partition() {
+  const esp_partition_t* p = esp_ota_get_running_partition();
+  return p ? p->label : "?";
+}
+
+const char* reset_reason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "external";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    default: return "unknown";
+  }
+}
+
+void add_identity(cJSON* o) {
+  cJSON_AddStringToObject(o, "device_id", g_id.c_str());
+  cJSON* fw = cJSON_AddObjectToObject(o, "fw");
+  cJSON_AddStringToObject(fw, "version", fw_version());
+  cJSON_AddStringToObject(fw, "build", g_build.c_str());
+  cJSON_AddStringToObject(fw, "idf", esp_get_idf_version());
+  cJSON_AddStringToObject(fw, "partition", running_partition());
+
+  esp_chip_info_t chip;
+  esp_chip_info(&chip);
+  uint32_t flash = 0;
+  esp_flash_get_size(nullptr, &flash);
+  cJSON* hw = cJSON_AddObjectToObject(o, "hw");
+  cJSON_AddStringToObject(hw, "chip", CONFIG_IDF_TARGET);
+  cJSON_AddNumberToObject(hw, "rev", chip.revision / 100);
+  cJSON_AddNumberToObject(hw, "flash_mb", flash / (1024 * 1024));
+  cJSON_AddStringToObject(hw, "board", CONFIG_WT_BOARD_NAME);
+  cJSON_AddStringToObject(o, "reset_reason", reset_reason());
+}
+
+}  // namespace wt::device

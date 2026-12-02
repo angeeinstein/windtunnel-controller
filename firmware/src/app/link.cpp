@@ -1,0 +1,484 @@
+#include "link.hpp"
+
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+#include "actuate.hpp"
+#include "catalog.hpp"
+#include "clock.hpp"
+#include "commands.hpp"
+#include "config_service.hpp"
+#include "device.hpp"
+#include "esp_log.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "esp_websocket_client.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "json_fmt.hpp"
+#include "net.hpp"
+#include "node_status.hpp"
+#include "sampler.hpp"
+#include "tasks.hpp"
+#include "timesync.hpp"
+
+namespace wt::link {
+namespace {
+
+const char* TAG = "link";
+
+constexpr EventBits_t kConnected = BIT0;
+constexpr EventBits_t kDisconnected = BIT1;
+constexpr EventBits_t kWelcomed = BIT2;
+
+constexpr int kProtocol = 1;
+constexpr size_t kMaxRx = 20 * 1024;
+constexpr int64_t kRxTimeoutUs = 15 * 1000000;     // no traffic for 15 s: close
+constexpr int64_t kStagedTimeoutUs = 60 * 1000000;  // wifi.set must reach the server in 60 s
+constexpr int kBackoffS[] = {1, 2, 5, 10};
+
+EventGroupHandle_t g_events;
+SemaphoreHandle_t g_mu;  // guards g_client and sending
+esp_websocket_client_handle_t g_client = nullptr;
+QueueHandle_t g_worker_q;  // cJSON* messages for the worker
+QueueHandle_t g_event_q;   // std::string* events for link_tx
+
+Provisioning g_prov;
+std::string g_server;  // "host:port" while connected
+std::atomic<bool> g_session{false};
+std::atomic<bool> g_adopted{false};
+std::atomic<bool> g_reconnect{false};
+std::atomic<int64_t> g_last_rx{0};
+std::atomic<int64_t> g_staged_deadline{0};  // mono us, 0 = no staged credentials pending
+std::string g_rx;                           // reassembly, WebSocket task only
+
+// ---- receive ----------------------------------------------------------------
+
+void dispatch(const std::string& text) {
+  cJSON* msg = cJSON_ParseWithLength(text.data(), text.size());
+  if (!msg || !cJSON_IsObject(msg)) {
+    cJSON_Delete(msg);
+    ESP_LOGW(TAG, "ignoring a message that is not a JSON object (%u bytes)", unsigned(text.size()));
+    return;
+  }
+  const cJSON* t = cJSON_GetObjectItemCaseSensitive(msg, "t");
+  if (cJSON_IsString(t) && std::strcmp(t->valuestring, "set") == 0) {
+    actuate::handle_set(cJSON_GetObjectItemCaseSensitive(msg, "v"));
+    cJSON_Delete(msg);
+    return;
+  }
+  if (xQueueSend(g_worker_q, &msg, 0) != pdTRUE) {
+    ESP_LOGW(TAG, "command queue full, dropping a message");
+    cJSON_Delete(msg);
+  }
+}
+
+void on_ws_event(void*, esp_event_base_t, int32_t id, void* event_data) {
+  auto* d = static_cast<esp_websocket_event_data_t*>(event_data);
+  switch (id) {
+    case WEBSOCKET_EVENT_CONNECTED:
+      g_last_rx = clock::mono_us();
+      xEventGroupSetBits(g_events, kConnected);
+      break;
+    case WEBSOCKET_EVENT_DISCONNECTED:
+    case WEBSOCKET_EVENT_CLOSED:
+    case WEBSOCKET_EVENT_ERROR:
+      xEventGroupSetBits(g_events, kDisconnected);
+      break;
+    case WEBSOCKET_EVENT_DATA: {
+      g_last_rx = clock::mono_us();
+      if (d->op_code != 0x1 && d->op_code != 0x0) break;  // pings etc. only count as traffic
+      if (d->op_code == 0x1 && d->payload_offset == 0) g_rx.clear();
+      if (g_rx.size() + size_t(d->data_len) > kMaxRx) {
+        ESP_LOGW(TAG, "message larger than %u bytes, dropped", unsigned(kMaxRx));
+        g_rx.clear();
+        g_rx.shrink_to_fit();
+        break;
+      }
+      g_rx.append(d->data_ptr, size_t(d->data_len));
+      bool frame_done = d->payload_offset + d->data_len >= d->payload_len;
+      if (frame_done && d->fin && !g_rx.empty()) {
+        dispatch(g_rx);
+        g_rx.clear();
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void worker_task(void*) {
+  for (;;) {
+    cJSON* msg = nullptr;
+    if (xQueueReceive(g_worker_q, &msg, portMAX_DELAY) == pdTRUE) {
+      commands::handle(msg);
+      cJSON_Delete(msg);
+    }
+  }
+}
+
+// ---- connection -------------------------------------------------------------
+
+struct Server {
+  std::string host;
+  int port = 80;
+};
+
+Server parse_server(const std::string& s) {
+  Server srv;
+  size_t colon = s.rfind(':');
+  if (colon != std::string::npos && s.find(':') == colon) {
+    srv.host = s.substr(0, colon);
+    srv.port = std::atoi(s.c_str() + colon + 1);
+    if (srv.port <= 0 || srv.port > 65535) srv.port = 80;
+  } else {
+    srv.host = s;
+  }
+  return srv;
+}
+
+// Discovery order (network-and-time.md): provisioned host, DHCP gateway,
+// mDNS windtunnel.local. Returns an empty host when a candidate is unusable.
+Server candidate(int index) {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  Server prov = parse_server(g_prov.server);
+  xSemaphoreGive(g_mu);
+  switch (index % 3) {
+    case 0:
+      return prov;
+    case 1: {
+      Server gw;
+      gw.host = net::gateway();
+      gw.port = prov.port;
+      if (gw.host == prov.host) gw.host.clear();
+      return gw;
+    }
+    default: {
+      Server m;
+      m.port = prov.port;
+      if (!net::resolve_mdns("windtunnel", &m.host, 2000)) {
+        ESP_LOGI(TAG, "mDNS: windtunnel.local not found");
+        m.host.clear();
+      }
+      return m;
+    }
+  }
+}
+
+std::string build_hello() {
+  cJSON* h = cJSON_CreateObject();
+  cJSON_AddStringToObject(h, "t", "hello");
+  cJSON_AddNumberToObject(h, "proto", kProtocol);
+  device::add_identity(h);
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  cJSON_AddStringToObject(h, "token", g_prov.token.c_str());
+  xSemaphoreGive(g_mu);
+  cJSON* enc = cJSON_AddArrayToObject(h, "encodings");
+  cJSON_AddItemToArray(enc, cJSON_CreateString("json"));
+  cJSON_AddStringToObject(h, "catalog_hash", catalog_hash().c_str());
+  std::string ch = config_service::hash();
+  if (ch.empty())
+    cJSON_AddNullToObject(h, "config_hash");
+  else
+    cJSON_AddStringToObject(h, "config_hash", ch.c_str());
+  cJSON_AddBoolToObject(h, "time_synced", timesync::synced());
+  char* s = cJSON_PrintUnformatted(h);
+  std::string out = s ? s : "";
+  cJSON_free(s);
+  cJSON_Delete(h);
+  return out;
+}
+
+void destroy_client() {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  esp_websocket_client_handle_t c = g_client;
+  g_client = nullptr;
+  g_server.clear();
+  xSemaphoreGive(g_mu);
+  if (c) {
+    if (esp_websocket_client_is_connected(c)) esp_websocket_client_close(c, pdMS_TO_TICKS(1000));
+    esp_websocket_client_destroy(c);
+  }
+}
+
+void end_session(const char* why) {
+  bool had = g_session.exchange(false);
+  if (had) ESP_LOGW(TAG, "link down: %s", why);
+  actuate::link_changed(false);
+  status::mark_dirty();
+}
+
+// Returns true when a session (welcome) was reached.
+bool run_connection(const Server& srv) {
+  char uri[128];
+  std::snprintf(uri, sizeof uri, "ws://%s:%d/api/nodes/ws", srv.host.c_str(), srv.port);
+  ESP_LOGI(TAG, "connecting to %s", uri);
+
+  esp_websocket_client_config_t cfg = {};
+  cfg.uri = uri;
+  cfg.disable_auto_reconnect = true;  // reconnect and discovery are ours
+  cfg.ping_interval_sec = 5;
+  cfg.pingpong_timeout_sec = 15;
+  cfg.network_timeout_ms = 5000;
+  cfg.buffer_size = 2048;
+  cfg.task_stack = 6144;
+  cfg.task_prio = tasks::kPrioLink + 1;
+  cfg.task_core_id_set = true;
+  cfg.task_core_id = tasks::kCoreNet;
+  cfg.user_agent = "wt-node";
+
+  xEventGroupClearBits(g_events, kConnected | kDisconnected | kWelcomed);
+  esp_websocket_client_handle_t c = esp_websocket_client_init(&cfg);
+  if (!c) return false;
+  esp_websocket_register_events(c, WEBSOCKET_EVENT_ANY, on_ws_event, nullptr);
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  g_client = c;
+  xSemaphoreGive(g_mu);
+  if (esp_websocket_client_start(c) != ESP_OK) {
+    destroy_client();
+    return false;
+  }
+
+  EventBits_t b = xEventGroupWaitBits(g_events, kConnected | kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
+  if (!(b & kConnected) || (b & kDisconnected)) {
+    ESP_LOGW(TAG, "cannot connect to %s:%d", srv.host.c_str(), srv.port);
+    destroy_client();
+    return false;
+  }
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  g_server = srv.host + ":" + std::to_string(srv.port);
+  xSemaphoreGive(g_mu);
+  timesync::set_server(srv.host);
+  status::mark_dirty();
+
+  if (!send(build_hello())) {
+    destroy_client();
+    return false;
+  }
+  b = xEventGroupWaitBits(g_events, kWelcomed | kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
+  if (!(b & kWelcomed)) {
+    ESP_LOGW(TAG, "no welcome from the server (wrong token or not a windtunnel server?)");
+    destroy_client();
+    end_session("no welcome");
+    return false;
+  }
+
+  // Session: watch for disconnect, silence, WiFi loss or a forced reconnect.
+  const char* why = "closed by the server";
+  for (;;) {
+    b = xEventGroupWaitBits(g_events, kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
+    if (b & kDisconnected) break;
+    if (clock::mono_us() - g_last_rx > kRxTimeoutUs) {
+      why = "no traffic for 15 s";
+      break;
+    }
+    if (!net::up()) {
+      why = "WiFi lost";
+      break;
+    }
+    if (g_reconnect.exchange(false)) {
+      why = "reconnect requested";
+      break;
+    }
+  }
+  end_session(why);
+  destroy_client();
+  return true;
+}
+
+void set_prov(const Provisioning& p) {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  g_prov = p;
+  xSemaphoreGive(g_mu);
+}
+
+void check_staged_timeout() {
+  int64_t dl = g_staged_deadline;
+  if (dl == 0 || clock::mono_us() < dl) return;
+  g_staged_deadline = 0;
+  ESP_LOGW(TAG, "new WiFi settings did not reach the server within 60 s, reverting");
+  prov::discard_staged();
+  Provisioning p;
+  prov::load(&p);
+  set_prov(p);
+  net::reconnect(p.ssid, p.psk);
+}
+
+void link_task(void*) {
+  int failures = 0;
+  int index = 0;
+  for (;;) {
+    check_staged_timeout();
+    g_reconnect = false;
+    if (!net::wait_up(pdMS_TO_TICKS(1000))) continue;
+    Server srv = candidate(index);
+    if (srv.host.empty()) {  // e.g. gateway == provisioned host: try the next one now
+      ++index;
+      continue;
+    }
+    bool ok = run_connection(srv);
+    if (ok) {
+      failures = 0;
+      index = 0;
+    } else {
+      ++index;
+    }
+    int delay_s = kBackoffS[failures < 3 ? failures : 3];
+    if (!ok) ++failures;
+    for (int i = 0; i < delay_s * 10 && !g_reconnect; ++i) vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
+
+std::string event_json(const char* kind, const std::string& data) {
+  std::string o = "{\"t\":\"event\",\"kind\":";
+  json::append_string(o, kind);
+  o += ",\"ts\":";
+  json::append_number(o, double(clock::unix_us()));
+  o += ",\"data\":";
+  o += data;
+  o += '}';
+  return o;
+}
+
+void queue_event(std::string* e) {
+  if (!g_session || xQueueSend(g_event_q, &e, 0) != pdTRUE) delete e;
+}
+
+std::string print(cJSON* o) {
+  char* s = cJSON_PrintUnformatted(o);
+  std::string out = s ? s : "null";
+  cJSON_free(s);
+  return out;
+}
+
+std::string id_json(double id) {
+  std::string s;
+  json::append_number(s, id);
+  return s;
+}
+
+}  // namespace
+
+void init() {
+  g_events = xEventGroupCreate();
+  g_mu = xSemaphoreCreateMutex();
+  g_worker_q = xQueueCreate(8, sizeof(cJSON*));
+  g_event_q = xQueueCreate(24, sizeof(std::string*));
+}
+
+void start(const Provisioning& p) {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  g_prov = p;
+  xSemaphoreGive(g_mu);
+  if (p.staged) g_staged_deadline = clock::mono_us() + kStagedTimeoutUs;
+  xTaskCreatePinnedToCore(worker_task, "link_rx", 8192, nullptr, tasks::kPrioWorker, nullptr, tasks::kCoreNet);
+  xTaskCreatePinnedToCore(link_task, "link", 4096, nullptr, tasks::kPrioLink, nullptr, tasks::kCoreNet);
+}
+
+bool connected() {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  bool c = g_client && esp_websocket_client_is_connected(g_client);
+  xSemaphoreGive(g_mu);
+  return c;
+}
+
+bool in_session() { return g_session; }
+bool adopted() { return g_adopted; }
+Provisioning provisioning() {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  Provisioning p = g_prov;
+  xSemaphoreGive(g_mu);
+  return p;
+}
+
+std::string server() {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  std::string s = g_server;
+  xSemaphoreGive(g_mu);
+  return s;
+}
+
+void begin_session(bool is_adopted) {
+  g_adopted = is_adopted;
+  g_session = true;
+  if (g_staged_deadline != 0) {
+    g_staged_deadline = 0;
+    prov::commit_staged();
+  }
+  xEventGroupSetBits(g_events, kWelcomed);
+  actuate::link_changed(true);
+  status::mark_dirty();
+}
+
+void set_adopted(bool a) {
+  if (g_adopted.exchange(a) != a) status::mark_dirty();
+}
+
+bool send(const std::string& msg) {
+  if (xSemaphoreTake(g_mu, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
+  bool ok = false;
+  if (g_client && esp_websocket_client_is_connected(g_client)) {
+    int n = esp_websocket_client_send_text(g_client, msg.data(), int(msg.size()), pdMS_TO_TICKS(2000));
+    ok = n == int(msg.size());
+  }
+  xSemaphoreGive(g_mu);
+  if (!ok) ESP_LOGD(TAG, "send failed (%u bytes)", unsigned(msg.size()));
+  return ok;
+}
+
+void post_event(const char* kind, cJSON* data) {
+  std::string d = data ? print(data) : "{}";
+  cJSON_Delete(data);
+  queue_event(new std::string(event_json(kind, d)));
+}
+
+void post_event_raw(const char* kind, const std::string& data_json) {
+  queue_event(new std::string(event_json(kind, data_json)));
+}
+
+void flush_events() {
+  std::string* e = nullptr;
+  while (xQueueReceive(g_event_q, &e, 0) == pdTRUE) {
+    esp_task_wdt_reset();  // caller (link_tx) is watched; each send may take seconds
+    if (g_session) send(*e);
+    delete e;
+  }
+}
+
+void reply_ok(double id, cJSON* result) {
+  std::string r = result ? print(result) : "{}";
+  cJSON_Delete(result);
+  reply_ok_raw(id, r);
+}
+
+void reply_ok_raw(double id, const std::string& result_json) {
+  send("{\"t\":\"reply\",\"re\":" + id_json(id) + ",\"ok\":true,\"result\":" + result_json + "}");
+}
+
+void reply_error(double id, const Status& s, cJSON* details) {
+  cJSON* e = cJSON_CreateObject();
+  cJSON_AddStringToObject(e, "code", s.code ? s.code : err::kHwError);
+  cJSON_AddStringToObject(e, "msg", s.msg.c_str());
+  cJSON_AddItemToObject(e, "details", details ? details : cJSON_CreateArray());
+  std::string out = "{\"t\":\"reply\",\"re\":" + (std::isnan(id) ? std::string("null") : id_json(id)) +
+                    ",\"ok\":false,\"error\":" + print(e) + "}";
+  cJSON_Delete(e);
+  send(out);
+}
+
+void use_staged_provisioning() {
+  Provisioning p;
+  prov::load(&p);
+  set_prov(p);
+  g_staged_deadline = clock::mono_us() + kStagedTimeoutUs;
+  net::reconnect(p.ssid, p.psk);
+  g_reconnect = true;
+}
+
+}  // namespace wt::link

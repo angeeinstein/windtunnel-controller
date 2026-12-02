@@ -1,0 +1,13 @@
+# Used by CI and for local checks: ansible-lint -c ansible/ansible-lint.yml ansible/site.yml
+profile: production
+exclude_paths:
+  - .venv/
+  - .ansible/
+  - .github/
+  - backend/
+  - frontend/
+  - firmware/
+  - legacy/
+  - docs/
+  - agent/
+  - config/

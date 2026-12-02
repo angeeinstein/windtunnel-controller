@@ -1,0 +1,4 @@
+{"schema":1,"name":"Pitot ü \"node\"\t","batch_ms":100.0,"components":[
+ {"id":"i2c0","driver":"i2c_bus","pins":{"sda":16,"scl":5},"params":{"freq_hz":4e5}},
+ {"id":"pitot","driver":"sdp8xx","uses":{"bus":"i2c0"},"params":{"address":38,"rate_hz":100}},
+ {"id":"sig","driver":"sim","params":{"amplitude":0.1,"offset":-1.5e-7,"period_s":0.3333333333333333,"noise":12345.678}}]}

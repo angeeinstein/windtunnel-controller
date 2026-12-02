@@ -1,0 +1,337 @@
+"""Application factory and wiring (spec backend §3)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import secrets
+import time
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .api import router
+from .channels import ChannelStore
+from .config import AP_ADDRESS, Settings, load_settings
+from .control import ControlService, PwmSysfs, SimulatedFan
+from .db import Database, SampleWriter
+from .derive import Deriver
+from .nodes import NodeError, NodeHub
+from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
+from .sim.nodes import SimNode, make_nodes
+from .sim.plant import Plant
+from .system import AgentClient, AgentError, SimulatedAgent, normalize_usb
+from .ui_hub import UiHub
+
+log = logging.getLogger("windtunnel")
+SIM_BY_DEVICE = {"wt-5e1f000a0a01": "aoa"}
+SIM_NAMES = {"pitot": ("Pitot", "pitot"), "balance": ("Force balance", "balance"), "aoa": ("AoA servo", "aoa")}
+
+
+def _secret(settings: Settings, db: Database, name: str, make: Callable[[], str]) -> str:
+    if settings.secrets_dir:
+        p = settings.secrets_dir / name
+        if p.exists():
+            return p.read_text().strip()
+    key = f"secret_{name}"
+    val = db.get_setting(key)
+    if not val:
+        val = make()
+        db.set_setting(key, val)
+    return val
+
+
+class Core:
+    def __init__(self, settings: Settings, start_sim: bool = True) -> None:
+        self.settings = settings
+        self.start_sim = start_sim
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        self.db = Database(settings.db_path)
+        self.store = ChannelStore()
+        self.writer = SampleWriter(settings.db_path)
+        self.ui = UiHub(self)
+        # Every screen reloads channel metadata when a channel appears or changes (e.g. a formula's unit).
+        self.store.on_channel(lambda ch: self.ui.event("channels.changed", {"key": ch.key}))
+        self.jobs = Jobs(self.ui.event)
+        self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": []}
+        self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
+        self.plant: Plant | None = Plant() if settings.simulated else None
+        self.deriver = Deriver(self.store, self.db)
+        if self.plant:
+            self.plant.aoa_deg = float(self.deriver.constants["aoa"])
+            self.plant.p_amb = float(self.deriver.constants["p_amb"])
+        fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
+                                                                   settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
+        self.control = ControlService(self.store, self.db, fan, self.ui.event)
+        self.runs = RunService(self.db, lambda: dict(self.deriver.constants))
+        self.sequences = SequenceRunner(self.db, self.control, self.runs, self.ui.event)
+        self.recorder = Recorder(self.store, self.db, self.writer, self.control, self.runs, self.sequences)
+        self.node_token = _secret(settings, self.db, "node_token", lambda: secrets.token_hex(16))
+        initial_pin = "1234" if settings.simulated else None
+        pin = _secret(settings, self.db, "admin_pin", lambda: initial_pin or f"{secrets.randbelow(10**6):06d}")
+        self.auth = Auth(self.db, pin)
+        self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
+        self.agent: Any = AgentClient(settings.agent_socket) if settings.agent_socket else SimulatedAgent(settings.data_dir)
+        self.sim_nodes: list[SimNode] = []
+        self.sim_spawn: Callable[[str], None] | None = None
+        self.tasks: list[asyncio.Task] = []
+        self.ap_restore_task: asyncio.Task | None = None
+        self._fw_cache: tuple[float, dict] = (0.0, {})
+
+    # --- info ------------------------------------------------------------------------------
+    def version(self) -> dict:
+        info = {"backend": __version__}
+        p = Path(__file__).resolve().parents[1] / "BUILD_INFO.json"
+        if p.exists():
+            with contextlib.suppress(ValueError):
+                info.update(json.loads(p.read_text()))
+        return info
+
+    def firmware_info(self) -> dict:
+        """Node firmware under firmware_dir/<version>/manifest.json (release zip, see firmware-release.yml):
+        exactly the version the checkout pins (so a rollback also rolls the nodes back), or the
+        newest installed one when none is pinned (development)."""
+        if time.monotonic() - self._fw_cache[0] < 30:
+            return self._fw_cache[1]
+        best: dict = {}
+        d = self.settings.firmware_dir
+        if d and d.exists():
+            for m in sorted(d.glob("*/manifest.json")):
+                try:
+                    man = json.loads(m.read_text())
+                    app = man["app"]
+                    app_file = app["file"] if isinstance(app, dict) else str(app)
+                except (ValueError, KeyError, TypeError):
+                    continue
+                app_path = m.parent / app_file
+                if not app_path.exists():
+                    continue
+                ver = str(man.get("version", m.parent.name))
+                pinned = self.settings.firmware_version
+                if (pinned and ver != pinned) or (not pinned and best and _vkey(ver) <= _vkey(best["version"])):
+                    continue
+                prov = next((p for p in man.get("partitions", []) if p.get("label") == "prov"), None)
+                best = {"version": ver, "app": app_file, "dir": str(m.parent), "size": app_path.stat().st_size,
+                        "sha256": (app.get("sha256") if isinstance(app, dict) else None)
+                        or hashlib.sha256(app_path.read_bytes()).hexdigest(),
+                        "images": man.get("images", []), "prov_offset": int(prov["offset"], 0) if prov else 0x3A0000}
+        if not best and self.settings.simulated:
+            best = {"version": "1.1.0", "app": "firmware.bin", "dir": "", "size": 1_200_000, "sha256": "0" * 64,
+                    "images": [], "prov_offset": 0x3A0000, "simulated": True}
+        self._fw_cache = (time.monotonic(), best)
+        return best
+
+    @property
+    def prov_path(self) -> Path:
+        return self.settings.data_dir / "provisioning" / "provisioning.bin"
+
+    def flash_images(self, fw: dict, name: str) -> list[dict]:
+        """Images for a first flash, including a freshly generated provisioning NVS partition."""
+        if fw.get("simulated") or not fw.get("dir"):
+            return []
+        from .provision import make_provisioning_image
+        # Not under firmware_dir: that folder is served at /firmware without a login.
+        prov_path = self.prov_path
+        ssid, psk = self.ap_credentials()
+        make_provisioning_image(prov_path, ssid=ssid, psk=psk, server=AP_ADDRESS, token=self.node_token, name=name)
+        images = []
+        for img in fw.get("images", []):
+            off = img["offset"]
+            images.append({"offset": int(off, 0) if isinstance(off, str) else int(off), "path": str(Path(fw["dir"]) / img["file"])})
+        images.append({"offset": fw["prov_offset"], "path": str(prov_path)})
+        return images
+
+    def ap_credentials(self) -> tuple[str, str]:
+        """AP name from /etc/windtunnel/ap.json (managed by the agent), passphrase from secrets/ap_psk."""
+        ssid, psk = "windtunnel", ""
+        sd = self.settings.secrets_dir
+        if sd and (sd / "ap_psk").exists():
+            psk = (sd / "ap_psk").read_text().strip()
+        apj = (sd.parent / "ap.json") if sd else None
+        if apj and apj.exists():
+            with contextlib.suppress(ValueError, OSError):
+                ssid = json.loads(apj.read_text()).get("ssid", ssid)
+        return ssid, psk
+
+    def system_flags(self) -> dict:
+        return {"agent_simulated": bool(getattr(self.agent, "simulated", False)), "uplink": self.flags.get("uplink"),
+                "update": self.flags.get("update"), "usb": self.flags.get("usb"), "writer_dropped": self.writer.dropped,
+                "writer_error": self.writer.error if self.writer.is_alive() else "The recorder stopped. Restart the Pi.",
+                "clock_ok": time.time() > 1_767_225_600}  # 2026-01-01
+
+    # --- background ----------------------------------------------------------------------------
+    async def refresh_flags(self) -> None:
+        while True:
+            for key, action in (("uplink", "uplink.status"), ("usb", "usb.list")):
+                try:
+                    res = await self.agent.call(action, timeout=5)
+                    self.flags[key] = normalize_usb(res.get("devices")) if key == "usb" else res
+                except (TimeoutError, AgentError, OSError):
+                    self.flags[key] = [] if key == "usb" else None
+            await asyncio.sleep(10)
+
+    # --- access point change: the nodes follow it, and are given the old network back in time ---
+    async def nodes_wifi(self, ssid: str, psk: str) -> None:
+        """Stage credentials on every connected node (each reverts by itself if it cannot reconnect)."""
+        for did in list(self.hub.sessions):
+            with contextlib.suppress(NodeError):
+                await self.hub.command(did, "wifi.set", {"ssid": ssid, "psk": psk, "server": AP_ADDRESS})
+
+    def schedule_node_restore(self, ssid: str, psk: str, deadline: float) -> None:
+        """The agent puts the old AP back at `deadline` (wall time) unless the change is confirmed;
+        nodes commit new credentials as soon as they reconnect, so 15 s before that they are given
+        the old ones back. Stored in the database, so a backend restart in between keeps the plan."""
+        self.cancel_node_restore()
+        self.db.set_setting("ap_rollback", {"ssid": ssid, "psk": psk, "deadline": deadline})
+
+        async def restore() -> None:
+            await asyncio.sleep(max(0.0, deadline - 15.0 - time.time()))
+            await self.nodes_wifi(ssid, psk)
+            self.db.event("ap.unconfirmed", {"restored_nodes_to": ssid})
+            self.db.set_setting("ap_rollback", None)
+
+        self.ap_restore_task = asyncio.get_running_loop().create_task(restore())
+
+    def cancel_node_restore(self) -> None:
+        if self.ap_restore_task:
+            self.ap_restore_task.cancel()
+            self.ap_restore_task = None
+        self.db.set_setting("ap_rollback", None)
+
+    def check_clock(self) -> None:
+        """Compare the wall clock with the monotonic clock. A backward step (time set by hand, or NTP
+        stepping a wrong boot time once the Pi is online) would leave live samples in the future,
+        where they stay "fresh": the live buffers are reset so a stale airspeed cannot be used."""
+        offset = time.time() - time.monotonic()
+        if self._clock_offset is not None and offset < self._clock_offset - 1.0:
+            step = round(offset - self._clock_offset, 1)
+            log.warning("wall clock stepped back by %.1f s: live buffers reset", -step)
+            self.store.reset_live()
+            self.ui.clock_stepped()
+            self.db.event("clock.stepped", {"by_s": step})
+            self.ui.event("clock.changed", {"by_s": step})
+        self._clock_offset = offset
+
+    async def clock_watch(self) -> None:
+        while True:
+            self.check_clock()
+            await asyncio.sleep(0.5)
+
+    async def plant_loop(self) -> None:
+        assert self.plant
+        while True:
+            await asyncio.sleep(0.05)
+            self.plant.step(0.05)
+
+    def start(self) -> None:
+        self.writer.start()
+        loop = asyncio.get_running_loop()
+        self.ui.loop = loop
+        self.jobs.loop = loop
+        for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
+                     self.refresh_flags(), self.clock_watch()):
+            self.tasks.append(loop.create_task(coro))
+        pending = self.db.get_setting("ap_rollback")
+        if pending:  # an AP change was waiting for confirmation when the backend stopped
+            self.schedule_node_restore(pending["ssid"], pending["psk"], float(pending["deadline"]))
+        if self.plant:
+            self.tasks.append(loop.create_task(self.plant_loop()))
+        if self.settings.simulated and self.start_sim:
+            url = f"ws://127.0.0.1:{self.settings.port}/api/nodes/ws"
+            self.sim_nodes = make_nodes(self.settings.sim.nodes, url, self.node_token, self.plant)  # type: ignore[arg-type]
+            for n in self.sim_nodes:
+                name, tpl = SIM_NAMES.get(n.kind, (n.kind, "empty"))
+                self.hub.ensure_adopted(n.device_id, name, tpl)
+                self.tasks.append(loop.create_task(n.run()))
+
+            def spawn(kind: str) -> None:
+                if any(n.kind == kind for n in self.sim_nodes):
+                    return
+                node = make_nodes([kind], url, self.node_token, self.plant)[0]  # type: ignore[arg-type]
+                self.sim_nodes.append(node)
+                self.tasks.append(loop.create_task(node.run()))
+
+            self.sim_spawn = spawn
+            for did, row in self.hub.node_rows().items():
+                kind = SIM_BY_DEVICE.get(did)
+                if kind and row.get("template") == kind:
+                    spawn(kind)
+
+    async def stop(self) -> None:
+        self.control.stop("shutdown")
+        self.control.fan.safe_off()
+        for t in self.tasks:
+            t.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        self.writer.stop()
+        self.writer.join(timeout=5)
+
+
+def _vkey(v: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in v.split("."))
+
+
+def create_app(settings: Settings | None = None, start_sim: bool = True) -> FastAPI:
+    settings = settings or load_settings()
+    core = Core(settings, start_sim=start_sim)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        core.start()
+        log.info("wind tunnel backend started in %s mode", settings.mode)
+        yield
+        await core.stop()
+
+    app = FastAPI(title="Wind Tunnel Controller", version=__version__, lifespan=lifespan,
+                  docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+    app.state.core = core
+    app.include_router(router)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
+        d = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
+        return JSONResponse({"error": d}, status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        first = exc.errors()[0] if exc.errors() else {}
+        where = ".".join(str(x) for x in first.get("loc", [])[1:])
+        return JSONResponse({"error": {"code": "invalid_request", "message": f"{where}: {first.get('msg', 'invalid')}".strip(": ")}},
+                            status_code=422)
+
+    @app.websocket("/api/nodes/ws")
+    async def node_ws(ws: WebSocket) -> None:
+        await core.hub.handle(ws)
+
+    @app.websocket("/api/ui/ws")
+    async def ui_ws(ws: WebSocket) -> None:
+        await core.ui.handle(ws)
+
+    if settings.firmware_dir:
+        settings.firmware_dir.mkdir(parents=True, exist_ok=True)
+        app.mount("/firmware", StaticFiles(directory=settings.firmware_dir), name="firmware")
+
+    fe = settings.frontend_dir
+    if fe and (fe / "index.html").exists():
+        if (fe / "assets").exists():
+            app.mount("/assets", StaticFiles(directory=fe / "assets"), name="assets")
+
+        @app.get("/{path:path}", include_in_schema=False)
+        async def spa(path: str) -> FileResponse:
+            if path.startswith("api/"):
+                raise HTTPException(404, detail={"code": "not_found", "message": "No such endpoint"})
+            p = (fe / path).resolve()
+            if path and p.is_file() and fe.resolve() in p.parents:
+                return FileResponse(p)
+            return FileResponse(fe / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app

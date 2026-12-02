@@ -1,0 +1,98 @@
+---
+# The wind tunnel controller: everything on the machine, described here and applied
+# locally by ./windtunnel apply (docs/spec/deployment.md). Running it again is always
+# safe: install = update = repair.
+- name: Wind tunnel controller
+  hosts: all
+  gather_facts: true
+
+  pre_tasks:
+    - name: Check the machine and config/local.yml
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Debian'
+          - ansible_facts['distribution_major_version'] == '13'
+          - ansible_facts['architecture'] in ['aarch64', 'x86_64']
+          - wt_profile in ['tunnel', 'demo']
+          - wt_mode in ['hardware', 'demo', 'dev']
+          - wt_user | length > 0
+          - wt_wifi_country is match('^[A-Z]{2}$')
+          - wt_hostname is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+        fail_msg: >-
+          The wind tunnel controller needs Debian 13 (Trixie), 64-bit: Raspberry Pi OS on the
+          Pi, or Debian for the demo; and config/local.yml with wt_profile (tunnel or demo),
+          wt_user and wt_wifi_country (run ./windtunnel setup).
+        quiet: true
+      tags: always
+
+    - name: Check that systemd runs this machine
+      ansible.builtin.stat:
+        path: /run/systemd/system
+      register: wt_systemd
+      tags: always
+
+    - name: Stop unless systemd runs this machine
+      ansible.builtin.assert:
+        that: wt_systemd.stat.exists
+        fail_msg: >-
+          systemd is not running here (a container started without it?). The backend and the
+          agent are systemd services; use a Debian 13 container or VM that boots with systemd.
+        quiet: true
+      tags: always
+
+    # The Raspberry Pi bits (config.txt, PWM permissions) only where there is a Pi.
+    - name: Find out whether this is a Raspberry Pi
+      ansible.builtin.slurp:
+        src: /proc/device-tree/model
+      register: wt_model
+      failed_when: false
+      check_mode: false
+      tags: always
+
+    - name: Remember the hardware
+      ansible.builtin.set_fact:
+        wt_pi: "{{ 'Raspberry Pi' in (wt_model.content | default('') | b64decode) }}"
+        wt_pi_model: "{{ wt_model.content | default('') | b64decode | replace('\u0000', '') | trim }}"
+      tags: always
+
+    - name: Look up the administrator account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ wt_user }}"
+      tags: always
+
+    - name: Remember the administrator's home
+      ansible.builtin.set_fact:
+        wt_home: "{{ ansible_facts['getent_passwd'][wt_user][4] }}"
+      tags: always
+
+  roles:
+    - {role: base, tags: base}
+    - {role: network, tags: network, when: wt_profile == 'tunnel'}
+    - {role: kiosk, tags: kiosk, when: wt_profile == 'tunnel'}
+    - {role: app, tags: app}
+    - {role: agent, tags: agent}
+
+  post_tasks:
+    - name: Check whether a restart is pending
+      ansible.builtin.stat:
+        path: /run/reboot-required
+      register: wt_reboot
+      tags: always
+
+    - name: Say where the UI is
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Touchscreen: http://localhost/ · on the Wi-Fi: http://10.42.0.1/ or http://windtunnel.local/'
+             if wt_profile == 'tunnel'
+             else 'Open http://' ~ (ansible_facts['default_ipv4']['address'] | default('<address>')) ~ '/' }}.
+          The Wi-Fi passphrase and the first admin PIN: ./windtunnel info
+      tags: always
+
+    - name: Report a pending restart
+      ansible.builtin.debug:
+        msg: >-
+          A boot setting changed (fan PWM, RTC battery or the system language). It takes
+          effect after a restart: sudo reboot
+      when: wt_reboot.stat.exists
+      tags: always
