@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import json
 import secrets
@@ -298,32 +297,40 @@ class SequenceRunner:
 
 # ---------------------------------------------------------------- auth (D37)
 class Auth:
-    UNLOCK_S = 600
+    """One admin PIN (D37, D46). It says "don't change this" rather than guarding a secret, so it
+    is kept as it is in the settings, where `./windtunnel info` can show it."""
 
-    def __init__(self, db: Database, initial_pin: str | None) -> None:
+    UNLOCK_S = 600
+    DEMO_PIN = "1234"
+
+    def __init__(self, db: Database, initial_pin: str) -> None:
         self.db = db
         self.sessions: dict[str, float] = {}
         self.failures: list[float] = []
-        if not db.get_setting("pin_hash") and initial_pin:
+        if not db.get_setting("admin_pin"):
             self.set_pin(initial_pin)
 
-    @staticmethod
-    def _hash(pin: str, salt: bytes) -> str:
-        return hashlib.scrypt(pin.encode(), salt=salt, n=2**14, r=8, p=1).hex()
+    @property
+    def pin(self) -> str:
+        return str(self.db.get_setting("admin_pin"))
 
     def set_pin(self, pin: str) -> None:
         if not (pin.isdigit() and 4 <= len(pin) <= 8):
             raise ValueError("The PIN must have 4 to 8 digits")
-        salt = secrets.token_bytes(16)
-        self.db.set_setting("pin_hash", {"salt": salt.hex(), "hash": self._hash(pin, salt)})
+        self.db.set_setting("admin_pin", pin)
+
+    def info(self, simulated: bool) -> dict:
+        """What the PIN dialog may show: the length (its dots), and the PIN itself only while a
+        demo still has the well-known demo PIN."""
+        pin = self.pin
+        return {"length": len(pin), "demo_pin": pin if simulated and pin == self.DEMO_PIN else None}
 
     def check(self, pin: str) -> bool:
         now = time.monotonic()
         self.failures = [t for t in self.failures if now - t < 60]
         if len(self.failures) >= 5:
             raise PermissionError("Too many attempts. Wait a minute and try again.")
-        h = self.db.get_setting("pin_hash")
-        ok = bool(h) and hmac.compare_digest(self._hash(pin, bytes.fromhex(h["salt"])), h["hash"])
+        ok = hmac.compare_digest(pin.encode(), self.pin.encode())
         if not ok:
             self.failures.append(now)
         return ok

@@ -32,7 +32,7 @@ Usage: ./windtunnel [command] [args]
                    (install, repair; safe to run again at any time)
   update           Get the newest version (git pull) and apply it
   rollback         Go back to the version before the last update, and apply it
-  info             Addresses, Wi-Fi name and passphrase, first admin PIN, versions
+  info             Addresses, Wi-Fi name and passphrase, admin PIN, versions
   logs [part]      Logs of backend (default), agent or kiosk
   demo-reset       Demo profile: delete the recorded data and start fresh
 
@@ -312,8 +312,14 @@ cmd_info() {
   else
     echo "Open:       http://<one of the addresses above>/"
   fi
-  pin="$(as_root cat /etc/windtunnel/secrets/admin_pin 2>/dev/null || true)"
-  echo "Admin PIN:  ${pin:-(not made yet)}   (the first PIN; once changed in the UI the new one is not shown here)"
+  # The PIN is kept as it is in the backend's settings (D46): this shows the current one.
+  pin="$(as_root python3 -I -c '
+import json, sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+row = db.execute("SELECT value FROM settings WHERE key = ?", ("admin_pin",)).fetchone()
+print(json.loads(row[0]) if row else "")
+' /var/lib/windtunnel/windtunnel.db 2>/dev/null || true)"
+  echo "Admin PIN:  ${pin:-(not made yet: the backend makes it when it first starts)}   (change it in the UI: System, Change PIN)"
   version="$(git_admin describe --tags --always --dirty 2>/dev/null || echo unknown)"
   branch="$(git_admin symbolic-ref --quiet --short HEAD 2>/dev/null || echo "none: rolled back, ./windtunnel update returns")"
   echo "Version:    $version   (branch: $branch)"

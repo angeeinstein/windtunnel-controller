@@ -938,6 +938,7 @@ async def set_pin(body: PinBody, c: Core = Depends(core)) -> dict:
         c.auth.set_pin(body.pin)
     except ValueError as e:
         raise fail(400, "invalid_pin", str(e)) from e
+    c.ui.event("pin.changed", c.auth.info(c.settings.simulated))  # the dialogs' dots and demo hint
     return {"ok": True}
 
 

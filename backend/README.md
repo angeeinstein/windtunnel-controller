@@ -11,7 +11,7 @@ uv run windtunnel-backend serve --mode demo --port 8000 --data-dir /tmp/wt
 ```
 
 `demo` runs the whole system on any machine: a simulated fan and tunnel plus two simulated nodes
-(pitot and force balance) that connect over the real node WebSocket. The admin PIN is `1234` in
+(pitot and force balance) that connect over the real node WebSocket. The first admin PIN is `1234` in
 demo/dev mode. Open http://localhost:8000/ (the frontend is served from `frontend/dist` when it is
 built) or the API docs at http://localhost:8000/api/docs.
 

@@ -20,7 +20,7 @@ safe: install, update and repair are the same step. Recorded data lives in
 | Web UI | `/opt/windtunnel/app/frontend` | Built on the machine from `frontend/` |
 | Agent | `/opt/windtunnel/agent/` | Service `windtunnel-agent.service` (root), socket `/run/windtunnel-agent/agent.sock` |
 | Settings for the backend | `/etc/windtunnel/config.toml` | Written by apply; change `config/local.yml` instead |
-| Secrets | `/etc/windtunnel/secrets/` | `node_token`, `admin_pin`, `ap_psk`; made once, shown by `./windtunnel info` |
+| Secrets | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`; made once; `./windtunnel info` shows the passphrase |
 | Data | `/var/lib/windtunnel/` | Database, node firmware images (`firmware/<version>/`) |
 | Agent jobs | `/var/lib/windtunnel-agent/jobs/` | Record and log of every update, repair and flash |
 
@@ -68,7 +68,8 @@ network cable).
    once more, so the backend finds the fan PWM (its `pwmchip` number exists only after
    the restart).
 6. The touchscreen shows the UI. The access point `windtunnel` is up at `10.42.0.1`.
-   `./windtunnel info` shows the Wi-Fi passphrase and the first admin PIN.
+   `./windtunnel info` shows the Wi-Fi passphrase and the admin PIN (4 digits; change it
+   in the UI under System, Change PIN).
 
 **RTC battery.** The official rechargeable ML-2020 cell is charged by the Pi only when
 `config/local.yml` has `wt_rtc_rechargeable: true` (then apply and restart). Never set

@@ -39,6 +39,10 @@ SCHEMA = [
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE sequences (id INTEGER PRIMARY KEY, name TEXT NOT NULL, definition TEXT NOT NULL);
     """,
+    # version 2: the admin PIN is kept as it is (D46); its old hash goes, the first PIN is made again
+    """
+    DELETE FROM settings WHERE key = 'pin_hash';
+    """,
 ]
 
 

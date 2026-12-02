@@ -54,8 +54,8 @@ apt update && apt install -y curl
 curl -fsSL https://raw.githubusercontent.com/angeeinstein/windtunnel-controller/main/install.sh | bash -s -- --profile demo
 ```
 
-Then open `http://<address>/`. `./windtunnel info` shows the address and the admin PIN
-(a random one, made at the first install).
+Then open `http://<address>/`. The admin PIN in a demo is `1234` until you change it;
+`./windtunnel info` shows the address and the current PIN.
 
 **Afterwards**, in `~/windtunnel-controller`:
 
@@ -64,7 +64,7 @@ Then open `http://<address>/`. `./windtunnel info` shows the address and the adm
 | `./windtunnel update` | Gets the newest version and applies it (also: Admin → System → Update in the UI) |
 | `./windtunnel apply` | Repairs: puts the current version back in place |
 | `./windtunnel rollback` | Goes back to the version before the last update |
-| `./windtunnel info` | Addresses, the access point's passphrase, the first admin PIN |
+| `./windtunnel info` | Addresses, the access point's passphrase, the current admin PIN |
 
 More in the [deployment guide](docs/deployment-guide.md): updating, rolling back, the
 network, the demo and troubleshooting.
@@ -78,5 +78,4 @@ cd backend && uv sync
 uv run windtunnel-backend serve --mode demo --port 8000 --data-dir /tmp/wt
 ```
 
-Demo mode simulates the fan, the tunnel and both sensor nodes. Run this way, without
-the installer, the admin PIN is `1234`.
+Demo mode simulates the fan, the tunnel and both sensor nodes (admin PIN `1234`).

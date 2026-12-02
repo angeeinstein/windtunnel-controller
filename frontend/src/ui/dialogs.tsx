@@ -167,7 +167,10 @@ export async function lockAdmin(): Promise<void> {
 }
 
 function PinDialog({ close, why, onOk }: { close: Close; why: string; onOk: () => void }) {
-  const simulated = useLive((s) => s.simulated);
+  const info = useLive((s) => s.pin);
+  // The dialog shows as many dots as the PIN has and unlocks on the last digit, like a phone.
+  // Before the first snapshot the length is unknown: then Unlock (or Enter) sends it.
+  const length = info?.length ?? 0;
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -196,8 +199,9 @@ function PinDialog({ close, why, onOk }: { close: Close; why: string; onOk: () =
       if (pin.length >= 4) void submit(pin);
       return;
     }
-    const next = pin.length < 8 ? pin + k : pin;
+    const next = pin.length < (length || 8) ? pin + k : pin;
     setPin(next);
+    if (length && next.length === length && next !== pin) void submit(next);
   };
   const ref = useRef(press);
   ref.current = press;
@@ -210,7 +214,7 @@ function PinDialog({ close, why, onOk }: { close: Close; why: string; onOk: () =
     document.addEventListener('keydown', kd);
     return () => document.removeEventListener('keydown', kd);
   }, []);
-  const dots = Math.max(4, pin.length);
+  const dots = length || Math.max(4, pin.length);
   return (
     <Modal title="Admin PIN" close={close}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -221,7 +225,7 @@ function PinDialog({ close, why, onOk }: { close: Close; why: string; onOk: () =
           ))}
         </div>
         <div className="muted" style={{ textAlign: 'center', minHeight: 20, fontSize: 14 }} role="status">
-          {err ? <span className="err-text">{err}</span> : busy ? 'Checking…' : simulated ? 'Demo mode PIN: 1234' : '4 to 8 digits'}
+          {err ? <span className="err-text">{err}</span> : busy ? 'Checking…' : info?.demo_pin ? `Demo PIN: ${info.demo_pin}` : length ? `${length} digits` : '4 to 8 digits'}
         </div>
         <div className="keys">
           {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'ok'].map((k) => (

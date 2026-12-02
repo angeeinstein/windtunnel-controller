@@ -28,7 +28,7 @@ docs/               Documentation and specs
 | `/opt/windtunnel/venv/` | Backend virtualenv (`uv sync --frozen` into it) |
 | `/opt/windtunnel/bin/pwm-off` | Script that sets the fan PWM to 0. Used by `ExecStopPost`. |
 | `/etc/windtunnel/config.toml` | Backend configuration (below), written by Ansible |
-| `/etc/windtunnel/secrets/` | `node_token`, `admin_pin` (first PIN, shown by `info`), `ap_psk`. Mode 0640, group `windtunnel`. |
+| `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`. Mode 0640, group `windtunnel`. |
 | `/var/lib/windtunnel/` | Database, firmware cache (`firmware/`), exports in demo mode. Owner `windtunnel`. |
 | `/run/windtunnel-agent/agent.sock` | Agent socket, group `windtunnel`, mode 0660 |
 
