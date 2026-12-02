@@ -7,6 +7,7 @@ import json
 import math
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -546,8 +547,8 @@ class ConfigBody(BaseModel):
 
 @router.put("/nodes/{device_id}/config", dependencies=ADMIN)
 async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) -> dict:
-    await _node(c.hub.set_config(device_id, body.config))
-    return {"ok": True}
+    applied = await _node(c.hub.set_config(device_id, body.config))
+    return {"ok": True, "applied": applied}
 
 
 class RenameBody(BaseModel):
@@ -562,7 +563,8 @@ async def rename_node(device_id: str, body: RenameBody, c: Core = Depends(core))
 
 @router.delete("/nodes/{device_id}", dependencies=ADMIN)
 async def forget_node(device_id: str, c: Core = Depends(core)) -> dict:
-    c.hub.forget(device_id)
+    await c.hub.forget(device_id)
+    c.ui.event("channels.changed", {"key": None})
     return {"ok": True}
 
 
@@ -624,8 +626,11 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
 
     async def run(job: Any) -> dict:
         images = c.flash_images(fw, body.name)
-        res = await c.agent.call("serial.flash", {"port": body.port, "images": images})
-        code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
+        try:
+            res = await c.agent.call("serial.flash", {"port": body.port, "images": images})
+            code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
+        finally:
+            c.prov_path.unlink(missing_ok=True)  # it holds the AP passphrase and the node token
         if code != 0:
             raise RuntimeError("Flashing failed. Check the cable and hold BOOT while it connects.")
         if c.agent.simulated and c.sim_spawn:
@@ -717,8 +722,18 @@ async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
     credentials as soon as they reconnect, so before that revert they are given the old ones back."""
     old = await _agent(c, "ap.get")
     old_ssid, old_psk = str(old.get("ssid", "")), str(old.get("psk", ""))
+    # Nodes reconnect as soon as they get new credentials: only tell them about a real change.
+    if old.get("pending"):
+        raise fail(409, "busy", "An earlier change of the network waits for confirmation. "
+                                "Keep it, or wait until the old settings are back.")
+    if (old_ssid, old_psk, int(old.get("channel", 0))) == (body.ssid, body.psk, body.channel):
+        return {"changed": False}
     await _nodes_wifi(c, body.ssid, body.psk)
-    res = await _agent(c, "ap.set", body.model_dump())
+    try:
+        res = await _agent(c, "ap.set", body.model_dump())
+    except HTTPException:
+        await _nodes_wifi(c, old_ssid, old_psk)  # refused: the nodes keep the network they are on
+        raise
     if c.ap_revert_task:
         c.ap_revert_task.cancel()
         c.ap_revert_task = None
@@ -877,8 +892,14 @@ async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
         path = free_path(target_dir / fname)
         loop = asyncio.get_running_loop()
 
+        last = [-1.0, 0.0]  # progress and time of the last update sent
+
         def prog(p: float) -> None:
-            loop.call_soon_threadsafe(c.jobs.update, job, p)
+            # One call per CSV row: pass on at most every 1 % or 0.5 s (each update goes to every screen).
+            now = time.monotonic()
+            if p - last[0] >= 0.01 or now - last[1] >= 0.5:
+                last[0], last[1] = p, now
+                loop.call_soon_threadsafe(c.jobs.update, job, p)
 
         rows = await asyncio.to_thread(write_csv, fw, t0, t1, path, prog)
         await asyncio.to_thread(os.sync)

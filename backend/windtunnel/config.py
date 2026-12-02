@@ -31,6 +31,7 @@ class Settings:
     data_dir: Path = Path("./data")
     frontend_dir: Path | None = None
     firmware_dir: Path | None = None
+    firmware_version: str = ""  # the version firmware/VERSION pins; empty: the newest installed (dev)
     secrets_dir: Path | None = None
     agent_socket: str = ""
     fan: FanConfig = field(default_factory=FanConfig)
@@ -53,7 +54,7 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         with open(path, "rb") as fh:
             raw = tomllib.load(fh)
     s = Settings()
-    for key in ("mode", "host", "agent_socket"):
+    for key in ("mode", "host", "agent_socket", "firmware_version"):
         if key in raw:
             setattr(s, key, str(raw[key]))
     if "port" in raw:

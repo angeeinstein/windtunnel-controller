@@ -7,6 +7,7 @@ port = 80
 data_dir = "/var/lib/windtunnel"
 frontend_dir = "/opt/windtunnel/app/frontend"
 firmware_dir = "/var/lib/windtunnel/firmware"
+firmware_version = "{{ app_firmware_pinned }}"   # from firmware/VERSION of this checkout
 secrets_dir = "/etc/windtunnel/secrets"
 agent_socket = "{{ app_agent_socket }}"   # empty = simulated agent
 

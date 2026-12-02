@@ -102,3 +102,61 @@ def test_data_span_uses_index_seeks(tmp_path: Path):
         "EXPLAIN QUERY PLAN SELECT (SELECT MIN(t) FROM samples WHERE channel_id=c.id),"
         " (SELECT MAX(t) FROM samples WHERE channel_id=c.id) FROM channels c"))
     assert "SCAN samples" not in plan
+
+
+def test_nan_is_a_sensor_error_everywhere():
+    """NaN must not reach `latest` or the controller as a valid value (review: min(100, nan) = 100 %)."""
+    from windtunnel.channels import Channel, ChannelStore, St
+    from windtunnel.clock import now_us
+
+    store = ChannelStore()
+    store.define(Channel("airspeed", "Airspeed", "m/s", kind="derived"))
+    seen = []
+    store.subscribe(lambda ch, s: seen.extend(s))
+    store.add("airspeed", [(now_us(), float("nan"), 0)])
+    assert store.latest["airspeed"][1:] == (None, St.SENSOR_ERROR)
+    assert seen[0][1:] == (None, St.SENSOR_ERROR) and store.value("airspeed") is None
+
+
+def test_writer_survives_a_full_disk(tmp_path: Path, monkeypatch):
+    """SQLITE_FULL must not kill the writer thread; the rows are counted and the error is shown."""
+    import sqlite3
+    import time as _t
+
+    from windtunnel import db as dbmod
+
+    path = tmp_path / "wt.db"
+    Database(path).define_channel("a", "A", "", "node")
+    real_connect = dbmod.connect
+
+    def small(p):
+        c = real_connect(p)
+        c.execute("PRAGMA max_page_count=40")
+        return c
+
+    monkeypatch.setattr(dbmod, "connect", small)
+    w = SampleWriter(path)
+    w.start()
+    for i in range(30_000):
+        w.put(1, i * 1000, float(i), 0)
+    deadline = _t.time() + 10
+    while w.error is None and _t.time() < deadline:
+        _t.sleep(0.05)
+    assert w.is_alive() and w.error and w.dropped > 0
+    w.stop()
+    w.join(timeout=5)
+    assert not w.is_alive()
+    assert sqlite3  # imported for clarity of the failure mode
+
+
+def test_writer_stops_even_with_a_full_queue(tmp_path: Path):
+    path = tmp_path / "wt.db"
+    Database(path)
+    w = SampleWriter(path)
+    w.q.maxsize = 5
+    for i in range(5):
+        w.q.put((1, i, 1.0, 0))
+    w.start()
+    w.stop()
+    w.join(timeout=5)
+    assert not w.is_alive()

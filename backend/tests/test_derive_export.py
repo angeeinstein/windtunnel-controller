@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from windtunnel.channels import Channel, ChannelStore, St
 from windtunnel.clock import US, now_us
 from windtunnel.db import Database
@@ -259,3 +261,79 @@ def test_program_cannot_exceed_a_lowered_limit(tmp_path: Path):
     core.control.mode = "airspeed"
     core.sequences.tick(40.0)
     assert core.control.target == 5
+
+
+def test_input_errors_keep_their_status(tmp_path: Path):
+    """A saturated load cell makes lift 'saturated', not just 'stale' (review finding)."""
+    store, db = ChannelStore(), Database(tmp_path / "wt.db")
+    d = Deriver(store, db)
+    now = now_us()
+    for key in d.sources["cells"].values():
+        store.define(Channel(key, key, max_age_ms=1000))
+        store.add(key, [(now, 1000.0, 0)])
+    first = next(iter(d.sources["cells"].values()))
+    store.add(first, [(now, 8388607.0, int(St.SATURATED))])
+    store.add("q", [(now, 100.0, 0)])
+    d.save_formula("lift_x2", "2L", "N", "2 * lift", 1)
+    d.frame()
+    assert store.latest["lift"][2] == St.SATURATED
+    assert store.latest["lift_x2"][2] == St.SATURATED
+
+
+def test_program_ramp_respects_the_setpoint_ramp(tmp_path: Path):
+    """A ramp step 15→25 from rest must not jump the controller setpoint to 15 (review finding)."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    core.sequences.active, core.sequences.idx, core.sequences.t_in = {
+        "steps": [{"type": "ramp", "from": 15, "to": 25, "dur": 60}], "name": "R", "end": "stop"}, 0, 0.0
+    core.control.mode = "airspeed"
+    core.control.ctl.sp = 0.0
+    core.sequences.tick(0.1)
+    assert core.control.target == pytest.approx(15.0, abs=0.1) and core.control.ctl.sp == 0.0
+    core.control.ctl.step(core.control.target, 0.0, 0.05, 0.0)  # one controller tick of 50 ms
+    assert 0 < core.control.ctl.sp <= core.control.cfg.ramp * 0.05 + 1e-9
+
+
+def test_node_config_is_checked_on_the_server():
+    from windtunnel.nodes import TEMPLATES, check_config
+    from windtunnel.sim.nodes import CATALOG
+
+    assert check_config(TEMPLATES["balance"]["config"], CATALOG) == []
+    assert check_config({"components": [{"driver": "hx711"}]}, CATALOG)  # no id
+    assert check_config({"batch_ms": "100", "components": []}, CATALOG)
+    two = {"components": [{"id": "a", "driver": "hx711"}, {"id": "a", "driver": "hx711"}]}
+    assert any("twice" in e for e in check_config(two, CATALOG))
+    assert any("unknown driver" in e for e in check_config({"components": [{"id": "a", "driver": "nope"}]}, CATALOG))
+
+
+def test_replaced_session_fails_its_pending_commands(tmp_path: Path):
+    """A command waiting on a node that reconnects fails at once, not after its timeout."""
+    import asyncio
+
+    from windtunnel.nodes import NodeError, NodeHub, Session
+
+    hub = NodeHub(Database(tmp_path / "wt.db"), ChannelStore(), "tok", lambda *a: None)
+
+    async def main():
+        s = Session(ws=None, device_id="wt-1", hello={}, adopted=True)  # type: ignore[arg-type]
+        fut = asyncio.get_running_loop().create_future()
+        s.pending[1] = fut
+        hub._fail_pending(s)
+        try:
+            await fut
+        except NodeError as e:
+            return e.code
+
+    assert asyncio.run(main()) == "offline"
+
+
+def test_timestamp_uses_the_decimal_comma(tmp_path: Path):
+    db = Database(tmp_path / "wt.db")
+    cid = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
+    t0 = 1_800_000_000 * US
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,12.5,0)", (cid, t0 + 10))
+    fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=",", run_name="")
+    row = next(iter(fw.rows(t0, t0 + US)))
+    assert row[0] == "1800000000,05" and row[-1] == "12,5"

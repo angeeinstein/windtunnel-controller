@@ -82,6 +82,46 @@ def max_age_ms(rate_hz: float, batch_ms: int) -> int:
     return int(3000 / max(rate_hz, 0.01) + batch_ms + 300)
 
 
+COMPONENT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+
+
+def check_config(cfg: Any, drivers: list[dict] | None) -> list[str]:
+    """The shape the node firmware accepts (firmware/README.md "Config"), checked on the server
+    too: a config for an offline node is stored and only reaches the node later. Pins and
+    parameter ranges are checked by the node itself when it gets the config."""
+    if not isinstance(cfg, dict):
+        return ["the config must be an object"]
+    errs = []
+    if cfg.get("schema", 1) != 1:
+        errs.append("schema must be 1")
+    batch = cfg.get("batch_ms", 100)
+    if not isinstance(batch, int) or isinstance(batch, bool) or not 20 <= batch <= 1000:
+        errs.append("batch_ms must be a whole number from 20 to 1000")
+    comps = cfg.get("components", [])
+    if not isinstance(comps, list) or len(comps) > 16:
+        return [*errs, "components must be a list of at most 16 components"]
+    known = {d.get("driver") for d in drivers} if drivers else None
+    seen: set[str] = set()
+    for i, c in enumerate(comps, 1):
+        if not isinstance(c, dict):
+            errs.append(f"component {i} must be an object")
+            continue
+        cid = c.get("id")
+        if not isinstance(cid, str) or not COMPONENT_ID.match(cid):
+            errs.append(f"component {i}: the id must start with a letter and use letters, digits, _ or - (at most 32)")
+        elif cid in seen:
+            errs.append(f"component {i}: the id {cid} is used twice")
+        else:
+            seen.add(cid)
+        drv = c.get("driver")
+        if not isinstance(drv, str) or (known is not None and drv not in known):
+            errs.append(f"component {i}: unknown driver {drv!r}")
+        for key in ("pins", "params", "uses"):
+            if key in c and not isinstance(c[key], dict):
+                errs.append(f"component {i}: {key} must be an object")
+    return errs
+
+
 def _comp_state(v: Any, online: bool) -> str:
     if not online:
         return "offline"
@@ -110,6 +150,7 @@ class Session:
     last_seq: int | None = None
     drops: int = 0
     ota: dict | None = None
+    config_error: str | None = None  # the node rejected the stored config (e.g. a pin it cannot use)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def send(self, msg: dict) -> None:
@@ -178,6 +219,7 @@ class NodeHub:
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
             "simulated": bool(s.hello.get("simulated")) if s else False,
             "components": comps, "config": r.get("config"), "last_seen": r.get("last_seen"), "ota": s.ota if s else None,
+            "config_error": s.config_error if s else None,
             "drops": s.drops if s else 0,
         }
 
@@ -202,6 +244,7 @@ class NodeHub:
             return
         old = self.sessions.pop(did, None)
         if old:
+            self._fail_pending(old)  # its commands get no answer any more: fail them now, not on timeout
             await self._close_quietly(old.ws)
         row = self.node_rows().get(did)
         sess = Session(ws=ws, device_id=did, hello=hello, adopted=row is not None)
@@ -231,12 +274,17 @@ class NodeHub:
         finally:
             if self.sessions.get(did) is sess:
                 del self.sessions[did]
-                for f in sess.pending.values():
-                    if not f.done():
-                        f.set_exception(NodeError("offline", "node disconnected"))
+                self._fail_pending(sess)
                 self.db.execute("UPDATE nodes SET last_seen=? WHERE device_id=?", (now_us(), did))
                 self.db.event("node.offline", {"device_id": did})
                 self.events("node.offline", {"device_id": did})
+
+    @staticmethod
+    def _fail_pending(s: Session) -> None:
+        for f in s.pending.values():
+            if not f.done():
+                f.set_exception(NodeError("offline", "node disconnected"))
+        s.pending.clear()
 
     @staticmethod
     async def _close_quietly(ws: WebSocket) -> None:
@@ -280,6 +328,8 @@ class NodeHub:
             s.ota = {"percent": pct, "state": data.get("state", "download"), "msg": data.get("msg")}
             self.events("node.ota", {"device_id": s.device_id, **(s.ota or {})})
         elif kind in ("component.error", "actuator.failsafe", "config.applied", "config.error"):
+            if kind == "config.applied":  # e.g. the config pushed with welcome: the node may reject it
+                s.config_error = None if data.get("ok", True) else str((data.get("error") or {}).get("msg", "rejected"))
             self.db.event(f"node.{kind}", {"device_id": s.device_id, **data})
             self.events(f"node.{kind}", {"device_id": s.device_id, **data})
 
@@ -392,17 +442,24 @@ class NodeHub:
         self._define_channels(device_id)
         return {"alias": alias}
 
-    async def set_config(self, device_id: str, cfg: dict) -> None:
+    async def set_config(self, device_id: str, cfg: dict) -> bool:
+        """Store a node's config. True if the node is online and accepted it now; False if it is
+        stored and sent when the node connects."""
         row = self.node_rows().get(device_id)
         if not row:
             raise NodeError("invalid_args", "Unknown node")
+        errs = check_config(cfg, self.catalog_cache.get(row.get("catalog_hash") or ""))
+        if errs:
+            raise NodeError("invalid_config", "; ".join(errs[:3]))
         cfg = {**cfg, "name": row["name"]}
-        if device_id in self.sessions:
+        online = device_id in self.sessions
+        if online:
             await self.command(device_id, "config.set", {"config": cfg})
         self.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id=?",
                         (json.dumps(cfg), config_hash(cfg), device_id))
         self.db.event("node.config", {"device_id": device_id})
         self._define_channels(device_id)
+        return online
 
     def ensure_adopted(self, device_id: str, name: str, template: str) -> None:
         """Demo mode: pre-adopt simulated nodes so the tunnel works out of the box."""
@@ -416,6 +473,15 @@ class NodeHub:
     def rename(self, device_id: str, name: str) -> None:
         self.db.execute("UPDATE nodes SET name=? WHERE device_id=?", (name, device_id))
 
-    def forget(self, device_id: str) -> None:
+    async def forget(self, device_id: str) -> None:
+        """Remove a node and its live channels (its stored data stays). A connected node is
+        disconnected, so it reconnects at once and appears as a new node to adopt."""
         self.db.execute("DELETE FROM nodes WHERE device_id=?", (device_id,))
         self.db.event("node.forgotten", {"device_id": device_id})
+        for key, ch in list(self.store.channels.items()):
+            if ch.origin.get("node") == device_id:
+                self.store.remove(key)
+        s = self.sessions.get(device_id)
+        if s:
+            s.adopted = False
+            await self._close_quietly(s.ws)

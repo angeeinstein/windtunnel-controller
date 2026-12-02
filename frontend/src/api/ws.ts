@@ -5,6 +5,7 @@ import type {
   ControllerSettings,
   ControlState,
   Display,
+  Job,
   LiveValue,
   NodeSummary,
   Run,
@@ -28,6 +29,10 @@ export interface SnapshotMsg {
   admin_remaining: number;
   display: Display;
   system: SystemFlags;
+  /** backend version and BUILD_INFO (commit): the page reloads when it changes */
+  version: Record<string, unknown>;
+  /** the backend's jobs (a restarted backend has none of the earlier ones) */
+  jobs: Job[];
 }
 
 /** 10 Hz. `nodes`, `run` and `system` only on every 10th frame; `admin_remaining` is null on the others. */

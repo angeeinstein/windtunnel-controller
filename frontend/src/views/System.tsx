@@ -57,7 +57,10 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
     if (!job || job.state === 'running') return;
     api
       .get('/api/jobs/{job_id}', { path: { job_id: job.id } })
-      .then((j) => setFullLog(j.log))
+      .then((j) => {
+        setFullLog(j.log);
+        setChecked(null); // an earlier "updates available" is out of date now
+      })
       .catch(() => undefined);
     reload();
   }, [job?.state, job?.id, job, reload]);

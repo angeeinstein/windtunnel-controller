@@ -204,10 +204,12 @@ class ChannelStore:
         ch = self.channels.get(key)
         if ch is None or not samples:
             return
+        # NaN/inf is a sensor error everywhere: in the ring, in `latest` and for every subscriber
+        # (the controller reads `latest`; min(100, nan) would be 100 % fan).
+        samples = [(t, None, int(St.SENSOR_ERROR)) if v is not None and not math.isfinite(v) else (t, v, st)
+                   for t, v, st in samples]
         ring = self.rings[key]
         for t, v, st in samples:
-            if v is not None and not math.isfinite(v):
-                v, st = None, int(St.SENSOR_ERROR)
             ring.push(t, v, st)
         last = samples[-1]
         prev = self.latest.get(key)

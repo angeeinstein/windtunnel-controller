@@ -16,6 +16,7 @@ class Connection {
   private subs: string[] = [];
   private started = false;
   private channelTimer = 0;
+  private version: string | null = null;
 
   start(): void {
     if (this.started) return;
@@ -96,6 +97,13 @@ class Connection {
   private onMessage(msg: ServerMsg): void {
     switch (msg.t) {
       case 'snapshot': {
+        // The backend was updated (the kiosk has no reload button): load the new frontend.
+        const version = JSON.stringify(msg.version);
+        if (this.version !== null && this.version !== version) {
+          location.reload();
+          return;
+        }
+        this.version = version;
         setChannels(msg.channels);
         setConn('open');
         setLive({
@@ -113,6 +121,8 @@ class Connection {
           display: msg.display,
           system: msg.system,
           adminUntil: msg.admin_remaining > 0 ? Date.now() + msg.admin_remaining * 1000 : 0,
+          // Jobs as the backend knows them now: one that ended with a backend restart is gone.
+          jobs: Object.fromEntries(msg.jobs.map((j) => [j.id, j])),
         });
         seriesStore.connectionOpened();
         this.send({ t: 'subscribe', channels: this.subs });

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import queue
 import shutil
 import sqlite3
@@ -47,6 +49,7 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA journal_size_limit=67108864")  # the WAL shrinks back to 64 MB after checkpoints
     conn.execute("PRAGMA foreign_keys=ON")
     conn.row_factory = sqlite3.Row
     return conn
@@ -190,6 +193,10 @@ class _Window:
     bad: int | None = None  # status of the last invalid sample
 
 
+SLICE_US = 600 * US  # retention deletes in 10-minute slices
+log = logging.getLogger("windtunnel.db")
+
+
 class SampleWriter(threading.Thread):
     """Writes queued samples in batches (every 0.5 s) on its own connection.
 
@@ -205,6 +212,8 @@ class SampleWriter(threading.Thread):
         self.compact: set[int] = set()
         self.min_free = min_free
         self.dropped = 0
+        self.error: str | None = None
+        self.closing = False
         self._acc: dict[int, _Window] = {}
         self._acc_sec: dict[int, int] = {}
         self.last_retention = 0.0
@@ -245,7 +254,9 @@ class SampleWriter(threading.Thread):
             self.dropped += 1
 
     def stop(self) -> None:
-        self.q.put(None)  # the run loop ends at this sentinel
+        self.closing = True  # also ends the loop if the queue is full and the sentinel does not fit
+        with contextlib.suppress(queue.Full):
+            self.q.put(None, timeout=1)
 
     def run(self) -> None:
         conn = connect(self.path)
@@ -255,7 +266,7 @@ class SampleWriter(threading.Thread):
             try:
                 item = self.q.get(timeout=0.2)
             except queue.Empty:
-                item = ()
+                item = None if self.closing else ()
             if item is None:
                 self._flush(conn, batch)
                 break
@@ -267,19 +278,29 @@ class SampleWriter(threading.Thread):
                 last = time.monotonic()
             if time.monotonic() - self.last_retention > 3600:
                 self.last_retention = time.monotonic()
-                self.retention(conn)
+                try:
+                    self.retention(conn)
+                except (sqlite3.Error, OSError) as e:  # keep recording; try again in an hour
+                    self.error = f"retention: {e}"
+                    log.error("retention failed: %s", e)
         conn.close()
 
-    @staticmethod
-    def _flush(conn: sqlite3.Connection, batch: list) -> None:
+    def _flush(self, conn: sqlite3.Connection, batch: list) -> None:
+        """Write a batch. A failure (disk full, I/O error) loses that batch but never the thread:
+        the rows are counted as dropped and the error is shown on the System screen."""
         if not batch:
             return
         try:
             conn.execute("BEGIN")
             conn.executemany("INSERT OR REPLACE INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)", batch)
             conn.execute("COMMIT")
-        except sqlite3.Error:
-            conn.execute("ROLLBACK")
+            self.error = None
+        except sqlite3.Error as e:
+            if conn.in_transaction:  # SQLite may already have rolled back by itself (SQLITE_FULL)
+                conn.execute("ROLLBACK")
+            self.dropped += len(batch)
+            self.error = str(e)
+            log.error("could not store %d samples: %s", len(batch), e)
 
     @staticmethod
     def reusable_bytes(conn: sqlite3.Connection) -> int:
@@ -287,9 +308,25 @@ class SampleWriter(threading.Thread):
         return conn.execute("PRAGMA freelist_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
 
     @staticmethod
-    def release_space(conn: sqlite3.Connection) -> None:
-        conn.execute("PRAGMA incremental_vacuum").fetchall()  # one page per step: run it to the end
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    def release_space(conn: sqlite3.Connection) -> bool:
+        """Give freed pages back to the file system, in small steps: each step is a short write
+        transaction, so the event loop's own writes (events, settings) never wait long.
+        False if a reader (an export) kept the WAL from being truncated."""
+        free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        while free > 0:
+            conn.execute("PRAGMA incremental_vacuum(2048)").fetchall()  # 8 MB with 4 KiB pages
+            left = conn.execute("PRAGMA freelist_count").fetchone()[0]
+            if left >= free:  # no progress (should not happen with incremental auto-vacuum)
+                break
+            free = left
+        # TRUNCATE gives the WAL's space back, but waits for readers while holding the write lock:
+        # wait at most 200 ms, then leave it for the next try.
+        conn.execute("PRAGMA busy_timeout=200")
+        try:
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        finally:
+            conn.execute("PRAGMA busy_timeout=10000")
+        return not busy
 
     def retention(self, conn: sqlite3.Connection) -> int:
         """Delete the oldest day of samples while free space (disk + reusable pages) is below min_free."""
@@ -308,11 +345,20 @@ class SampleWriter(threading.Thread):
             if not row or row[0] is None:
                 break
             cutoff = row[0] + 86400 * US
-            cur = conn.execute("DELETE FROM samples WHERE t < ?" + not_kept, (cutoff, *kept_args))
-            deleted += cur.rowcount
+            # One day in 10-minute slices, each its own short transaction (a whole day of 100 Hz
+            # data in one DELETE holds the write lock for many seconds).
+            n = 0
+            for start in range(row[0], cutoff, SLICE_US):
+                n += conn.execute("DELETE FROM samples WHERE t >= ? AND t < ?" + not_kept,
+                                  (start, min(start + SLICE_US, cutoff), *kept_args)).rowcount
+            deleted += n
             conn.execute("INSERT INTO events(t,kind,data) VALUES(?,?,?)",
-                         (now_us(), "recorder.retention", json.dumps({"deleted": cur.rowcount, "before": cutoff})))
-            if cur.rowcount == 0:
+                         (now_us(), "recorder.retention", json.dumps({"deleted": n, "before": cutoff})))
+            if n == 0:
                 break
-            self.release_space(conn)
+            if not self.release_space(conn):
+                # An export is reading: the space is not back yet. Do not delete more on a wrong
+                # reading of the free space; try again in a minute.
+                self.last_retention = time.monotonic() - 3600 + 60
+                break
         return deleted

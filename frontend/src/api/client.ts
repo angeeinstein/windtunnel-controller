@@ -55,6 +55,7 @@ interface ResponseMap {
   'get /api/nodes/{device_id}/catalog': { drivers: M.DriverDesc[] };
   'post /api/nodes/ota': M.Job;
   'get /api/serial-ports': { ports: M.SerialPort[] };
+  'put /api/nodes/{device_id}/config': { ok: boolean; applied: boolean };
   'post /api/nodes/flash': M.Job;
   'get /api/system': M.SystemInfo;
   'post /api/system/update/check': M.UpdateInfo;

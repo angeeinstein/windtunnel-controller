@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import socket
 import time
@@ -260,7 +261,8 @@ class ControlService:
         self.db.event("control.settings", values)
 
     def airspeed_now(self) -> float | None:
-        return self.store.value("airspeed")
+        v = self.store.value("airspeed")
+        return v if v is not None and math.isfinite(v) else None  # never control on NaN/inf
 
     def start(self, mode: str) -> None:
         if mode not in ("manual", "airspeed"):

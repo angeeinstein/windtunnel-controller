@@ -944,10 +944,17 @@ def serial_flash(args):
 
 # -- Time and power --
 
+LOCAL_REFERENCE = "7F7F0101"  # chrony's own clock ("local stratum 10" for the nodes): not a real source
+
+
 def clock_synced():
-    code, output = run(["chronyc", "-n", "tracking"], timeout=5)
+    """True only when chrony follows a real time source. With `local stratum 10` chrony reports
+    "Leap status: Normal" from its own clock too, even if it never synchronised."""
+    code, output = run(["chronyc", "-n", "-c", "tracking"], timeout=5)
     if code == 0:
-        return bool(re.search(r"^Leap status\s*:\s*Normal", output, re.M))
+        fields = output.strip().split(",")
+        ref_id, leap = fields[0].upper(), fields[-1]
+        return ref_id not in ("00000000", LOCAL_REFERENCE) and leap == "Normal"
     code, output = run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=5)
     return code == 0 and output.strip() == "yes"
 

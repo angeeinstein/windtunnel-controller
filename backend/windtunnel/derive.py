@@ -42,6 +42,11 @@ def formula_order(formulas: dict[str, Formula]) -> tuple[list[str], set[str]]:
     return order, set(formulas) - done
 
 
+# Derived from the pitot node sample by sample (100 Hz by default): compacted with the raw
+# node channels while the tunnel is idle (D43).
+PER_SAMPLE = ("airspeed", "q", "rho", "tair")
+
+
 class Deriver:
     def __init__(self, store: ChannelStore, db: Database) -> None:
         self.store = store
@@ -207,16 +212,26 @@ class Deriver:
         if out_r:
             self.store.add("rho", [out_r[-1]])
 
+    def _missing_status(self, key: str, now: int) -> int:
+        """Why a channel has no usable value now: the error status of its latest sample (e.g.
+        saturated, sensor error) if that sample is recent, otherwise stale."""
+        s, ch = self.store.latest.get(key), self.store.channels.get(key)
+        if s is not None and ch is not None and now - s[0] <= ch.max_age_ms * 1000 and not is_valid(s[2]):
+            return int(s[2])
+        return int(St.STALE)
+
     # --- 10 Hz frame: balance and formulas ----------------------------------------------------
     def frame(self) -> None:
         now = now_us()
         cells = self.sources["cells"]
         raw: dict[str, float] = {}
         sim = False
+        missing_st = int(St.STALE)
         for name, key in cells.items():
             s = self.store.current(key, now)
             if s is None:
                 raw = {}
+                missing_st = self._missing_status(key, now)
                 break
             raw[name] = s[1]  # type: ignore[assignment]
             sim |= s[2] == St.SIMULATED
@@ -232,9 +247,10 @@ class Deriver:
                 self.store.add(k, [(now, loads[k], st)])
         elif any(k in self.store.latest for k in cells.values()):
             for k in ("lift", "drag", "moment"):
-                self.store.add(k, [(now, None, int(St.STALE))])
+                self.store.add(k, [(now, None, missing_st)])
         env: dict[str, float | None] = dict(self.constant_env())
         simulated: dict[str, bool] = {}  # per input, so a value cached for one formula keeps its provenance
+        missing: dict[str, int] = {}  # why an input has no value: its own error status, or stale
         for key in self.formula_cyclic:
             self.store.add(key, [(now, None, int(St.NOT_COMPUTABLE))])
         # Dependencies first, so a formula using another one sees its value from this frame.
@@ -247,9 +263,13 @@ class Deriver:
                 s = self.store.current(n, now)
                 env[n] = s[1] if s else None
                 simulated[n] = bool(s and s[2] == St.SIMULATED)
+                if s is None:
+                    missing[n] = self._missing_status(n, now)
             any_sim = any(simulated.get(n, False) for n in f.names)
-            if any(env.get(n) is None for n in f.names):
-                self.store.add(key, [(now, None, int(St.STALE))])
+            absent = [n for n in f.names if env.get(n) is None]
+            if absent:
+                missing[key] = missing.get(absent[0], int(St.STALE))
+                self.store.add(key, [(now, None, missing[key])])
                 continue
             if FLOW_NAMES & set(f.names):
                 qs = self.store.current("q", now)
@@ -257,9 +277,12 @@ class Deriver:
             else:
                 q = None
             if q is not None and q < Q_MIN_PA:
-                self.store.add(key, [(now, None, int(St.NOT_COMPUTABLE))])
+                missing[key] = int(St.NOT_COMPUTABLE)
+                self.store.add(key, [(now, None, missing[key])])
                 continue
             v = f.evaluate(env)
+            if v is None:
+                missing[key] = int(St.NOT_COMPUTABLE)
             self.store.add(key, [(now, v, int(St.SIMULATED if any_sim else St.OK) if v is not None else int(St.NOT_COMPUTABLE))])
             env[key] = v
             simulated[key] = any_sim

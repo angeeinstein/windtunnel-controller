@@ -54,6 +54,7 @@ port = 80
 data_dir = "/var/lib/windtunnel"
 frontend_dir = "/opt/windtunnel/app/frontend"
 firmware_dir = "/var/lib/windtunnel/firmware"
+firmware_version = "1.0.0"   # written by apply from firmware/VERSION: OTA and flashing use exactly this
 secrets_dir = "/etc/windtunnel/secrets"
 agent_socket = "/run/windtunnel-agent/agent.sock"   # empty = simulated agent
 

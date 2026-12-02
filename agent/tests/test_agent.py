@@ -169,6 +169,17 @@ class ValidationTest(AgentTest):
             reply = self.request("time.set", {"iso": "2026-12-02T10:00:00+01:00"})
             self.assertEqual(reply["code"], "busy")
 
+    def test_clock_synced_ignores_chronys_local_reference(self):
+        """`local stratum 10` makes chrony report "Normal" without any real source."""
+        cases = {
+            "7F7F0101,,10,1764670000.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,Normal": False,
+            "00000000,,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,Not synchronised": False,
+            "C0A80001,192.168.0.1,3,1764670000.0,-0.000012,0.0,0.0,1.2,0.0,0.01,0.02,0.001,64.0,Normal": True,
+        }
+        for line, synced in cases.items():
+            with self.subTest(line=line), mock.patch.object(agent, "run", lambda argv, line=line, **kw: (0, line + "\n")):
+                self.assertIs(agent.clock_synced(), synced)
+
     def test_nmcli_fields(self):
         self.assertEqual(agent.nm_fields(r"My\:Net:abc:802-11-wireless:yes"),
                          ["My:Net", "abc", "802-11-wireless", "yes"])
@@ -339,7 +350,10 @@ class AccessPointTest(AgentTest):
         with mock.patch.object(agent, "AP_REVERT_SECONDS", 1):
             self.assertTrue(self.request("ap.set", {"ssid": "typo"})["ok"])
             deadline = time.time() + 10
-            while agent.ap_read()["ssid"] != "windtunnel" and time.time() < deadline:
+            # The revert restores the settings first and then removes the pending marker (so a
+            # crash in between still reverts): wait for both.
+            while (agent.ap_read()["ssid"] != "windtunnel" or os.path.exists(agent.ap_pending_path())) \
+                    and time.time() < deadline:
                 time.sleep(0.1)
         self.assertEqual(agent.ap_read(), {"ssid": "windtunnel", "channel": 6, "psk": "oldpassphrase"})
         self.assertIsNone(self.request("ap.get")["result"]["pending"])

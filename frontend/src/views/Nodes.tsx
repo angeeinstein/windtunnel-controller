@@ -166,6 +166,12 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
           <dt>Clock</dt>
           <dd>{!n.online ? '—' : n.time_synced ? 'synced to Pi' : <span className="err-text">not synced</span>}</dd>
         </dl>
+        {n.config_error ? (
+          <div className="note warn">
+            The node did not accept its configuration and keeps running the previous one: <span className="mono">{n.config_error}</span>. Edit the
+            configuration to fix it.
+          </div>
+        ) : null}
         <div className="tw">
           {n.components.length ? (
             <table className="t">
@@ -356,10 +362,13 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
           if (c.failsafe) out.failsafe = c.failsafe;
           return out;
         });
-        await api.put('/api/nodes/{device_id}/config', { path: { device_id: n.device_id }, body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } } });
+        const r = await api.put('/api/nodes/{device_id}/config', {
+          path: { device_id: n.device_id },
+          body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } },
+        });
         close();
         onDone();
-        toast(`${name}: configuration checked and applied`);
+        toast(r.applied ? `${name}: configuration checked and applied` : `${name} is offline: the configuration is saved and goes to the node when it connects`);
       } catch (e) {
         setErr(errorMessage(e));
       } finally {

@@ -119,6 +119,8 @@ export interface NodeSummary {
   config?: { schema?: number; batch_ms?: number; components?: unknown[] } | null;
   last_seen?: number | null;
   ota?: { percent: number | null; state: string } | null;
+  /** the node rejected its stored config (it keeps running the previous one) */
+  config_error?: string | null;
   drops?: number;
 }
 
@@ -208,6 +210,8 @@ export interface SystemFlags {
   update: UpdateInfo | null;
   usb: UsbDevice[] | null;
   writer_dropped: number;
+  /** Why samples could not be stored (disk full, I/O error), or null */
+  writer_error: string | null;
   clock_ok: boolean;
 }
 

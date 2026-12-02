@@ -29,7 +29,8 @@ class AgentClient:
         if action in self.LONG:
             timeout = max(timeout, 120.0)
         try:
-            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(self.path), 5)
+            # job.log answers carry up to 256 KiB of log, more once JSON-escaped: room for 4 MiB.
+            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(self.path, limit=4 << 20), 5)
         except (TimeoutError, OSError) as e:
             raise AgentError("The system agent is not running") from e
         try:
@@ -219,18 +220,32 @@ class SimulatedAgent:
         raise AgentError(f"unknown action {action}")
 
 
+AGENT_RESTART_S = 90  # how long a job is followed while the agent does not answer
+
+
 async def follow_agent_job(agent: Any, job_id: str, on_line: Any, poll: float = 0.5, timeout: float = 3600) -> int:
     """Stream an agent job's log until it ends. Returns the exit code."""
     offset = 0
     t_end = time.monotonic() + timeout
+    unreachable_since: float | None = None
     while time.monotonic() < t_end:
-        log = await agent.call("job.log", {"job": job_id, "offset": offset})
-        text = log.get("text", "")
-        offset = log.get("offset", offset + len(text))
-        for line in text.splitlines():
-            if line.strip():
-                on_line(line)
-        st = await agent.call("job.status", {"job": job_id})
+        try:
+            log = await agent.call("job.log", {"job": job_id, "offset": offset})
+            text = log.get("text", "")
+            offset = log.get("offset", offset + len(text))
+            for line in text.splitlines():
+                if line.strip():
+                    on_line(line)
+            st = await agent.call("job.status", {"job": job_id})
+        except AgentError:
+            # The job runs in its own unit and goes on while the agent restarts (an update of the
+            # agent itself): keep asking for a while before giving up.
+            unreachable_since = unreachable_since or time.monotonic()
+            if time.monotonic() - unreachable_since > AGENT_RESTART_S:
+                raise
+            await asyncio.sleep(2)
+            continue
+        unreachable_since = None
         if st.get("state") in ("done", "failed"):
             return int(st.get("exit") or (0 if st["state"] == "done" else 1))
         await asyncio.sleep(poll)

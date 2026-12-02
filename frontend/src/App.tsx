@@ -92,6 +92,7 @@ function Chips() {
   const nodes = useLive((s) => s.nodes);
   const run = useLive((s) => s.run);
   const uplink = useLive((s) => s.system?.uplink);
+  const writerError = useLive((s) => s.system?.writer_error ?? null);
   const simulated = useLive((s) => s.simulated);
   useLive((s) => s.display.vunit);
   const running = control && control.mode !== 'stopped';
@@ -115,9 +116,9 @@ function Chips() {
           {!n.adopted ? ' · not adopted' : n.online ? '' : ' · offline'}
         </span>
       ))}
-      <span className="chip" onClick={() => go('data')}>
-        <i className="dot rec" />
-        {run ? `Run: ${run.name}` : 'Recording'}
+      <span className="chip" onClick={() => go('data')} title={writerError ? `Samples are not being stored: ${writerError}` : undefined}>
+        <i className={`dot ${writerError ? 'crit' : 'rec'}`} />
+        {writerError ? 'Recording error' : run ? `Run: ${run.name}` : 'Recording'}
       </span>
       <span className="chip" onClick={() => go('system')}>
         <i className={`dot ${uplink?.state === 'internet' ? 'ok' : ''}`} />

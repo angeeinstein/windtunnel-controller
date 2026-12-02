@@ -198,7 +198,8 @@ def test_ap_change_reports_the_agents_revert_time(client):
     r = client.put("/api/system/ap", json={"ssid": "wt2", "psk": "new-passphrase", "channel": 6}).json()
     assert r == {"changed": True, "revert_in": 180}
     assert client.get("/api/system/network").json()["ap"]["pending"]["revert_in"] > 170
-    assert client.put("/api/system/ap", json={"ssid": "wt3", "psk": "new-passphrase", "channel": 6}).status_code == 503
+    second = client.put("/api/system/ap", json={"ssid": "wt3", "psk": "new-passphrase", "channel": 6})
+    assert second.status_code == 409 and second.json()["error"]["code"] == "busy"  # nodes are not told
     assert client.post("/api/system/ap/confirm").json() == {"confirmed": True}
     assert client.get("/api/system/network").json()["ap"]["pending"] is None
 
@@ -287,3 +288,100 @@ def test_history_serves_as_many_channels_as_live_subscriptions(client):
     r = client.get("/api/history", params={"ch": ",".join(keys), "t0": 0, "t1": 10, "points": 10}).json()
     assert len(r["series"]) == MAX_SUBSCRIPTIONS
 
+
+
+def test_provisioning_image_is_private(tmp_path: Path):
+    """The image holds the AP passphrase and the node token: never served, owner-only (review finding)."""
+    from windtunnel.app import Core
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    assert core.settings.firmware_dir not in core.prov_path.parents
+    make_provisioning_image(core.prov_path, ssid="windtunnel", psk="secretpass", server="10.42.0.1", token="t" * 32)
+    assert core.prov_path.stat().st_mode & 0o777 == 0o600
+    assert core.prov_path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_job_following_survives_an_agent_restart(monkeypatch):
+    """An update that restarts the agent must not be reported as failed (review finding)."""
+    import asyncio
+
+    from windtunnel import system as sysmod
+    from windtunnel.system import AgentError, follow_agent_job
+
+    calls = {"n": 0}
+
+    class FlakyAgent:
+        async def call(self, action, args=None, timeout=30.0):
+            calls["n"] += 1
+            if calls["n"] <= 3:
+                raise AgentError("The system agent is not running")
+            if action == "job.log":
+                return {"text": "PLAY RECAP ok\n", "offset": 14, "state": "done"}
+            return {"state": "done", "exit": 0}
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(sysmod.asyncio, "sleep", lambda s: real_sleep(0))
+    lines: list = []
+    assert asyncio.run(follow_agent_job(FlakyAgent(), "j1", lines.append, poll=0)) == 0
+    assert lines == ["PLAY RECAP ok"]
+
+
+def test_snapshot_carries_version_and_jobs(client):
+    with client.websocket_connect("/api/ui/ws") as ws:
+        snap = json.loads(ws.receive_text())
+    assert "backend" in snap["version"] and snap["jobs"] == []
+
+
+def test_firmware_follows_the_pinned_version(tmp_path: Path):
+    """After a rollback to a commit pinning 1.0.0, OTA and flashing use 1.0.0 (review finding)."""
+    from windtunnel.app import Core
+
+    fw = tmp_path / "firmware"
+    for ver in ("1.0.0", "1.1.0"):
+        (fw / ver).mkdir(parents=True)
+        (fw / ver / "app.bin").write_bytes(ver.encode())
+        (fw / ver / "manifest.json").write_text(json.dumps({"version": ver, "app": "app.bin"}))
+    newest = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw), start_sim=False).firmware_info()
+    pinned = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw, firmware_version="1.0.0"),
+                  start_sim=False).firmware_info()
+    missing = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw, firmware_version="2.0.0"),
+                   start_sim=False).firmware_info()
+    assert newest["version"] == "1.1.0" and pinned["version"] == "1.0.0" and missing == {}
+
+
+def test_ap_unchanged_does_not_disturb_the_nodes(client):
+    c = client.app.state.core
+    staged: list = []
+
+    async def fake_wifi(*a, **k):
+        staged.append(a)
+
+    import windtunnel.api as apimod
+    orig = apimod._nodes_wifi
+    apimod._nodes_wifi = fake_wifi
+    try:
+        client.post("/api/auth/unlock", json={"pin": "1234"})
+        ap = c.agent.ap
+        r = client.put("/api/system/ap", json={"ssid": ap["ssid"], "psk": ap["psk"], "channel": ap["channel"]}).json()
+        assert r == {"changed": False} and staged == []
+    finally:
+        apimod._nodes_wifi = orig
+
+
+def test_offline_node_config_is_checked_and_reported_as_saved(client):
+    from windtunnel.nodes import TEMPLATES, config_hash
+    from windtunnel.sim.nodes import CATALOG, CATALOG_HASH
+
+    c = client.app.state.core
+    cfg = TEMPLATES["pitot"]["config"]
+    c.hub.catalog_cache[CATALOG_HASH] = CATALOG
+    c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                 ("wt-7", "Pitot", "pitot", "pitot", json.dumps(cfg), config_hash(cfg), CATALOG_HASH))
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    bad = client.put("/api/nodes/wt-7/config", json={"config": {"components": [{"driver": "sdp8xx"}]}})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_config"
+    ok = client.put("/api/nodes/wt-7/config", json={"config": cfg}).json()
+    assert ok == {"ok": True, "applied": False}
+    assert client.get("/api/nodes").status_code == 200
+    assert client.delete("/api/nodes/wt-7").status_code == 200
+    assert not any(n["device_id"] == "wt-7" for n in client.get("/api/nodes").json()["nodes"])

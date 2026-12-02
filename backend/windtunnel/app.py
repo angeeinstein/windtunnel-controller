@@ -97,7 +97,9 @@ class Core:
         return info
 
     def firmware_info(self) -> dict:
-        """Newest node firmware under firmware_dir/<version>/manifest.json (release zip, see firmware-release.yml)."""
+        """Node firmware under firmware_dir/<version>/manifest.json (release zip, see firmware-release.yml):
+        exactly the version the checkout pins (so a rollback also rolls the nodes back), or the
+        newest installed one when none is pinned (development)."""
         if time.monotonic() - self._fw_cache[0] < 30:
             return self._fw_cache[1]
         best: dict = {}
@@ -114,7 +116,8 @@ class Core:
                 if not app_path.exists():
                     continue
                 ver = str(man.get("version", m.parent.name))
-                if best and _vkey(ver) <= _vkey(best["version"]):
+                pinned = self.settings.firmware_version
+                if (pinned and ver != pinned) or (not pinned and best and _vkey(ver) <= _vkey(best["version"])):
                     continue
                 prov = next((p for p in man.get("partitions", []) if p.get("label") == "prov"), None)
                 best = {"version": ver, "app": app_file, "dir": str(m.parent), "size": app_path.stat().st_size,
@@ -127,12 +130,17 @@ class Core:
         self._fw_cache = (time.monotonic(), best)
         return best
 
+    @property
+    def prov_path(self) -> Path:
+        return self.settings.data_dir / "provisioning" / "provisioning.bin"
+
     def flash_images(self, fw: dict, name: str) -> list[dict]:
         """Images for a first flash, including a freshly generated provisioning NVS partition."""
         if fw.get("simulated") or not fw.get("dir"):
             return []
         from .provision import make_provisioning_image
-        prov_path = self.settings.data_dir / "firmware" / "provisioning.bin"
+        # Not under firmware_dir: that folder is served at /firmware without a login.
+        prov_path = self.prov_path
         ssid, psk = self.ap_credentials()
         make_provisioning_image(prov_path, ssid=ssid, psk=psk, server=AP_ADDRESS, token=self.node_token, name=name)
         images = []
@@ -157,6 +165,7 @@ class Core:
     def system_flags(self) -> dict:
         return {"agent_simulated": bool(getattr(self.agent, "simulated", False)), "uplink": self.flags.get("uplink"),
                 "update": self.flags.get("update"), "usb": self.flags.get("usb"), "writer_dropped": self.writer.dropped,
+                "writer_error": self.writer.error if self.writer.is_alive() else "The recorder stopped. Restart the Pi.",
                 "clock_ok": time.time() > 1_767_225_600}  # 2026-01-01
 
     # --- background ----------------------------------------------------------------------------

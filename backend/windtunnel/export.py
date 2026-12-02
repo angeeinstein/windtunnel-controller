@@ -89,7 +89,8 @@ class FrameWriter:
 
     def _row(self, frame: int, acc: dict[str, list[float]], seq: dict) -> list[str]:
         t = frame * FRAME_US + FRAME_US // 2
-        cells = [f"{t / US:.2f}"]
+        stamp = f"{t / US:.2f}"
+        cells = [stamp.replace(".", ",") if self.decimal == "," else stamp]
         if self.iso:
             cells.append(datetime.fromtimestamp(t / US, UTC).isoformat(timespec="milliseconds"))
         cells += [self.run, seq.get("sequence") or "", str(seq.get("step") or "")]

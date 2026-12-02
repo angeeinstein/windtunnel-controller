@@ -91,7 +91,8 @@ class UiHub:
             "nodes": core.hub.summary(), "run": core.runs.open_run(), "sequence": core.sequences.status(),
             "constants": core.deriver.constants_dict(), "admin_remaining": core.auth.remaining(token),
             "display": core.db.get_setting("display", {"theme": "auto", "vunit": "m/s", "decimal": "."}),
-            "system": core.system_flags(),
+            "system": core.system_flags(), "version": core.version(),
+            "jobs": [j.as_dict(20) for j in core.jobs.jobs.values()],
         }
 
     async def handle(self, ws: WebSocket) -> None:
@@ -138,23 +139,29 @@ class UiHub:
             self._frame += 1
             if not self.clients:
                 continue
-            core = self.core
-            with_stats = self._frame % 5 == 0
-            state = {"t": "state", "server_time": now_us(), "values": self.values(with_stats),
-                     "control": core.control.state_dict(), "sequence": core.sequences.status()}
-            if self._frame % 10 == 0:
-                state["nodes"] = core.hub.summary()
-                state["run"] = core.runs.open_run()
-                state["system"] = core.system_flags()
-            for c in list(self.clients):
-                try:
-                    state["admin_remaining"] = core.auth.remaining(c.token) if self._frame % 10 == 0 else None
-                    await c.send(state)
-                    if c.subs:
-                        await c.send({"t": "samples", "ch": self._new_samples(c)})
-                except Exception:  # noqa: BLE001 - client went away
-                    self.clients.discard(c)
-            core.control.ui_clients = len(self.clients)
+            try:
+                await self._send_frame()
+            except Exception:  # one bad frame must not end live updates for good
+                log.exception("UI frame failed")
+
+    async def _send_frame(self) -> None:
+        core = self.core
+        with_stats = self._frame % 5 == 0
+        state = {"t": "state", "server_time": now_us(), "values": self.values(with_stats),
+                 "control": core.control.state_dict(), "sequence": core.sequences.status()}
+        if self._frame % 10 == 0:
+            state["nodes"] = core.hub.summary()
+            state["run"] = core.runs.open_run()
+            state["system"] = core.system_flags()
+        for c in list(self.clients):
+            try:
+                state["admin_remaining"] = core.auth.remaining(c.token) if self._frame % 10 == 0 else None
+                await c.send(state)
+                if c.subs:
+                    await c.send({"t": "samples", "ch": self._new_samples(c)})
+            except Exception:  # noqa: BLE001 - client went away
+                self.clients.discard(c)
+        core.control.ui_clients = len(self.clients)
 
     def _new_samples(self, c: Client) -> dict[str, list]:
         out: dict[str, list] = {}

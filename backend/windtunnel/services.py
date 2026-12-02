@@ -16,6 +16,7 @@ from .channels import Channel, ChannelStore, Sample
 from .clock import US, monotonic, now_us
 from .control import ControlService
 from .db import Database, SampleWriter
+from .derive import PER_SAMPLE
 
 
 # ---------------------------------------------------------------- recorder
@@ -36,7 +37,7 @@ class Recorder:
 
     def _on_channel(self, ch: Channel) -> None:
         cid = self.db.define_channel(ch.key, ch.label, ch.unit, ch.kind, ch.meta())
-        if ch.kind == "node":
+        if ch.kind == "node" or ch.key in PER_SAMPLE:
             self.writer.compact.add(cid)
 
     def _on(self, ch: Channel, samples: list[Sample]) -> None:
@@ -256,10 +257,10 @@ class SequenceRunner:
             return
         step = self.active["steps"][self.idx]
         self.t_in += dt
-        # The limit may have been lowered since the program was saved.
+        # The limit may have been lowered since the program was saved. The controller moves its
+        # setpoint toward this target at the configured ramp rate, so a program ramp is followed
+        # exactly when it is slower and limited to that rate when it is faster.
         self.control.target = min(self._target(step, self.t_in), self.control.cfg.max_airspeed)
-        if step["type"] == "ramp":
-            self.control.ctl.sp = self.control.target  # follow the ramp exactly
         if self.t_in >= step["dur"]:
             self.idx += 1
             self.t_in = 0.0
