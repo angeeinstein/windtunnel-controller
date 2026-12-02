@@ -54,7 +54,8 @@ struct UsesSpec {
 };
 
 // Driver-specific cross-field checks, run after the generic validation.
-using CheckFn = void (*)(const ComponentConfig& c, std::vector<Issue>& errors);
+using CheckFn = void (*)(const ComponentConfig& c, std::vector<Issue>& errors,
+                         std::vector<Issue>& warnings);
 
 struct DriverSpec {
   std::string driver;

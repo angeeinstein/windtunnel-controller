@@ -5,7 +5,6 @@
 #include <cmath>
 
 #include "actuator.hpp"
-#include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "drivers.hpp"
 
@@ -77,7 +76,7 @@ class ServoPwm : public Driver {
       ledc_stop(kMode, static_cast<ledc_channel_t>(channel_), 0);
       g_used &= uint8_t(~(1u << channel_));
       --g_timer_users;
-      gpio_reset_pin(static_cast<gpio_num_t>(pin_));
+      release_pin(pin_);
       claimed_ = false;
     }
     driving_ = false;

@@ -10,8 +10,9 @@
 namespace wt::sampler {
 
 void init();
-// Only while the component layer is stopped (components::apply).
+// Only from components::apply / stop_all. Rings of other channels stay where they are.
 SampleRing* add_channel(const std::string& name, size_t capacity);
+void remove_channels(const std::string& component);  // all "<component>.*" channels
 void clear_channels();
 void set_batch_ms(uint32_t ms);
 // A new session starts: seq restarts at 0, older samples are dropped.

@@ -22,13 +22,20 @@ class Context {
  public:
   virtual ~Context() = default;
   // Registers the input channel "<component>.<channel>" and returns its ring.
-  virtual SampleRing* add_input(const char* channel, double rate_hz) = 0;
+  // `rate_hz` is the rate the channel is guaranteed to send at (the server
+  // judges staleness by it); `peak_hz`, if higher, sizes the buffer for bursts.
+  virtual SampleRing* add_input(const char* channel, double rate_hz, double peak_hz = 0) = 0;
   // The driver of an already configured component (for `uses` references).
   virtual Driver* component(const std::string& id) = 0;
 };
 
 enum class Health : uint8_t { Ok, Error, Stopped };
 const char* health_name(Health h);
+
+// Releases a pin: no input, no output, no pull resistors (high impedance).
+// Used instead of gpio_reset_pin(), which turns the internal pull-up on and
+// could switch on a MOSFET gate or relay driver wired to the pin.
+void release_pin(int gpio);
 
 class Driver {
  public:

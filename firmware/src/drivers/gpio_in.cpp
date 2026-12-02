@@ -28,7 +28,8 @@ class GpioIn : public Driver {
     c.pull_down_en = pull == "down" ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE;
     if (gpio_config(&c) != ESP_OK) return Status::Error(err::kHwError, "cannot configure the pin");
     configured_ = true;
-    ring_ = ctx.add_input("state", std::min(poll_hz, 100));
+    // Guaranteed: one sample every report_ms; changes can come faster.
+    ring_ = ctx.add_input("state", 1e6 / double(report_us_), std::min(poll_hz, 100));
     return Status::Ok();
   }
 
@@ -40,7 +41,7 @@ class GpioIn : public Driver {
 
   void stop() override {
     if (configured_) {
-      gpio_reset_pin(pin_);
+      release_pin(pin_);
       configured_ = false;
     }
     report_stopped();

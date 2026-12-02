@@ -50,6 +50,11 @@ struct ComponentConfig {
   FailsafeConfig failsafe;
 };
 
+// Same id, driver, pins, params, uses and failsafe behaviour: the component
+// would run exactly as before (`failsafe.given` only changes warnings).
+bool operator==(const ComponentConfig& a, const ComponentConfig& b);
+inline bool operator!=(const ComponentConfig& a, const ComponentConfig& b) { return !(a == b); }
+
 struct NodeConfig {
   int schema = kConfigSchema;
   std::string name;

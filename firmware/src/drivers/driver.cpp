@@ -3,7 +3,9 @@
 #include <cstdarg>
 #include <cstdio>
 
+#include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_private/esp_gpio_reserve.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "link.hpp"
@@ -21,6 +23,14 @@ const char* health_name(Health h) {
     case Health::Stopped: return "stopped";
   }
   return "?";
+}
+
+void release_pin(int gpio) {
+  gpio_config_t c = {};
+  c.pin_bit_mask = 1ULL << gpio;
+  c.mode = GPIO_MODE_DISABLE;  // pulls and interrupt off
+  gpio_config(&c);
+  esp_gpio_revoke(1ULL << gpio);  // LEDC reserves the pins it drives
 }
 
 Status Driver::action(const std::string& name, const Params& args, cJSON* result) {

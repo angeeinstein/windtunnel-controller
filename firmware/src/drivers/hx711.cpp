@@ -1,9 +1,11 @@
 // HX711 load-cell ADC. One acquisition task per component on core 1, woken
 // by the DOUT falling edge (data ready). Every wait has a timeout: a missing
-// data-ready gives a sample with status "timeout", never a hang.
+// data-ready gives a sample with status "timeout", never a hang. Reads come
+// at most at 1.5 x rate_hz, whatever DOUT does.
 #include <algorithm>
 #include <cmath>
 
+#include "board.hpp"
 #include "clock.hpp"
 #include "codecs.hpp"
 #include "driver/gpio.h"
@@ -33,6 +35,7 @@ class Hx711 : public Driver {
     avg_ = cfg.params.integer("avg");
     rate_hz_ = cfg.params.integer("rate_hz");
     timeout_ms_ = std::max(100, 3000 / rate_hz_);
+    period_us_ = 1000000 / rate_hz_;
 
     gpio_config_t out = {};
     out.pin_bit_mask = 1ULL << sck_;
@@ -43,10 +46,13 @@ class Hx711 : public Driver {
     gpio_config_t in = {};
     in.pin_bit_mask = 1ULL << dout_;
     in.mode = GPIO_MODE_INPUT;
-    in.pull_up_en = GPIO_PULLUP_ENABLE;  // an unconnected DOUT reads high -> timeout, not 0
+    // Pull-up: an unconnected DOUT reads high -> timeout, not 0. GPIO 34-39
+    // have none (config validation warns to fit an external one).
+    in.pull_up_en = board::gpio_input_only(dout_) ? GPIO_PULLUP_DISABLE : GPIO_PULLUP_ENABLE;
     in.intr_type = GPIO_INTR_NEGEDGE;
     gpio_config(&in);
     gpio_intr_disable(dout_);
+    pins_claimed_ = true;
     esp_err_t e = gpio_install_isr_service(0);
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE)
       return Status::Error(err::kHwError, "cannot install the GPIO interrupt service");
@@ -85,8 +91,11 @@ class Hx711 : public Driver {
     if (isr_added_) {
       gpio_isr_handler_remove(dout_);
       isr_added_ = false;
-      gpio_reset_pin(dout_);
-      gpio_reset_pin(sck_);
+    }
+    if (pins_claimed_) {
+      release_pin(dout_);
+      release_pin(sck_);
+      pins_claimed_ = false;
     }
     if (exited_) {
       vSemaphoreDelete(exited_);
@@ -134,22 +143,32 @@ class Hx711 : public Driver {
     return hx711_to_signed(v);
   }
 
-  void on_ready() {
+  // Reads one conversion. Returns false when DOUT stayed low after it: the
+  // HX711 pulls DOUT high on the 25th clock pulse, so a low DOUT here is a
+  // wiring fault (DOUT shorted to ground, no power), not data.
+  bool on_ready() {
     int64_t ts = clock::unix_us();
     int32_t raw = read_conversion();
+    if (gpio_get_level(dout_) == 0) {
+      reset_avg();
+      push(raw_, Sample::invalid(ts, kStSensorError));
+      report_error("the HX711 data line stays low (check wiring and power)");
+      return false;
+    }
     if (discard_) {  // the first conversion used the power-on gain
       discard_ = false;
-      return;
+      return true;
     }
     report_ok();
     sum_ += raw;
     ts_sum_ += double(ts);
     saturated_ = saturated_ || hx711_saturated(raw);
-    if (++count_ < avg_) return;
+    if (++count_ < avg_) return true;
     // Raw counts: tare and scale are calibration data on the server (one place, versioned).
     float v = static_cast<float>(sum_ / count_);
     push(raw_, {static_cast<int64_t>(ts_sum_ / count_), v, saturated_ ? uint8_t(kStSaturated) : uint8_t(kStOk)});
     reset_avg();
+    return true;
   }
 
   void reset_avg() {
@@ -164,10 +183,18 @@ class Hx711 : public Driver {
     discard_ = true;
     reset_avg();
     int64_t grace_until = clock::mono_us() + kStartGraceUs;
+    int64_t next_read = 0;  // earliest time of the next read (mono)
     while (!stop_) {
       esp_task_wdt_reset();
       if (gpio_get_level(dout_) == 0) {
-        on_ready();
+        int64_t wait_us = next_read - clock::mono_us();
+        if (wait_us > 0) {  // interrupt off; stop() still wakes this wait
+          ulTaskNotifyTake(pdTRUE, std::max<TickType_t>(1, pdMS_TO_TICKS((wait_us + 999) / 1000)));
+          continue;
+        }
+        // At most 1.5 x rate_hz reads per second (a real HX711 is never that
+        // much faster); after a wiring fault the next try is one period later.
+        next_read = clock::mono_us() + (on_ready() ? period_us_ * 2 / 3 : period_us_);
         continue;
       }
       ulTaskNotifyTake(pdTRUE, 0);  // drop stale edges
@@ -190,8 +217,9 @@ class Hx711 : public Driver {
 
   gpio_num_t dout_ = GPIO_NUM_NC, sck_ = GPIO_NUM_NC;
   int gain_pulses_ = 1, avg_ = 1, rate_hz_ = 10, timeout_ms_ = 300;
+  int64_t period_us_ = 100000;
   SampleRing* raw_ = nullptr;
-  bool isr_added_ = false;
+  bool pins_claimed_ = false, isr_added_ = false;
   volatile bool stop_ = false;
   TaskHandle_t task_ = nullptr;
   SemaphoreHandle_t exited_ = nullptr;

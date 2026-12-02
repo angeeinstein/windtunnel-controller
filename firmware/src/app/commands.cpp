@@ -250,9 +250,11 @@ void handle_welcome(const cJSON* msg) {
 
   ESP_LOGI(TAG, "welcome: %s%s%s", adopted ? "adopted" : "not adopted (new node)", g_server_name.empty() ? "" : ", name ",
            g_server_name.c_str());
+  // Reset seq and drop older samples before the session is marked active, so
+  // link_tx cannot send them meanwhile (begin_session may write to flash).
+  sampler::session_start();
   link::begin_session(adopted);
   ota::on_welcome();
-  sampler::session_start();
   if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg, "need_catalog")))
     link::post_event_raw("catalog", "{\"catalog_hash\":\"" + catalog_hash() + "\",\"drivers\":" + catalog_json() + "}");
   const cJSON* cfg = cJSON_GetObjectItemCaseSensitive(msg, "config");

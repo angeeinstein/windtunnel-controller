@@ -58,7 +58,7 @@ ParamSpec p_senum(const char* name, std::vector<std::string> values, const char*
 
 // ---- driver-specific checks ------------------------------------------------
 
-void check_servo(const ComponentConfig& c, std::vector<Issue>& errors) {
+void check_servo(const ComponentConfig& c, std::vector<Issue>& errors, std::vector<Issue>&) {
   if (c.params.integer("min_us") >= c.params.integer("max_us"))
     errors.push_back({c.id, "params.max_us", "max_us must be greater than min_us"});
   double lo = c.params.num("min_deg"), hi = c.params.num("max_deg");
@@ -67,17 +67,25 @@ void check_servo(const ComponentConfig& c, std::vector<Issue>& errors) {
     errors.push_back({c.id, "failsafe.value", "failsafe value must be within min_deg..max_deg"});
 }
 
-void check_gpio_out(const ComponentConfig& c, std::vector<Issue>& errors) {
+void check_gpio_out(const ComponentConfig& c, std::vector<Issue>& errors, std::vector<Issue>&) {
   if (c.failsafe.action == FailsafeAction::Value && c.failsafe.value != 0 && c.failsafe.value != 1)
     errors.push_back({c.id, "failsafe.value", "failsafe value must be 0 or 1"});
 }
 
-void check_gpio_in(const ComponentConfig& c, std::vector<Issue>& errors) {
+void check_gpio_in(const ComponentConfig& c, std::vector<Issue>& errors, std::vector<Issue>&) {
   auto it = c.pins.find("pin");
   if (it != c.pins.end() && board::gpio_input_only(it->second) && c.params.str("pull") != "none")
     errors.push_back({c.id, "params.pull",
                       "GPIO 34-39 have no internal pull resistors; use pull \"none\" and an "
                       "external resistor"});
+}
+
+void check_hx711(const ComponentConfig& c, std::vector<Issue>&, std::vector<Issue>& warnings) {
+  auto it = c.pins.find("dout");
+  if (it != c.pins.end() && board::gpio_input_only(it->second))
+    warnings.push_back({c.id, "pins.dout",
+                        "GPIO 34-39 have no internal pull-up, so DOUT floats when the HX711 is "
+                        "disconnected; fit a 10 kOhm pull-up from DOUT to 3.3 V or use another pin"});
 }
 
 std::vector<DriverSpec> build() {
@@ -119,6 +127,7 @@ std::vector<DriverSpec> build() {
                        "Conversion rate set by the board's RATE pin (10 or 80 per second); "
                        "sets the data-ready timeout")};
     d.channels = {{"raw", false, "counts", 10}};
+    d.check = check_hx711;
     v.push_back(d);
   }
   {

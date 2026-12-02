@@ -98,6 +98,13 @@ static void test_json_fmt() {
   CHECK_EQ(num(1.0 / 3), std::string("0.3333333333333333"));
   CHECK_EQ(num(400000.0), std::string("400000"));
   CHECK_EQ(num(1e20), std::string("1e+20"));
+  // Whole numbers from 2^53 up to 1e16 keep ".0", like Python's repr(float).
+  CHECK_EQ(num(9007199254740991.0), std::string("9007199254740991"));
+  CHECK_EQ(num(9007199254740992.0), std::string("9007199254740992.0"));
+  CHECK_EQ(num(9.1e15), std::string("9100000000000000.0"));
+  CHECK_EQ(num(-9999999999999998.0), std::string("-9999999999999998.0"));
+  CHECK_EQ(num(1e16), std::string("1e+16"));
+  CHECK_EQ(num(1.5e16), std::string("1.5e+16"));
   CHECK_EQ(flt(81234.0f), std::string("81234"));
   CHECK_EQ(flt(0.1f), std::string("0.1"));
   CHECK_EQ(flt(-4410.5f), std::string("-4410.5"));
@@ -298,6 +305,11 @@ static void test_config_errors() {
   CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"stop"}})").errors, "x", "failsafe.action"));
   CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"hold","timeout_ms":10}})").errors, "x", "failsafe.timeout_ms"));
   CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":35},"params":{"pull":"up"}})").errors, "x", "params.pull"));
+  // HX711 DOUT on a pin without pull-up: allowed, with a warning
+  ValidationResult hx = one(R"({"id":"x","driver":"hx711","pins":{"dout":34,"sck":4}})");
+  CHECK(hx.ok());
+  CHECK(has_issue(hx.warnings, "x", "pins.dout", "pull-up"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4}})").warnings, "x", "pins.dout") == false);
   CHECK(has_issue(one(R"({"id":"x","driver":"adc","pins":{"pin":25}})").errors, "x", "pins.pin", "ADC1"));
   CHECK(has_issue(one(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22}},{"id":"p","driver":"sdp8xx","uses":{"bus":"b"}},{"id":"q","driver":"sdp8xx","uses":{"bus":"b"}})").errors,
                   "q", "params.address", "same address"));
@@ -326,6 +338,26 @@ static void test_config_errors() {
   cJSON_free(s);
   cJSON_Delete(d);
   CHECK_EQ(issues_summary(e.errors), std::string("x: driver: unknown driver 'nope'"));
+}
+
+// Applying a config keeps components whose own config compares equal.
+static void test_config_equal() {
+  auto comp = [](const char* c) {
+    ValidationResult r = validate(std::string(R"({"schema":1,"components":[)") + c + "]}");
+    if (!r.ok()) dump(r.errors);
+    return r.config.components.at(0);
+  };
+  ComponentConfig a = comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20}})");
+  CHECK(a == comp(R"({"driver":"servo_pwm","params":{"max_rate_deg_s":20.0},"id":"aoa","pins":{"signal":25}})"));
+  // explicit default failsafe = no failsafe given; explicit default param = omitted
+  CHECK(a == comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20,"min_us":1000},"failsafe":{"timeout_ms":1000,"action":"hold"}})"));
+  CHECK(a != comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":30}})"));
+  CHECK(a != comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":26},"params":{"max_rate_deg_s":20}})"));
+  CHECK(a != comp(R"({"id":"aoa2","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20}})"));
+  CHECK(a != comp(R"({"id":"aoa","driver":"servo_pwm","pins":{"signal":25},"params":{"max_rate_deg_s":20},"failsafe":{"action":"disable"}})"));
+  CHECK(comp(R"({"id":"s","driver":"sim","params":{"waveform":"step"}})") != comp(R"({"id":"s","driver":"sim"})"));
+  CHECK(comp(R"({"id":"p","driver":"sdp8xx","uses":{"bus":"b"}},{"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22}})") !=
+        comp(R"({"id":"p","driver":"sdp8xx","uses":{"bus":"c"}},{"id":"c","driver":"i2c_bus","pins":{"sda":21,"scl":22}})"));
 }
 
 static void test_action_args() {
@@ -527,7 +559,8 @@ int main(int argc, char** argv) {
       {"sha256", test_sha256},           {"json_fmt", test_json_fmt},
       {"canonical", test_canonical},     {"board", test_board},
       {"catalog", test_catalog},         {"config_valid", test_config_valid},
-      {"config_errors", test_config_errors}, {"action_args", test_action_args},
+      {"config_errors", test_config_errors}, {"config_equal", test_config_equal},
+      {"action_args", test_action_args},
       {"ring", test_ring},               {"batch", test_batch},
       {"lease", test_lease},             {"actuator_math", test_actuator_math},
       {"codecs", test_codecs},           {"simgen", test_simgen},

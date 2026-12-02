@@ -399,7 +399,7 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
                           "last setpoint or when the link drops"});
     }
 
-    if (spec->check && params_ok) spec->check(cc, errors);
+    if (spec->check && params_ok) spec->check(cc, errors, warnings);
     cfg.components.push_back(std::move(cc));
   }
 
@@ -420,6 +420,20 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
   if (buses > 2) errors.push_back({"", "components", "the ESP32 has only 2 I2C controllers"});
   if (ledc > 8) errors.push_back({"", "components", "at most 8 servo_pwm outputs are supported"});
   return r;
+}
+
+bool operator==(const ComponentConfig& a, const ComponentConfig& b) {
+  auto same_params = [](const Params& x, const Params& y) {
+    if (x.values.size() != y.values.size()) return false;
+    for (const auto& [name, v] : x.values) {
+      auto it = y.values.find(name);
+      if (it == y.values.end() || it->second.num != v.num || it->second.str != v.str) return false;
+    }
+    return true;
+  };
+  return a.id == b.id && a.driver == b.driver && a.pins == b.pins && same_params(a.params, b.params) &&
+         a.uses == b.uses && a.failsafe.timeout_ms == b.failsafe.timeout_ms &&
+         a.failsafe.action == b.failsafe.action && a.failsafe.value == b.failsafe.value;
 }
 
 cJSON* issues_to_json(const std::vector<Issue>& issues) {

@@ -7,8 +7,9 @@
 namespace wt::json {
 
 // A double as a JSON number: integral values with |v| < 2^53 without a
-// fraction ("100"), everything else as the shortest decimal that parses back
-// to the same double, using %g style (same digits as Python's repr(float)).
+// fraction ("100"), everything else exactly as Python's repr(float): the
+// shortest decimal that parses back to the same double, in %g style, except
+// that whole numbers below 1e16 are written out with ".0".
 void append_number(std::string& out, double v);
 
 // A float32 sample value: the shortest %g form that parses back to the same

@@ -136,7 +136,7 @@ node stores a copy in NVS.
   * parameters out of range.
 
   It warns about strapping pins (0, 2, 5, 12, 15). A rejected config is not applied; the old one keeps running.
-* **Applying** restarts the component layer without a full reboot (fallback: a reboot).
+* **Applying** happens without a reboot. Components whose own entry is unchanged keep running (an actuator keeps its output and lease); changed, new and removed ones are restarted or stopped, and so is any component using a restarted one. A new `batch_ms` restarts all of them.
 
 ### Driver catalogue (self-description)
 

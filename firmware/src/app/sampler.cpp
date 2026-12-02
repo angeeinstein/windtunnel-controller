@@ -1,5 +1,6 @@
 #include "sampler.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -91,6 +92,15 @@ SampleRing* add_channel(const std::string& name, size_t capacity) {
   SampleRing* r = g_channels.back().ring.get();
   xSemaphoreGive(g_mu);
   return r;
+}
+
+void remove_channels(const std::string& component) {
+  std::string prefix = component + ".";
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  g_channels.erase(std::remove_if(g_channels.begin(), g_channels.end(),
+                                  [&](const Channel& c) { return c.name.compare(0, prefix.size(), prefix) == 0; }),
+                   g_channels.end());
+  xSemaphoreGive(g_mu);
 }
 
 void clear_channels() {

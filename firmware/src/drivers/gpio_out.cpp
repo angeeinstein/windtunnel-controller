@@ -31,7 +31,7 @@ class GpioOut : public Driver {
 
   void stop() override {
     if (configured_) {
-      gpio_reset_pin(pin_);
+      release_pin(pin_);
       configured_ = false;
     }
     report_stopped();

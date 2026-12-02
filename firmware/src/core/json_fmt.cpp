@@ -18,6 +18,11 @@ void append_number(std::string& out, double v) {
     out += buf;
     return;
   }
+  if (v == std::floor(v) && std::fabs(v) < 1e16) {  // Python repr: "9007199254740992.0"
+    std::snprintf(buf, sizeof buf, "%.0f.0", v);
+    out += buf;
+    return;
+  }
   for (int p = 1; p <= 17; ++p) {
     std::snprintf(buf, sizeof buf, "%.*g", p, v);
     if (std::strtod(buf, nullptr) == v) break;

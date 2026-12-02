@@ -238,8 +238,9 @@ Sent every 5 s and within 250 ms of a change, during a session:
 
 Component `state`: `ok`, `error` (with `error`), `stopped`, `failsafe`
 (actuator in failsafe). Actuators add `lease`: `idle` (no setpoint since
-start), `active`, `failsafe`. `rates` gives each input channel's effective
-sample rate in Hz as configured (HX711: `rate_hz / avg`); the server judges a
+start), `active`, `failsafe`. `rates` gives the rate in Hz that each input
+channel is guaranteed to send at, as configured (HX711: `rate_hz / avg`;
+gpio_in: `1000 / report_ms`, changes come in addition); the server judges a
 channel stale only after about three missed samples plus one batch. `problem` is true on any component error or
 active failsafe (the LED then shows short-long).
 
@@ -255,7 +256,8 @@ active failsafe (the LED then shows short-long).
   ADC1 (32–39); duplicate I²C address on one bus; at most 2 `i2c_bus` and 8
   `servo_pwm`. Warnings: strapping pins (0, 2, 5, 12, 15), console pins (1,
   3), the status LED pin (the LED is then switched off), an actuator without
-  `failsafe` (default `{"timeout_ms": 1000, "action": "hold"}`).
+  `failsafe` (default `{"timeout_ms": 1000, "action": "hold"}`), HX711 `dout`
+  on GPIO 34–39 (no internal pull-up: fit an external one).
 * `failsafe` is only allowed on drivers with an output channel:
   `timeout_ms` 50–600000 (default 1000), `action` `hold|value|disable`,
   `value` required for `value` (servo: within min_deg..max_deg; gpio_out: 0 or 1).
@@ -263,7 +265,10 @@ active failsafe (the LED then shows short-long).
   config object as received:
   * object keys sorted (UTF-8 byte order = code point order), no whitespace;
   * numbers: whole numbers with |x| < 2^53 as integers (`100.0` → `100`), all
-    others in the shortest form that round-trips (Python `repr(float)`);
+    others in the shortest form that round-trips (Python `repr(float)`, e.g.
+    `9007199254740992.0`, `1e+16`). The node cannot tell a JSON integer from
+    a float, so the hashes agree for such large numbers only when the server
+    holds them as floats;
   * strings escaped like `json.dumps(..., ensure_ascii=False)`.
 
   In Python (see [`test_host/config_hash.py`](test_host/config_hash.py)):
@@ -281,9 +286,13 @@ active failsafe (the LED then shows short-long).
   The node stores exactly this canonical text (max 8 KiB) as a blob in NVS
   `nvs`/`wt`/`config`; `config.get` returns it parsed, with the hash.
   Defaults are not filled into the stored config.
-* Applying stops all components, then configures (buses first) and starts
-  the new ones, without a reboot. A config whose hash equals the running one
-  is not re-applied (`changed: false`). If a stored config no longer
+* Applying a config changes only what changed, without a reboot: a component
+  whose own entry is unchanged (same id, driver, pins, params, `uses`,
+  failsafe) keeps running, with its output, lease and samples, unless it uses
+  a component that changed or `batch_ms` changed. The others are stopped
+  (users before buses) and configured anew (buses first). A stopped
+  component's pins are left floating, with no pull resistors. A config whose
+  hash equals the running one is not re-applied (`changed: false`). If a stored config no longer
   validates after a firmware update, the node reports `config_hash: null`, so
   the server sends it again and sees the errors.
 * A component that validates but fails in hardware (sensor missing) is still
@@ -340,7 +349,9 @@ Shape as in the spec, plus:
   values ≥ 0.5 as 1.
 * A servo is not driven (no pulses) after start until its first setpoint; the
   first setpoint is applied directly (the real position is unknown), later
-  ones are rate-limited. Failsafe `disable` stops the pulses again.
+  ones are rate-limited. Failsafe `disable` stops the pulses again. A servo
+  keeps driving across a config change that leaves its own entry unchanged;
+  one whose entry changed starts again undriven.
 * The commanded value is reported as input channel `aoa.angle_cmd` at 10 Hz
   (`gpio_out`: `state_cmd` on change and every 1 s); `null` while the output
   is not driven.
@@ -430,10 +441,13 @@ Driver behaviour:
   3 (NACK/CRC); after 10 bad reads the component reports an error and
   restarts the measurement once per second.
 * **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
-  module reads as timeout, not 0), 24 bits clocked out with short critical
-  sections, gain pulses per `gain`. No data-ready within max(100 ms, 3
-  periods) gives `null` with `st` 2 and a component error (after a 1 s
-  start-up grace). `raw` = counts (the mean of `avg` conversions); 0x7FFFFF/0x800000 are sent
+  module reads as timeout, not 0; GPIO 34–39 need an external one), 24 bits
+  clocked out with short critical sections, gain pulses per `gain`. No
+  data-ready within max(100 ms, 3 periods) gives `null` with `st` 2 and a
+  component error (after a 1 s start-up grace). DOUT still low after a read
+  (shorted or unpowered module) gives `null` with `st` 3 and a component
+  error, retried once per period; reads never come faster than 1.5 ×
+  `rate_hz`. `raw` = counts (the mean of `avg` conversions); 0x7FFFFF/0x800000 are sent
   with `st` 5 (saturated). The first conversion after start is discarded.
 * **adc**: ADC1 oneshot, 12 bit, line-fitting calibration (`default_vref`
   1100 mV when the eFuse has none); a raw value of 4095 is sent with `st` 5.
@@ -445,7 +459,9 @@ Driver behaviour:
 
 Built and host-tested only; nothing ran on an ESP32 yet. To check on
 hardware: WiFi/discovery/reconnect against the real backend, HX711 timing
-(10 and 80 SPS) and data-ready timeouts with a disconnected module, SDP810/811
+(10 and 80 SPS), data-ready timeouts with a disconnected module and the
+error with DOUT held low, pins floating after a component is removed, a servo
+that keeps driving while another component's config changes, SDP810/811
 readout on both addresses, servo pulses on a scope, ADC calibration values,
 OTA download + rollback (power-cycle a pending image without a server),
 `wifi.set` revert, and SNTP against chrony on the Pi.

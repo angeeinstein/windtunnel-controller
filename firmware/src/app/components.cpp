@@ -1,6 +1,7 @@
 #include "components.hpp"
 
 #include <algorithm>
+#include <set>
 
 #include "clock.hpp"
 #include "esp_log.h"
@@ -23,9 +24,9 @@ uint32_t g_batch_ms = 100;
 class Ctx : public Context {
  public:
   Ctx(const std::string& id, Component* c) : id_(id), c_(c) {}
-  SampleRing* add_input(const char* channel, double rate_hz) override {
+  SampleRing* add_input(const char* channel, double rate_hz, double peak_hz) override {
     c_->rates.emplace_back(channel, rate_hz);
-    return sampler::add_channel(id_ + "." + channel, ring_capacity(rate_hz, g_batch_ms));
+    return sampler::add_channel(id_ + "." + channel, ring_capacity(std::max(rate_hz, peak_hz), g_batch_ms));
   }
   Driver* component(const std::string& id) override {
     for (auto& c : g_list)
@@ -90,7 +91,35 @@ void init() {
 
 void apply(const NodeConfig& cfg) {
   xSemaphoreTake(g_lock, portMAX_DELAY);
-  stop_all_locked();
+
+  // Components whose own config is unchanged keep running: an actuator keeps
+  // its output and lease, an input its samples. One that uses a rebuilt
+  // component is rebuilt too (it holds a pointer to it). A new batch_ms
+  // changes every buffer size, so then all are rebuilt.
+  std::set<std::string> keep;
+  if (cfg.batch_ms == g_batch_ms) {
+    for (const auto& cc : cfg.components)
+      for (const auto& c : g_list)
+        if (c->running() && c->cfg == cc) keep.insert(cc.id);
+    for (bool again = true; again;) {
+      again = false;
+      for (const auto& cc : cfg.components)
+        for (const auto& u : cc.uses)
+          if (keep.count(cc.id) && !keep.count(u.second)) {
+            keep.erase(cc.id);
+            again = true;
+          }
+    }
+  }
+  // Stop the others, users before the buses they use (the list has buses first).
+  for (auto it = g_list.rbegin(); it != g_list.rend(); ++it) {
+    if (keep.count((*it)->cfg.id)) continue;
+    if ((*it)->drv) (*it)->drv->stop();
+    sampler::remove_channels((*it)->cfg.id);
+  }
+  g_list.erase(std::remove_if(g_list.begin(), g_list.end(),
+                              [&](const std::unique_ptr<Component>& c) { return !keep.count(c->cfg.id); }),
+               g_list.end());
   g_batch_ms = cfg.batch_ms;
   sampler::set_batch_ms(cfg.batch_ms);
 
@@ -108,7 +137,9 @@ void apply(const NodeConfig& cfg) {
     if (!cc.spec->uses.empty()) order.push_back(&cc);
 
   int64_t now = clock::mono_us();
+  std::vector<Component*> started;
   for (const ComponentConfig* cc : order) {
+    if (keep.count(cc->id)) continue;
     std::unique_ptr<Component> c(new Component);
     c->cfg = *cc;
     c->drv = registry::create(cc->driver);
@@ -133,15 +164,17 @@ void apply(const NodeConfig& cfg) {
       cJSON_AddStringToObject(d, "msg", c->setup_error.c_str());
       link::post_event("component.error", d);
     }
+    started.push_back(c.get());
     g_list.push_back(std::move(c));
   }
-  for (auto& c : g_list) {
+  for (Component* c : started) {
     if (!c->running()) continue;
     Status s = c->drv->start();
     if (!s.ok()) ESP_LOGW(TAG, "%s: start: %s", c->cfg.id.c_str(), s.msg.c_str());
   }
   xSemaphoreGive(g_lock);
-  ESP_LOGI(TAG, "%u component(s) running", unsigned(cfg.components.size()));
+  ESP_LOGI(TAG, "%u component(s): %u kept running, %u (re)started", unsigned(cfg.components.size()),
+           unsigned(keep.size()), unsigned(started.size()));
   status::mark_dirty();
 }
 

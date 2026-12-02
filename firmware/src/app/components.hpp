@@ -1,6 +1,6 @@
 // The component layer: driver instances built from the config, the shared
-// polling task (acq_poll) and the layer lock. Applying a config restarts
-// this layer without a reboot.
+// polling task (acq_poll) and the layer lock. Applying a config rebuilds the
+// changed components without a reboot.
 #pragma once
 
 #include <memory>
@@ -30,7 +30,9 @@ struct Component {
 };
 
 void init();  // layer lock and the acq_poll task
-// Stops the running components and builds the ones of `cfg`.
+// Builds the components of `cfg`. Running components whose own config is
+// unchanged (and the components they use) keep running; the others are
+// stopped and built anew.
 void apply(const NodeConfig& cfg);
 void stop_all();
 
