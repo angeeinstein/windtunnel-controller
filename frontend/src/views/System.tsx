@@ -69,8 +69,9 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   const [jobId, setJobId] = useState<string | null>(null);
   const [fullLog, setFullLog] = useState<string[] | null>(null);
   // The job started here, or else the newest update, repair or rollback the tunnel computer
-  // knows: the page reloads at the end of an update, and the backend follows the job again.
-  const job = (jobId ? jobs[jobId] : Object.values(jobs).filter((j) => j.kind in JOB_KIND).pop()) ?? null;
+  // knows: after its restart the backend follows the job again under a new id (an update reloads
+  // the page; a repair without a new version only reconnects it).
+  const job = (jobId ? jobs[jobId] : undefined) ?? Object.values(jobs).filter((j) => j.kind in JOB_KIND).pop() ?? null;
   const conn = useLive((s) => s.conn);
   const lastJob = useLive((s) => s.system?.last_job ?? null);
   const [dismissed, setDismissed] = useState<number | null>(() => {

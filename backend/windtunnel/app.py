@@ -238,6 +238,11 @@ class Core:
         self.flags["last_job"] = {"kind": kind, "title": title, "state": last.get("state"),
                                   "finished": last.get("finished"),
                                   "error": None if last.get("state") == "done" else f"exit code {last.get('exit')}"}
+        # An update that ended just before this restart: check again, as when it is followed to
+        # the end (not after every boot: only within the hour after an update).
+        if kind == "update.install" and last.get("state") == "done" and time.time() - (last.get("finished") or 0) < 3600:
+            with contextlib.suppress(TimeoutError, AgentError, OSError):
+                self.flags["update"] = await self.agent.call("update.check", timeout=60)
 
     # --- access point change: the nodes follow it, and are given the old network back in time ---
     async def nodes_wifi(self, ssid: str, psk: str) -> None:

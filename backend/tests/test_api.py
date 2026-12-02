@@ -702,6 +702,7 @@ def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
         core2.agent = core.agent
         await core2.resume_system_job()
         assert not core2.jobs.jobs and core2.flags["last_job"]["state"] == "done"
+        assert core2.flags["update"]["behind"] == 0  # an update that ended just before: checked again too
 
     asyncio.run(main())
 
