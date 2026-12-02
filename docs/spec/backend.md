@@ -253,7 +253,7 @@ sample there, not over the buckets.
 | Control | `POST /api/control/start {mode}` · `POST /api/control/stop` · `PUT /api/control/target {airspeed \| fan}` · `PUT /api/control/mode {mode}` · 🔒 `GET/PUT /api/control/settings` |
 | Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/end` (ends the open run) · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
 | Data | `GET /api/history` · `GET /api/stats` · `GET /api/channels` · `GET /api/storage` |
-| Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, channels, raw, iso_time, decimal}` → job · `POST /api/export/preview` (same body as export) |
+| Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, raw, iso_time, decimal, layout, device}` → job · `POST /api/export/preview` (same body) · `GET /api/export/download` (same fields as query, streamed CSV) |
 | Constants & formulas | `GET/PATCH /api/constants` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
 | Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` (both need the fan stopped and still air; the fan cannot be started during their 2 s measurement, shown as `control.hold`) · 🔒 `POST /api/calibrations` (from captured points) · `POST /api/calibration/capture {kind}` |
 | Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
@@ -285,10 +285,13 @@ sample there, not over the buckets.
 
 ## 14. Export
 
-* **The CSV layout is the legacy one (D10):** `Timestamp`, optional readable `Time`, `Run`, `Sequence`, `Step`, then one column per channel with the unit in the header.
-* **Rows:** one per 10 Hz frame. Raw node channels at their native rate can be added as extra rows with empty cells elsewhere (option "full-rate raw").
-* **Process:** streamed from SQLite in chunks by the writer pool, with progress events. It writes to the mounted stick and then runs `sync`.
-* **USB sticks:** detection, mounting (as the `windtunnel` user) and eject go through the agent (`usb.list / mount / eject`). In demo mode the export goes to a downloadable file instead.
+* **Two layouts (D43):**
+  * *Every 0.1 s* (`layout: frames`, the default): the legacy layout (D10). `Timestamp`, optional readable `Time`, `Run`, `Sequence`, `Step`, then one column per channel with the unit in the header; one row per 100 ms frame with the mean of each channel.
+  * *Every sample* (`layout: samples`): every stored sample at its full rate, one row each: `Timestamp` (µs), optional `Time`, `Run`, `Sequence`, `Step`, `Channel`, `Unit`, `Value`, `Status`. Nothing is averaged; the file is larger. The preview counts its rows (up to 10 million).
+* **Process:** the channels are read in time order straight from SQLite (one cursor per channel, merged), so no temporary sort is needed.
+* **Destinations:**
+  * *USB stick* (`POST /api/export` with `device`): a job with progress events. It writes to the mounted stick and then runs `sync`. Detection, mounting (as the `windtunnel` user) and eject go through the agent (`usb.list / mount / eject`).
+  * *Download to this device* (`GET /api/export/download` with the same fields as query parameters): for a laptop or phone on the Wi-Fi. The CSV is written while it is sent, so nothing is stored on the Pi. The touchscreen itself does not offer it.
 
 ## 15. Testing
 

@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import math
 import os
 import shutil
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
-from fastapi.responses import FileResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
-from .export import FrameWriter, export_channels, file_name, free_path, preview, write_csv
+from .export import export_channels, file_name, free_path, make_writer, preview, write_csv
 from .formula import FormulaError
 from .nodes import TEMPLATES, NodeError
 from .physics import fit_polynomial
@@ -877,7 +880,9 @@ class ExportBody(Body):
     include_raw: bool = False
     iso_time: bool = True
     decimal: Literal[".", ","] = "."
-    device: str | None = None
+    # frames: one row per 100 ms (means), one column per channel; samples: every sample (D43)
+    layout: Literal["frames", "samples"] = "frames"
+    device: str | None = None  # the USB stick (POST /export)
 
 
 def _export_range(body: ExportBody, c: Core) -> tuple[int, int, str]:
@@ -894,37 +899,61 @@ def _export_range(body: ExportBody, c: Core) -> tuple[int, int, str]:
     return (first or now_us()), (last or now_us()), ""
 
 
+def _writer(body: ExportBody, c: Core) -> tuple[Any, int, int, str]:
+    """The CSV writer for an export request, its range and its file name."""
+    t0, t1, name = _export_range(body, c)
+    cols = export_channels(c.db, t0, t1, body.include_raw)
+    fw = make_writer(body.layout, c.db, cols, body.iso_time, body.decimal, name)
+    return fw, t0, t1, file_name(t0, name, body.layout)
+
+
 @router.post("/export/preview")
 def export_preview(body: ExportBody, c: Core = Depends(core)) -> dict:
     c.writer.flush()  # include samples still on their way to the database (runs in the threadpool)
-    t0, t1, name = _export_range(body, c)
-    cols = export_channels(c.db, t0, t1, body.include_raw)
-    fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
-    rows_est = max(0, (t1 - t0) // 100_000)
-    return {"text": preview(fw, t0, t1), "file": file_name(t0, name), "rows": rows_est, "columns": len(fw.header()),
-            "bytes": rows_est * (len(cols) * 9 + 50)}
+    fw, t0, t1, fname = _writer(body, c)
+    if body.layout == "samples":
+        rows_est, more = fw.count(t0, t1)
+        row_bytes = 75
+    else:
+        rows_est, more, row_bytes = max(0, (t1 - t0) // 100_000), False, len(fw.columns) * 9 + 50
+    return {"text": preview(fw, t0, t1), "file": fname, "rows": rows_est, "more": more, "columns": len(fw.header()),
+            "bytes": rows_est * row_bytes}
+
+
+@router.get("/export/download")
+async def export_download(body: Annotated[ExportBody, Query()], c: Core = Depends(core)) -> StreamingResponse:
+    """The export as a download to the device that asks (a laptop or phone on the Wi-Fi). The
+    CSV is written while it is sent, so nothing is stored on the Pi."""
+    await asyncio.to_thread(c.writer.flush)
+    fw, t0, t1, fname = _writer(body, c)
+
+    def lines() -> Iterator[str]:
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter=fw.sep, lineterminator="\n")
+        w.writerow(fw.header())
+        for i, row in enumerate(fw.rows(t0, t1), start=1):
+            w.writerow(row)
+            if i % 2000 == 0:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()
+
+    return StreamingResponse(lines(), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
 @router.post("/export")
 async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
-    if not body.device and not c.agent.simulated:
-        # Only the demo offers the file as a download; on the tunnel an export goes to a stick
-        # (files left on the SSD would only fill it, and retention then deletes measurements).
+    if not body.device:
         raise fail(400, "no_device", "Choose the USB stick to export to.")
     # A run that just ended may still have samples queued or in the writer's open batch.
     await asyncio.to_thread(c.writer.flush)
-    t0, t1, name = _export_range(body, c)
-    cols = export_channels(c.db, t0, t1, body.include_raw)
-    fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
-    fname = file_name(t0, name)
+    fw, t0, t1, fname = _writer(body, c)
 
     async def run(job: Any) -> dict:
-        if not body.device:
-            target_dir = c.settings.data_dir / "exports"
-        else:
-            m = await c.agent.call("usb.mount", {"device": body.device})
-            target_dir = Path(m["mountpoint"])
-        path = free_path(target_dir / fname)
+        m = await c.agent.call("usb.mount", {"device": body.device})
+        path = free_path(Path(m["mountpoint"]) / fname)
         loop = asyncio.get_running_loop()
 
         last = [-1.0, 0.0]  # progress and time of the last update sent
@@ -939,21 +968,9 @@ async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
         rows = await asyncio.to_thread(write_csv, fw, t0, t1, path, prog)
         await asyncio.to_thread(os.sync)
         c.jobs.update(job, 1.0, f"Saved {path.name} ({rows} rows)")
-        return {"file": path.name, "rows": rows,
-                "download": f"/api/export/download/{path.name}" if c.agent.simulated else None,
-                "device": body.device}
+        return {"file": path.name, "rows": rows, "device": body.device}
 
     return c.jobs.start("export", "Export to USB stick", run).as_dict()
-
-
-@router.get("/export/download/{name}")
-def export_download(name: str, c: Core = Depends(core)) -> FileResponse:
-    if "/" in name or not name.endswith(".csv"):
-        raise fail(400, "invalid_name", "Invalid file name")
-    p = c.settings.data_dir / "exports" / name
-    if not c.settings.simulated or not p.exists():
-        raise fail(404, "not_found", "No such export")
-    return FileResponse(p, media_type="text/csv", filename=name)
 
 
 # ---------------------------------------------------------------- auth

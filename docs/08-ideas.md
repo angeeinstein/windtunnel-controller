@@ -6,13 +6,6 @@ agent. Every bug they found was checked and fixed (pull request #4). This page c
 is **not** a plain bug: improvements, features and decisions to discuss with the owner. Nothing
 here is built yet. The proposals are a suggestion, not decided.
 
-## Decided earlier, but not built
-
-* **Full-rate export (D43).** D43 agreed one row per 10 Hz frame *with optional full-rate
-  raw rows*. The export today always averages into 100 ms frames, so 100–500 Hz pressure data
-  can never leave the Pi at its full rate. *Proposal:* a second file option "raw samples, one
-  row per sample", with channel, time, value and status columns.
-
 ## Fan safety and control
 
 * **A deliberate fan start.** Start goes straight to the remembered value, for example 80 %

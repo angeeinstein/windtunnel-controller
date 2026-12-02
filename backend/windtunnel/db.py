@@ -203,6 +203,20 @@ class Database:
         sd = math.sqrt(max(0.0, mean2 - mean * mean)) if n else None
         return {"n": n, "mean": mean, "sd": sd, "min": mn, "max": mx}
 
+    def count_samples(self, keys: list[str], t0: int, t1: int, cap: int) -> tuple[int, bool]:
+        """Stored samples of these channels in [t0, t1], counted up to `cap` in all."""
+        total = 0
+        for key in keys:
+            cid = self._channel_ids.get(key)
+            if cid is None:
+                continue
+            left = cap - total
+            total += self.read("SELECT COUNT(*) FROM (SELECT 1 FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? "
+                               "LIMIT ?)", (cid, t0, t1, left + 1))[0][0]
+            if total > cap:
+                return cap, True
+        return total, False
+
     def samples(self, keys: list[str], t0: int, t1: int) -> Iterable[tuple[str, int, float | None, int]]:
         ids = {self._channel_ids[k]: k for k in keys if k in self._channel_ids}
         if not ids:

@@ -342,6 +342,8 @@ export interface ExportPreview {
   text: string;
   file: string;
   rows: number;
+  /** the sample count reached its cap: there are more rows than `rows` */
+  more?: boolean;
   columns: number;
   bytes: number;
 }
@@ -349,7 +351,6 @@ export interface ExportPreview {
 export interface ExportResult {
   file: string;
   rows: number;
-  download: string | null;
   device: string | null;
 }
 

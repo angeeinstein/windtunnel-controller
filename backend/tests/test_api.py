@@ -597,3 +597,25 @@ def test_the_fan_cannot_start_while_an_update_runs(client):
             break
         time.sleep(0.02)
     assert core.control.hold is None
+
+
+def test_export_download_streams_frames_and_every_sample(client):
+    """Download to this device (no USB stick, nothing stored on the Pi) in both layouts (D43)."""
+    core = client.app.state.core
+    cid = core.db.define_channel("pitot.sdp.dp", "Pitot Δp", "Pa", "node")
+    t0 = 1_700_000_000_000_000
+    rows = [(cid, t0 + i * 2_000, float(i), 0) for i in range(500)]  # 500 Hz for 1 s
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)", rows)
+    q = {"t0": t0, "t1": t0 + 999_000, "include_raw": True}
+    frames = client.get("/api/export/download", params=q)
+    assert frames.status_code == 200 and "attachment" in frames.headers["content-disposition"]
+    assert len(frames.text.strip().splitlines()) == 1 + 10  # header + ten 100 ms frames
+    samples = client.get("/api/export/download", params={**q, "layout": "samples"})
+    lines = samples.text.strip().splitlines()
+    assert lines[0].split(",")[-4:] == ["Channel", "Unit", "Value", "Status"]
+    assert len(lines) == 1 + 500 and lines[1].endswith("Pitot Δp,Pa,0,ok")
+    assert "_samples.csv" in samples.headers["content-disposition"]
+    prev = client.post("/api/export/preview", json={**q, "layout": "samples"}).json()
+    assert prev["rows"] == 500 and prev["more"] is False
+    # an export to the Pi's own disk is never made: POST /export needs a stick
+    assert client.post("/api/export", json=q).status_code == 400
