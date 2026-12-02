@@ -27,9 +27,6 @@ and the proposals are a suggestion, not decided.
   each definition, so old data keeps the label it was recorded with.
 * **Export: the "Run" column** is filled only when one run is exported; range exports could
   name the run each row belongs to.
-* **Sample timestamps.** sdp8xx with averaging stamps each value at the end of its
-  averaging window, and HX711 at the middle. Using the middle everywhere would line the
-  channels up better, by up to half a sample period (1–5 ms).
 * **Old timestamps from a node.** Samples dated in the future are now re-timed or dropped;
   samples dated far in the past are not bounded yet (a buggy node could write over stored
   samples at the same microsecond).
@@ -39,20 +36,13 @@ and the proposals are a suggestion, not decided.
 
 ## Nodes and firmware
 
-* **Brownouts and safe mode.** A crash counts towards safe mode, a brownout does not: a
-  configuration whose servo or ESC draws so much current at start-up that the node browns out
-  loops for ever. *Option:* count brownouts too once they repeat (e.g. 5 in a row).
 * **Actuators on configuration changes.** Changing `batch_ms` or any field of a servo restarts
   the servo, so it goes limp mid-run under aerodynamic load until the next setpoint arrives.
   *Proposal:* keep actuators running across such changes, and have the server resend setpoints
   after `config.applied`.
-* **Timing under a stuck sensor.** One lock is held during every sensor poll. A stuck I²C bus
-  can make setpoints and keepalives wait and cause a spurious failsafe. *Proposal:* poll
-  outside that lock.
 * **NVS space.** A configuration near the 8 KiB maximum may not fit twice in the 24 KiB
   partition while it is rewritten. Check on hardware, or make the partition bigger at the next
   full reflash.
-* **Task watchdog** for the link and command tasks, so a stuck task is noticed.
 
 ## Security (to weigh against D37 and D46)
 

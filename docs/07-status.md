@@ -5,8 +5,8 @@ into `main` (pull request #1) after about 35 Codex review rounds and one review 
 reviewers per area. Everything that can be tested without the tunnel hardware has been tested.
 **Nothing has run on the Pi, on a real ESP32 or on the tunnel yet.**
 
-* Node firmware **1.0.0 is released** (GitHub release `fw-v1.0.0`, made on the Releases page);
-  the Pi's download script fetched and verified it. `firmware/VERSION` now pins **1.0.2** (the fixes from the December review and the boot-loop guard): its release `fw-v1.0.2` is made after that pull request is merged; until then apply says the firmware could not be fetched.
+* Node firmware **1.0.0 and 1.0.2 are released** (GitHub releases `fw-v1.0.0`, `fw-v1.0.2`);
+  the Pi's download script fetched and verified 1.0.0. `firmware/VERSION` now pins **1.0.3** (sensors polled outside the lock that setpoints use, a watchdog for the link and command tasks, safe mode also after 5 brownouts in a row, averaged samples timestamped at the middle of their window): its release `fw-v1.0.3` is made after that pull request is merged; until then apply says the firmware could not be fetched.
 * A review by five separate reviewers (one per area) found about 50 bugs, all fixed with tests
   where they can run here; what is not a plain bug is collected in [08-ideas.md](08-ideas.md).
 * The first real install, the **demo profile in a Proxmox container**, is being tried
