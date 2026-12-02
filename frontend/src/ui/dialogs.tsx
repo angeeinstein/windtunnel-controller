@@ -34,6 +34,23 @@ export function confirmDialog(title: string, text: ReactNode, okLabel: string, f
   ));
 }
 
+/** A message that needs no decision, e.g. why something cannot be done now. */
+export function infoDialog(title: string, text: ReactNode): void {
+  openOverlay((close) => (
+    <Modal
+      title={title}
+      close={close}
+      footer={
+        <button className="btn pri" onClick={close}>
+          OK
+        </button>
+      }
+    >
+      <p style={{ margin: 0 }}>{text}</p>
+    </Modal>
+  ));
+}
+
 // ---------------------------------------------------------------- keypad
 export interface KeypadOpts {
   title: string;
