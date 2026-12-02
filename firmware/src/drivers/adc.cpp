@@ -1,6 +1,7 @@
 // Analog input on ADC1 (oneshot) with adc_cali line-fitting calibration.
 #include <cmath>
 
+#include "clock.hpp"
 #include "drivers.hpp"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -86,6 +87,7 @@ class Adc : public Driver {
   int64_t poll_period_us() const override { return period_us_; }
 
   void poll(int64_t now_us) override {
+    int64_t start = clock::mono_us();
     int sum = 0;
     for (int i = 0; i < avg_; ++i) {
       int v = 0;
@@ -98,14 +100,16 @@ class Adc : public Driver {
       sum += v;
     }
     report_ok();
+    // The avg conversions run back to back: stamp their mean at the middle of them.
+    int64_t ts = now_us + (clock::mono_us() - start) / 2;
     float raw = float(sum) / float(avg_);
     uint8_t st = raw >= kMaxRaw ? uint8_t(kStSaturated) : uint8_t(kStOk);
-    push(raw_, {now_us, raw, st});
+    push(raw_, {ts, raw, st});
     int mv = 0;
     if (cali_ && adc_cali_raw_to_voltage(cali_, int(std::lround(raw)), &mv) == ESP_OK)
-      push(mv_, {now_us, float(mv), st});
+      push(mv_, {ts, float(mv), st});
     else
-      push(mv_, Sample::invalid(now_us, kStSensorError));
+      push(mv_, Sample::invalid(ts, kStSensorError));
   }
 
   void add_status(cJSON* o) const override { cJSON_AddBoolToObject(o, "calibrated", cali_ != nullptr); }

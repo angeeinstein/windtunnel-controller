@@ -60,32 +60,66 @@ button,input,select,textarea{font:inherit;color:inherit}
 .lockbtn svg{width:22px;height:22px}
 .lockbtn.open{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
 
-.nav{grid-area:nav;display:flex;flex-direction:column;gap:6px;padding-block:4px 16px;overflow:auto}
-.nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:11px 4px;border-radius:var(--r);color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;letter-spacing:.02em;position:relative}
-.nav a svg{width:26px;height:26px}
-.nav a.on{background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
+.nav{grid-area:nav;display:flex;flex-direction:column;gap:6px;padding-block:4px 16px;overflow-y:auto}
+.nav a,.nav .more{display:flex;flex-direction:column;align-items:center;gap:4px;padding:11px 4px;border-radius:var(--r);color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;letter-spacing:.02em;position:relative}
+.nav a>svg,.nav .more>svg{width:26px;height:26px;flex:none}
+.nav a.on,.nav .more.on{background:var(--panel);color:var(--accent);box-shadow:var(--shadow)}
 .nav a .lk{position:absolute;top:6px;right:10px;width:12px;height:12px;color:var(--faint)}
+.nav a .lk svg{display:block;width:100%;height:100%}
 .nav .sep{height:1px;background:var(--line);margin:6px 10px}
+/* "More" (App.tsx Nav): only in the phone tab bar, see below */
+.nav .more{display:none;border:0;background:transparent;cursor:pointer;font:inherit;font-size:13px;font-weight:600}
+.more-menu{display:none}
 main{grid-area:main;min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
 
-@media (max-width:900px){
+/* Phones and tablets in portrait, and screens too short for the rail (phones in landscape):
+   the page scrolls as a whole, the header with STOP stays at the top, the tab bar at the
+   bottom. Keep this media query the same wherever it is repeated below. */
+@media (max-width:900px),(max-height:500px){
   body{overflow:auto}
   .app{height:auto;min-height:100%;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto;
     grid-template-areas:"top" "banner" "main" "nav"}
   /* STOP stays on screen while the page scrolls, and above a dialog's backdrop (the sticky
      header is its own layer, so the whole header sits above it here) */
-  .top{flex-wrap:wrap;padding-block:10px;gap:10px;position:sticky;top:0;z-index:55;background:var(--bg)}
-  .chips{order:3;flex-basis:100%;overflow-x:auto}
+  .top{padding-block:10px;gap:10px;position:sticky;top:0;z-index:55;background:var(--bg)}
+  .brand{min-width:0;flex:none}
+  .brand>div{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .brand small{display:none}
+  .chips{overflow-x:auto;scrollbar-width:none}
   .clock{display:none}
-  .btn-stop{height:46px;padding:0 18px;font-size:17px;margin-left:auto}
+  .btn-stop{height:46px;padding:0 18px;font-size:17px;flex:none}
   .lockbtn{height:46px;width:46px}
-  .nav{position:sticky;bottom:0;flex-direction:row;overflow-x:auto;background:var(--bg);border-top:1px solid var(--line);padding-block:6px calc(6px + env(safe-area-inset-bottom,0px));z-index:5}
-  .nav a{min-width:72px;padding:6px 4px;font-size:12px}
+  .nav{position:sticky;bottom:0;flex-direction:row;gap:0;overflow:visible;background:var(--bg);border-top:1px solid var(--line);padding-block:6px calc(6px + env(safe-area-inset-bottom,0px));z-index:5}
+  /* every tab gets the same share of the width, so the bar never scrolls sideways */
+  .nav a,.nav .more{flex:1 1 0;min-width:0;padding:6px 2px;font-size:12px;letter-spacing:0}
+  .nav .nl{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nav a .lk{right:auto;left:calc(50% + 10px)}
   .nav .sep{display:none}
   main{overflow:visible}
   /* stays under the sticky header while the page scrolls */
   .banner{position:sticky;top:var(--top-h,0px);z-index:45;margin-bottom:10px;font-size:15px}  /* under a dialog's backdrop (50), so it never covers a dialog */
+}
+/* Phones in landscape: a lower tab bar, label beside the icon, to leave the screen more height */
+@media (max-height:500px){
+  .nav a,.nav .more{flex-direction:row;justify-content:center;gap:8px;padding-block:9px}
+  .nav a>svg,.nav .more>svg{width:22px;height:22px}
+  .nav a .lk{position:static;margin-left:-4px}
+}
+/* Phones in portrait: the status chips get their own row under the header, and the tab bar
+   shows four screens plus "More" (Material's bottom navigation holds at most five). */
+@media (max-width:600px){
+  .top{flex-wrap:wrap}
+  /* the name takes what is left beside the lock and STOP (cut short on the narrowest phones) */
+  .brand{flex:1 1 0;font-size:18px;gap:8px}
+  .chips{order:3;flex-basis:100%}
+  /* while a dialog is open the chips row is hidden, so the dialog gets that room */
+  body:has(.scrim) .top .chips{display:none}
+  .nav a.extra{display:none}
+  .nav .more{display:flex}
+  .more-menu{display:flex;flex-direction:column;gap:2px;position:absolute;right:8px;bottom:calc(100% + 6px);min-width:220px;padding:6px;
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 8px 30px rgba(0,0,0,.25)}
+  .more-menu a{flex:none;flex-direction:row;gap:14px;min-height:52px;padding:0 14px;font-size:16px;color:var(--fg)}
+  .more-menu a .lk{position:static;margin-left:auto;width:16px;height:16px}
 }
 
 /* ---------- generic pieces ---------- */
@@ -173,10 +207,14 @@ input[type=range].big.fan::-webkit-slider-thumb,input[type=range].big.fan::-moz-
 .state div{background:var(--panel-2);padding:9px 10px;min-width:0}
 .state b{display:block;font-family:var(--f-num);font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1}
 .state small{font-size:12px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;font-weight:600}
-.plots{display:grid;grid-template-rows:minmax(0,1.15fr) minmax(0,1fr);gap:16px;min-height:0}
-.plot{display:flex;flex-direction:column;min-height:0}
+.plots{display:grid;grid-template-rows:minmax(auto,1.15fr) minmax(auto,1fr);gap:16px;min-height:0}
+/* A plot never gets shorter than its header, legend and the chart's minimum height: where the
+   space runs out the page scrolls, rather than the chart spilling over what follows. */
+.plot{display:flex;flex-direction:column}
 .plot .cv{position:relative;flex:1;min-height:180px}
-.plot canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+.modal .plot .cv{min-height:260px}
+/* vertical swipes scroll the page; the chart handles sideways drags and pinches (TimeChart.bind) */
+.plot canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y;display:block}
 .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:14px;padding:6px 16px 0}
 .legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .legend i{width:16px;height:3px;border-radius:2px;display:inline-block}
@@ -199,7 +237,7 @@ body.conn-lost .live-badge{visibility:hidden}
 .val.small .v{font-size:28px}
 .aoa{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--muted)}
 @media (max-width:1500px){.tun{grid-template-columns:380px minmax(0,1fr)}.vals{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));overflow:visible}.tun{height:auto}.plots{min-height:620px}}
-@media (max-width:900px){.tun{grid-template-columns:minmax(0,1fr)}.plots{min-height:0;grid-template-rows:auto auto}.plot .cv{height:260px;flex:none}.target .v{font-size:54px}}
+@media (max-width:900px){.tun{grid-template-columns:minmax(0,1fr)}.plots{min-height:0;grid-template-rows:auto auto}.plots .cv{height:260px;flex:none}.target .v{font-size:54px}}
 
 /* ---------- overlays ---------- */
 /* The backdrop leaves the header's height free at the top, so a dialog never sits under STOP,
@@ -231,7 +269,7 @@ body.conn-lost .live-badge{visibility:hidden}
 .series-pick label{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid var(--line);border-radius:999px;font-size:14px;cursor:pointer;background:var(--panel-2)}
 .series-pick input{width:18px;height:18px;accent-color:var(--accent)}
 .timeline{position:relative;height:120px}
-.timeline canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.timeline canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y}
 .steplist{display:flex;flex-direction:column;gap:6px}
 .steplist .st{display:grid;grid-template-columns:28px 90px 1fr auto;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--panel-2);font-size:15px}
 .steplist .st.cur{border-color:var(--set);background:var(--warn-soft)}
@@ -253,7 +291,7 @@ a{color:var(--accent)}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .compedit{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .field input[type=checkbox]{min-height:0}
-@media (max-width:900px){
+@media (max-width:900px),(max-height:500px){
   .toasts{bottom:calc(84px + env(safe-area-inset-bottom,0px));left:16px;right:16px}
   .toast{max-width:none}
 }
@@ -279,3 +317,12 @@ a{color:var(--accent)}
 /* a form field the node would refuse (Nodes: configProblems) */
 .field .hint{font-size:13px;line-height:1.3}
 .field.bad select,.field.bad input{border-color:var(--crit);box-shadow:0 0 0 1px var(--crit)}
+/* Touch screens (the tunnel screen too): the small buttons get a fingertip's height (~40 px). */
+@media (pointer:coarse){
+  .btn.sm{min-height:40px}
+  .seg.sm button{min-height:40px;min-width:40px}
+  .iconbtn{width:42px;height:42px}
+  /* the LIVE badge keeps its look; its tap area reaches to the height of the buttons beside it */
+  .live-badge{position:relative}
+  .live-badge::after{content:"";position:absolute;inset:-9px -4px}
+}

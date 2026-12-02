@@ -39,7 +39,7 @@ from it and is not committed.
 The pure logic in `src/core/` (config validation, catalogue JSON, canonical
 JSON and hash, data batching, ring buffer, failsafe lease, rate limiting,
 sensor decoding, signal generator, message reassembly, JSON size limits,
-the boot-loop guard's crash count)
+the boot-loop guard's crash and brownout counts)
 builds with the system `g++`:
 
 ```sh
@@ -132,11 +132,12 @@ DevKitC's blue LED) and the board name reported in `hello`.
 src/main.cpp        start-up order
 src/core/           pure C++ (host-tested): catalogue, config validation, canonical JSON,
                     sha256, batch encoder, sample ring, lease/rate limit, codecs, sim generator,
-                    boot_guard (crash count, when to boot in safe mode)
+                    boot_guard (crash and brownout counts, when to boot in safe mode)
 src/app/            ESP-IDF modules: link (WebSocket, discovery, session), commands, net (WiFi,
                     mDNS), timesync (SNTP), config_service, components (component layer,
                     acq_poll), actuate, sampler (link_tx), ota, node_status (LED, state),
-                    safe_mode (boot-loop guard), logfwd, prov, store, device
+                    safe_mode (boot-loop guard), watchdog (time limits of link and
+                    link_rx), logfwd, prov, store, device
 src/drivers/        driver interface, registry and one file per driver
 test_host/          host unit tests
 ```
@@ -144,9 +145,18 @@ test_host/          host unit tests
 Tasks: WiFi/lwIP/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
 events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
 (polled drivers) and `actuate` (100 Hz) on core 1. All long-running tasks are
-watched by the task watchdog (10 s, reboot on hang). Every hardware wait has
-a timeout. A config that keeps crashing the node is stopped by the boot-loop
-guard ([Safe mode](#safe-mode)).
+watched by the task watchdog: a task that hangs restarts the node (reset
+reason `task_wdt`). The time limit is 10 s, except for `link` and `link_rx`,
+which can legitimately wait longer (connecting and waiting for `welcome` take
+up to 10 s each, a command or config change a few seconds): they have 60 s
+each, and `link` 5 minutes while it closes a connection, which can wait until
+TCP gives up when WiFi or the server has gone. They report to a timer
+(`src/app/watchdog.cpp`) that feeds the task watchdog for them only while
+they keep their own limit. Every hardware wait has a timeout. `acq_poll` polls without the lock that `actuate` and setpoints
+take (it has its own, which a config change also takes before it stops a
+driver), so a stuck sensor delays only the other polled sensors. A config
+that keeps crashing the node is stopped by the boot-loop guard
+([Safe mode](#safe-mode)).
 
 ## Protocol notes for the backend
 
@@ -263,13 +273,16 @@ active failsafe, and in safe mode (the LED then shows short-long).
 (absent otherwise):
 
 ```json
-"safe_mode":{"reason":"3 crashes in a row (panic)","crashes":3}
+"safe_mode":{"reason":"3 crashes in a row (panic)","crashes":3,"brownouts":0}
 ```
 
-`reason` is plain words for the UI: the number of crashes in a row and the
-kinds seen among them (`panic`, `task watchdog`, `interrupt watchdog`,
-`watchdog`), e.g. `"4 crashes in a row (panic, task watchdog)"`. `crashes` is
-the count (3 or more). `components` is then `{}`.
+`reason` is a plain-words sentence for the UI, shown as it is. It names each
+count that is not 0: the number of crashes in a row and the kinds seen among
+them (`panic`, `task watchdog`, `interrupt watchdog`, `watchdog`), e.g.
+`"4 crashes in a row (panic, task watchdog)"`, and the brownouts, e.g.
+`"the node lost power 5 times in a row soon after starting (brownout)"`; both
+are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
+3 crashes or 5 brownouts). `components` is then `{}`.
 
 ### Config and config_hash
 
@@ -334,22 +347,28 @@ the count (3 or more). `components` is then `{}`.
 The node applies its stored config at boot, before WiFi. A config that
 crashes the node later (a driver, an interrupt handler, a stack overflow, a
 watchdog) would make it reboot for ever, and the server would never send
-another one, because the hash still matches. So the node counts crashes in
-a row, in RTC memory that survives a reset (checked with a magic value, so
-the garbage after power-on reads as 0):
+another one, because the hash still matches. A config whose servo or ESC
+draws so much current at start-up that the supply voltage drops too low (a
+brownout) loops the same way. So the node counts crashes and brownouts in a
+row, each on its own, in RTC memory that survives a reset (checked with a
+magic value, so the garbage after power-on reads as 0). ESP-IDF restarts the
+chip by software after a brownout, so the memory survives that too.
 
-| Reset (`reset_reason`) | Count |
-|---|---|
-| `panic` (exception, abort, stack overflow), `int_wdt`, `task_wdt`, `wdt` | + 1 |
-| `poweron` (also the EN button and esptool), `software` (OTA, `node.reboot`, `node.factory_reset`), `deepsleep` | back to 0 |
-| `brownout` and anything else | unchanged: a weak supply says nothing about the config |
+| Reset (`reset_reason`) | Crashes | Brownouts |
+|---|---|---|
+| `panic` (exception, abort, stack overflow), `int_wdt`, `task_wdt`, `wdt` | + 1 | unchanged |
+| `brownout` | unchanged | + 1 |
+| `poweron` (also the EN button and esptool), `software` (OTA, `node.reboot`, `node.factory_reset`), `deepsleep` | back to 0 | back to 0 |
+| anything else | unchanged | unchanged |
 
-The count goes back to 0 once the config has run **60 s with a session to
+Both counts go back to 0 once the config has run **60 s with a session to
 the server that has lasted at least 30 s** (so a crash that only shows once
 data flows is still counted), or 10 minutes without a server; and whenever
-a config from the server is applied.
+a config from the server is applied. A single brownout may just be a weak
+supply, so brownouts have a higher limit than crashes.
 
-After **3 crashes in a row** the node boots in safe mode:
+After **3 crashes in a row**, or **5 brownouts in a row**, the node boots in
+safe mode:
 
 * The stored config is **not applied** (no components; its pins are released at boot, so no output stays driven, see below)
   and **stays in NVS** unchanged.
@@ -363,13 +382,14 @@ After **3 crashes in a row** the node boots in safe mode:
   `welcome` that carries a different config (it was changed on the server
   meanwhile), or `config.set` with the **same** config (the operator retries
   it, e.g. after fixing the wiring; it is applied although its hash is the
-  same, `changed: true`). The count then starts from 0, so a config that
-  still crashes brings the node back to safe mode after 3 more crashes. A
+  same, `changed: true`). The counts then start from 0, so a config that
+  still crashes brings the node back to safe mode after 3 more crashes (or
+  5 more brownouts). A
   `welcome` that carries the same config as the stored one does not end
   safe mode (`changed: false`).
 * A restart (`node.reboot`, power cycle) also leaves safe mode and retries
-  the stored config. A crash while in safe mode (not caused by the config)
-  keeps it in safe mode and counts on.
+  the stored config. A crash or brownout while in safe mode (not caused by
+  the config) keeps it in safe mode and counts on.
 * **Outputs after a crash.** A crash restart (`esp_restart`) resets only a
   few peripherals: the LED PWM keeps sending a servo's last pulse and a GPIO
   output keeps its level. So at every boot the pins the stored config names
@@ -414,8 +434,15 @@ Shape as in the spec, plus:
 * Messages are ≤ 16 KiB; a larger batch is split into several messages with
   consecutive `seq`; `drops` is in the first of them.
 * `drops`: samples lost to full buffers since the previous batch.
-* Averaged samples (`avg` > 1) are timestamped at the mean of their
-  conversion times.
+* A sample is timestamped at the middle of the time it measured, so channels
+  from different sensors line up: an `sdp8xx` reading with averaging at the
+  middle of the time since the previous reading (the sensor averages over
+  it), an `hx711` sample at the middle of its `avg` conversions, 2 conversion
+  periods (2/`rate_hz`) before their data-ready: its filter settles in 4
+  periods, so it weighs the input around 2 periods back (not yet checked
+  with a step test on the bench), an `adc`
+  sample at the middle of its `avg` back-to-back conversions. Other samples
+  are timestamped when they are read.
 
 ### set
 
@@ -556,6 +583,8 @@ that keeps driving while another component's config changes, SDP810/811
 readout on both addresses, servo pulses on a scope, ADC calibration values,
 OTA download + rollback (power-cycle a pending image without a server),
 `wifi.set` revert, SNTP against chrony on the Pi, and safe mode (that the
-crash count survives panic and watchdog resets, that `esp_reset_reason()`
-reports them as expected, and that a stored config which crashes the node
-leads to safe mode after 3 crashes).
+counts survive panic, watchdog and brownout resets, that `esp_reset_reason()`
+reports them as expected, that a stored config which crashes the node
+leads to safe mode after 3 crashes, and one that browns it out after 5
+brownouts, e.g. with a bench supply turned down below the brownout level
+for a moment, 2.43 V by default).

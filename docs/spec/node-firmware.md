@@ -29,7 +29,7 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 │  timesync  SNTP against the server, sync status                               │
 │  link      WebSocket client, envelope, req/reply dispatch, encoder JSON/CBOR  │
 │  config    NVS store, hash, validation (pins, buses, params), apply/rollback  │
-│  safe_mode crashes in a row (RTC memory); after 3, boot without the config    │
+│  safe_mode crashes, brownouts in a row (RTC memory); after 3 / 5, no config   │
 │  registry  driver catalogue + factory: driver name → class                    │
 │  drivers/  hx711 · sdp8xx · i2c_bus · servo_pwm · gpio_in · gpio_out · adc ·  │
 │            sim · (stepper later)                                              │
@@ -47,13 +47,13 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 | WiFi / lwIP / WebSocket client | 0 | IDF default | Network stack stays on core 0 |
 | `link_tx` (batcher + sender) | 0 | medium | Drains the ring buffers every `batch_ms` |
 | `acq_<component>` per sampling driver | 1 | high | E.g. HX711: woken by the DOUT-low (data-ready) interrupt, clocks out 24 bits with short critical sections, then timestamps and pushes the sample |
-| `acq_poll` | 1 | high | Shared task for polled drivers such as I²C sensors, on a periodic timer |
+| `acq_poll` | 1 | high | Shared task for polled drivers such as I²C sensors, on a periodic timer. It polls without holding the lock that `actuate` and setpoints use, so a slow or stuck sensor (an I²C timeout) never delays a setpoint, a keepalive or a failsafe check |
 | `actuate` | 1 | high | Applies setpoints and rate limits at a fixed rate (100 Hz), runs failsafe timers |
 | `status` | 0 | low | LED and periodic `state` |
 
 * **Driver failures are contained.** A failing driver marks its samples invalid and reports `component.error`. It never blocks other tasks: every hardware wait has a timeout.
-* **Watchdog.** The task watchdog is enabled for all long-running tasks.
-* **Boot-loop guard.** The stored config is applied at boot, before the network. If it crashes the node again and again, the node would never reach the server for a new one. So the node counts crashes in a row (panic, watchdog) in RTC memory that survives a reset; power-on and deliberate restarts (OTA, `node.reboot`) reset the count, a brownout leaves it as it is, and 60 s of stable running with a session (or 10 minutes without a server) clears it. After 3 crashes in a row the node boots in **safe mode**: the stored config stays stored but is not applied, the node connects as usual and reports `state.safe_mode` with the hash of its stored config, so the server does not push the same config back. A `config.set` (also with the same config, as a retry) or a `welcome` with a different config ends safe mode; a `welcome` with the same config does not ([node-protocol → Safe mode](node-protocol.md#safe-mode)). At every boot, the pins the stored config names are released first: a crash restart leaves the LED PWM and GPIO outputs running, and in safe mode no component would take them back.
+* **Watchdog.** The task watchdog is enabled for all long-running tasks; a hung task restarts the node. The limit is 10 s; the link and command tasks, which can legitimately wait longer (connecting, waiting for `welcome`, closing a connection to a server that has gone), have their own longer limits ([firmware README → Source layout](../../firmware/README.md#source-layout)).
+* **Boot-loop guard.** The stored config is applied at boot, before the network. If it crashes the node again and again, the node would never reach the server for a new one. A config whose servo or ESC draws so much current at start-up that the node browns out loops the same way. So the node counts crashes (panic, watchdog) and brownouts in a row, each on its own, in RTC memory that survives a reset; power-on and deliberate restarts (OTA, `node.reboot`) reset both counts, and 60 s of stable running with a session (or 10 minutes without a server) clears them. After 3 crashes or 5 brownouts in a row (a single brownout may just be a weak supply) the node boots in **safe mode**: the stored config stays stored but is not applied, the node connects as usual and reports `state.safe_mode` with the hash of its stored config, so the server does not push the same config back. A `config.set` (also with the same config, as a retry) or a `welcome` with a different config ends safe mode; a `welcome` with the same config does not ([node-protocol → Safe mode](node-protocol.md#safe-mode)). At every boot, the pins the stored config names are released first: a crash restart leaves the LED PWM and GPIO outputs running, and in safe mode no component would take them back.
 
 ### Driver interface (sketch)
 

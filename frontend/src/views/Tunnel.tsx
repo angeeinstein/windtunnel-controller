@@ -365,7 +365,6 @@ function NowPanel() {
             {constants?.model ?? '—'} ·{' '}
             <button
               className="btn sm"
-              style={{ minHeight: 28 }}
               onClick={() =>
                 keypad({
                   title: 'Angle of attack (set by hand)',

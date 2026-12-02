@@ -144,24 +144,29 @@ node stores a copy in NVS.
 A node applies its stored config at boot, before it connects. A config that
 crashes the node (in a driver, an interrupt handler, a watchdog) would make it
 reboot for ever, and the server would not send another one, because the
-`config_hash` in `hello` still matches. So the node counts crashes in a row
-(panic and watchdog resets; power-on and deliberate restarts start again from
-0, a brownout leaves the count unchanged). The count clears once the config
-has run 60 s with a session of at least 30 s (or 10 minutes without a server).
+`config_hash` in `hello` still matches. A config whose servo or ESC draws so
+much current at start-up that the node browns out loops the same way. So the
+node counts crashes (panic and watchdog resets) and brownouts in a row, each
+on its own; power-on and deliberate restarts start both again from 0. The
+counts clear once the config has run 60 s with a session of at least 30 s
+(or 10 minutes without a server).
 
-After **3 crashes in a row** the node boots in **safe mode**:
+After **3 crashes in a row**, or **5 brownouts in a row**, the node boots in
+**safe mode**:
 
 * It does not apply the stored config (no components run) but keeps it
   stored, connects as usual, and adds to every `state`:
   ```json
-  "safe_mode": { "reason": "3 crashes in a row (panic)", "crashes": 3 }
+  "safe_mode": { "reason": "3 crashes in a row (panic)", "crashes": 3, "brownouts": 0 }
   ```
-  The field is absent when the node is not in safe mode.
+  `reason` is a sentence for the UI, e.g. also "the node lost power 5 times
+  in a row soon after starting (brownout)". The field is absent when the node
+  is not in safe mode.
 * `hello`, `state` and `config.get` report the **stored** config and its
   hash, so the server sees no difference and does **not** send the same
   config straight back into the crash. The operator decides what happens.
 * Any config from the server ends safe mode and is applied normally, with
-  the count starting from 0: a `config.set` with a corrected config, a
+  the counts starting from 0: a `config.set` with a corrected config, a
   `welcome` with a config that differs (changed on the server meanwhile), or
   a `config.set` with the **same** config, which a node in safe mode applies
   although its hash is unchanged (a retry, e.g. after fixing the wiring).
@@ -214,7 +219,7 @@ when a batch fills up:
 |---|---|
 | `seq` | Per-connection batch counter. Gaps mean dropped batches. |
 | `t0` | Batch base time, Unix µs (node clock) |
-| `dt` | Per-sample offset from `t0` in µs. Each sample is timestamped at acquisition, which handles drivers with irregular timing such as HX711 data-ready. |
+| `dt` | Per-sample offset from `t0` in µs. Each sample is timestamped at acquisition, which handles drivers with irregular timing such as HX711 data-ready; a value that averages over a time window is timestamped at the middle of that window. |
 | `v` | Values in the channel's unit. `null` = no valid value. |
 | `st` | Optional per-sample status: 0 = ok, 1 = simulated, 2 = timeout, 3 = sensor error, 4 = out of range, 5 = saturated. Omitted means all 0. |
 | `drops` | Samples the node had to discard since the last batch (buffer overflow) |

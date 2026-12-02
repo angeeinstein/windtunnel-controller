@@ -175,8 +175,10 @@ class Stats:
 
 
 def stats_of(samples: Iterable[Sample], window_s: float) -> Stats:
+    # Welford's method: exact also for a small spread on a large offset (raw load-cell counts),
+    # where "mean of squares minus square of the mean" loses every digit.
     n = 0
-    s = s2 = 0.0
+    mean = m2 = 0.0
     mn, mx = math.inf, -math.inf
     total = 0
     for _t, v, st in samples:
@@ -184,15 +186,14 @@ def stats_of(samples: Iterable[Sample], window_s: float) -> Stats:
         if v is None or not is_valid(st):
             continue
         n += 1
-        s += v
-        s2 += v * v
+        d = v - mean
+        mean += d / n
+        m2 += d * (v - mean)
         mn = min(mn, v)
         mx = max(mx, v)
     if not n:
         return Stats(0, None, None, None, None, total / window_s if window_s else 0.0)
-    mean = s / n
-    sd = math.sqrt(max(0.0, s2 / n - mean * mean))
-    return Stats(n, mean, sd, mn, mx, total / window_s if window_s else 0.0)
+    return Stats(n, mean, math.sqrt(m2 / n), mn, mx, total / window_s if window_s else 0.0)
 
 
 Subscriber = Callable[[Channel, list[Sample]], None]

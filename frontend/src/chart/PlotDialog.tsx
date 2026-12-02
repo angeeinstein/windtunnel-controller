@@ -130,7 +130,7 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
         </>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%', minHeight: 0 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: '1 0 auto' }}>
         <div className="series-pick">
           {groups.map(([, ks]) =>
             ks.map((k) => {
@@ -149,7 +149,7 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
             }),
           )}
         </div>
-        <div style={{ flex: 1, minHeight: 320, display: 'flex' }}>
+        <div style={{ flex: 1, display: 'flex' }}>
           <ChartPanel title="Live data" keys={sel} span={span} range={range} noExpand onView={onView} style={{ flex: 1, boxShadow: 'none' }} />
         </div>
         <div className="tw">

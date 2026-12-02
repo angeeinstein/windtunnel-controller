@@ -321,10 +321,13 @@ class ControlService:
     # --- the fan curve and the output linearisation (Calibration, "Fan") -------------------
     def fan_info(self) -> dict:
         """The fan curve the feedforward uses (fan % → settled airspeed), whether it was measured on
-        the tunnel, and the output linearisation (0–10 V setpoint % → PWM duty %)."""
+        the tunnel, and the output linearisation (0–10 V setpoint % → PWM duty %). `linearisation_
+        changed`: the last change of the correction, a removal included (a fan curve measured
+        before it is out of date)."""
         lin = self.db.get_setting("pwm_linearisation") or []
         return {"curve": [[u, v] for v, u in self.cfg.ff_table], "measured": self.cfg.ff_measured,
-                "linearisation": [list(p) for p in lin], "linearisation_measured": self.db.get_setting("pwm_linearisation_measured")}
+                "linearisation": [list(p) for p in lin], "linearisation_measured": self.db.get_setting("pwm_linearisation_measured"),
+                "linearisation_changed": self.db.get_setting("pwm_linearisation_changed")}
 
     def set_fan_curve(self, points: list[tuple[float, float]]) -> None:
         """Use a measured fan curve [(fan %, airspeed m/s)] for the feedforward. Points where the
@@ -366,6 +369,7 @@ class ControlService:
                 table.append((100.0, min(100.0, y1 + (y1 - y0) / (x1 - x0) * (100.0 - x1))))
         self.db.set_setting("pwm_linearisation", table)
         self.db.set_setting("pwm_linearisation_measured", now_us() if table else None)
+        self.db.set_setting("pwm_linearisation_changed", now_us())
         if hasattr(self.fan, "lin"):
             self.fan.lin = table  # type: ignore[attr-defined]
         self._event("control.linearisation", {"table": table})

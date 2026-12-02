@@ -17,8 +17,10 @@ namespace wt::components {
 namespace {
 
 const char* TAG = "components";
-SemaphoreHandle_t g_lock;
-std::vector<std::unique_ptr<Component>> g_list;  // guarded by g_lock
+SemaphoreHandle_t g_lock;       // the layer lock (components.hpp)
+SemaphoreHandle_t g_poll_lock;  // held by acq_poll while it polls
+// Changed only with both locks held (the poll lock first); read with either.
+std::vector<std::unique_ptr<Component>> g_list;
 uint32_t g_batch_ms = 100;
 
 class Ctx : public Context {
@@ -51,23 +53,24 @@ void acq_poll_task(void*) {
   for (;;) {
     esp_task_wdt_reset();
     int64_t next = clock::mono_us() + 100000;
-    {
-      Guard g(pdMS_TO_TICKS(50));
-      if (g.held()) {
-        for (auto& c : g_list) {
-          if (!c->running()) continue;
-          int64_t period = c->drv->poll_period_us();
-          if (period <= 0) continue;
-          int64_t now = clock::mono_us();
-          if (now >= c->next_poll_us) {
-            c->drv->poll(clock::unix_us());
-            c->next_poll_us += period;
-            int64_t after = clock::mono_us();  // a poll can take long (I2C timeout)
-            if (c->next_poll_us <= after) c->next_poll_us = after + period;  // fell behind: skip
-          }
-          next = std::min(next, c->next_poll_us);
+    // Only the poll lock: the layer lock stays free for setpoints, keepalives
+    // and the failsafe checks, however long a poll takes. The list and its
+    // drivers cannot change meanwhile (apply and stop_all wait for this lock).
+    if (xSemaphoreTake(g_poll_lock, pdMS_TO_TICKS(50)) == pdTRUE) {
+      for (auto& c : g_list) {
+        if (!c->running()) continue;
+        int64_t period = c->drv->poll_period_us();
+        if (period <= 0) continue;
+        int64_t now = clock::mono_us();
+        if (now >= c->next_poll_us) {
+          c->drv->poll(clock::unix_us());
+          c->next_poll_us += period;
+          int64_t after = clock::mono_us();  // a poll can take long (I2C timeout)
+          if (c->next_poll_us <= after) c->next_poll_us = after + period;  // fell behind: skip
         }
+        next = std::min(next, c->next_poll_us);
       }
+      xSemaphoreGive(g_poll_lock);
     }
     // Clamp while still signed: a deadline in the past must not become a huge unsigned delay
     // (that would starve the task watchdog and reboot the node).
@@ -86,10 +89,14 @@ std::vector<std::unique_ptr<Component>>& Guard::list() { return g_list; }
 
 void init() {
   g_lock = xSemaphoreCreateMutex();
+  g_poll_lock = xSemaphoreCreateMutex();
   xTaskCreatePinnedToCore(acq_poll_task, "acq_poll", 4096, nullptr, tasks::kPrioAcq, nullptr, tasks::kCoreAcq);
 }
 
 void apply(const NodeConfig& cfg) {
+  // Waits for a poll in progress to end (the drivers' timeouts bound it)
+  // without holding the layer lock meanwhile.
+  xSemaphoreTake(g_poll_lock, portMAX_DELAY);
   xSemaphoreTake(g_lock, portMAX_DELAY);
 
   // Components whose own config is unchanged keep running: an actuator keeps
@@ -173,15 +180,18 @@ void apply(const NodeConfig& cfg) {
     if (!s.ok()) ESP_LOGW(TAG, "%s: start: %s", c->cfg.id.c_str(), s.msg.c_str());
   }
   xSemaphoreGive(g_lock);
+  xSemaphoreGive(g_poll_lock);
   ESP_LOGI(TAG, "%u component(s): %u kept running, %u (re)started", unsigned(cfg.components.size()),
            unsigned(keep.size()), unsigned(started.size()));
   status::mark_dirty();
 }
 
 void stop_all() {
+  xSemaphoreTake(g_poll_lock, portMAX_DELAY);
   xSemaphoreTake(g_lock, portMAX_DELAY);
   stop_all_locked();
   xSemaphoreGive(g_lock);
+  xSemaphoreGive(g_poll_lock);
   status::led_claimed_by_config(false);
 }
 

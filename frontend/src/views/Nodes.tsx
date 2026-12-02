@@ -210,7 +210,7 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
             {n.ota ? (
               <span className="pill acc">updating {fmt(n.ota.percent, 0)} %</span>
             ) : fw && n.fw && n.fw !== fw && n.adopted ? (
-              <button className="btn sm" style={{ minHeight: 28 }} disabled={!n.online} onClick={() => requireAdmin(() => openOta([n], info!), 'Firmware updates need the admin PIN.')}>
+              <button className="btn sm" disabled={!n.online} onClick={() => requireAdmin(() => openOta([n], info!), 'Firmware updates need the admin PIN.')}>
                 <Icon name="lock" />
                 Update to {fw}
               </button>

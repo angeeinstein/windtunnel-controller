@@ -232,11 +232,16 @@ class Database:
         cid = self._channel_ids.get(key)
         if cid is None:
             return {"n": 0, "mean": None, "sd": None, "min": None, "max": None}
-        n, mean, mean2, mn, mx = self.read(
-            "SELECT COUNT(v), AVG(v), AVG(v*v), MIN(v), MAX(v) FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? "
-            "AND st IN (0,1) AND v IS NOT NULL", (cid, t0, t1))[0]
-        sd = math.sqrt(max(0.0, mean2 - mean * mean)) if n else None
-        return {"n": n, "mean": mean, "sd": sd, "min": mn, "max": mx}
+        where = "FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? AND st IN (0,1) AND v IS NOT NULL"
+        # Shifted by one value of the range: "mean of squares minus square of the mean" then works
+        # on the spread only, not on a large offset (raw load-cell counts), and stays one pass.
+        first = self.read(f"SELECT v {where} LIMIT 1", (cid, t0, t1))
+        if not first:
+            return {"n": 0, "mean": None, "sd": None, "min": None, "max": None}
+        k = float(first[0][0])
+        n, d1, d2, mn, mx = self.read(f"SELECT COUNT(v), AVG(v-?), AVG((v-?)*(v-?)), MIN(v), MAX(v) {where}",
+                                      (k, k, k, cid, t0, t1))[0]
+        return {"n": n, "mean": k + d1, "sd": math.sqrt(max(0.0, d2 - d1 * d1)), "min": mn, "max": mx}
 
     def count_samples(self, keys: list[str], t0: int, t1: int, cap: int) -> tuple[int, bool]:
         """Stored samples of these channels in [t0, t1], counted up to `cap` in all."""

@@ -1053,10 +1053,7 @@ class PinBody(Body):
 
 @router.post("/auth/unlock")
 async def unlock(body: PinBody, response: Response, c: Core = Depends(core)) -> dict:
-    try:
-        token = c.auth.unlock(body.pin)
-    except PermissionError as e:
-        raise fail(429, "too_many", str(e)) from e
+    token = c.auth.unlock(body.pin)
     if not token:
         raise fail(401, "wrong_pin", "Wrong PIN. Try again.")
     response.set_cookie("wt_admin", token, httponly=True, samesite="strict", max_age=24 * 3600)

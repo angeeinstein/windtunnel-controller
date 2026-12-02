@@ -195,7 +195,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 |---|---|
 | Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | The fan holds its power for up to 5 s (a short Wi-Fi gap must not stop a run), alarm *Airspeed signal lost*. Back within 5 s: control continues and the alarm goes. Not back: mode → `stopped`, and it stays stopped when the signal returns. In `manual` (fan power) mode the airspeed sensor is optional: a missing or lost signal neither stops the fan nor raises an alarm there. |
 | Airspeed below −1.5 m/s for 1 s in `airspeed` mode (swapped pitot tubes) | Output ramps down, mode → `stopped`, alarm *airspeed reads negative*; airspeed mode cannot start while it reads negative |
-| No UI client connected for `operator_timeout` (default 60 s, 0 = off) while running | Ramp down to 0, alarm. The kiosk normally stays connected, so this catches a crashed browser or a lost laptop. |
+| No screen connected (no open UI WebSocket) for `operator_timeout` (default 60 s, 0 = off) while running | Ramp down to 0, alarm. The kiosk normally stays connected, so this catches a crashed browser, a closed laptop or a lost Wi-Fi link (the server notices a dead connection within about 15 s). The open connection counts, not the `ping` message: browsers slow timers in background tabs, so a laptop with the page in a background tab must not stop the fan (D48). |
 | Fan output above 40 % with the airspeed below 1 m/s for 10 s (a pitot tube off, or the cabinet not on external setpoint) | `airspeed` mode: stop, alarm *no airflow*. `manual` mode: alarm only. |
 | The fan output (PWM) is missing or a write fails | Start is refused while it is missing; a failed write while running stops the fan with an alarm. If the pin may still hold a duty that cannot be overwritten, the backend exits, so systemd's `ExecStopPost` (pwm-off) switches it off. |
 | Controller loop stalls | systemd watchdog → restart → `ExecStopPost` sets 0 |
@@ -233,7 +233,7 @@ immediately, so it never shows stale state.
 | `subscribe {channels}` | Live plot channels for this client |
 | `stop` | STOP over the open socket (lowest latency). The REST STOP works too. |
 | `target {axis, value}` | Live target while dragging the slider (rate-limited client-side to 20 Hz; the server ramps anyway) |
-| `ping` | Keepalive; counts for the operator watchdog |
+| `ping` | Keepalive; the server answers `pong` with its time |
 
 **History** for plots and the Data timeline comes from REST
 `GET /api/history?ch=airspeed,lift&t0=…&t1=…&points=1500`. It returns min/max/mean
@@ -250,12 +250,12 @@ sample there, not over the buckets.
 
 | Area | Endpoints |
 |---|---|
-| Control | `POST /api/control/start {mode}` · `POST /api/control/stop` · `PUT /api/control/target {airspeed \| fan}` · `PUT /api/control/mode {mode}` · 🔒 `GET/PUT /api/control/settings` |
+| Control | `POST /api/control/start {mode}` · `POST /api/control/stop` · `PUT /api/control/target {airspeed \| fan}` · `PUT /api/control/mode {mode}` · `GET /api/control/settings` · 🔒 `PUT /api/control/settings` |
 | Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/end` (ends the open run) · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
 | Data | `GET /api/history` · `GET /api/stats` · `GET /api/channels` · `GET /api/storage` |
 | Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, raw, iso_time, decimal, layout, device}` → job · `POST /api/export/preview` (same body) · `GET /api/export/download` (same fields as query, streamed CSV) |
 | Constants & formulas | `GET/PATCH /api/constants` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
-| Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` (both need the fan stopped and still air; the fan cannot be started during their 2 s measurement, shown as `control.hold`) · 🔒 `POST /api/calibrations` (from captured points) · `POST /api/calibration/capture {kind}` |
+| Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` (both need the fan stopped and still air; the fan cannot be started during their 2 s measurement, shown as `control.hold`) · 🔒 `POST /api/calibrations` (from captured points) · 🔒 `POST /api/calibration/capture {kind}` (a 5 s average inside the calibration wizards, which need the PIN anyway) |
 | Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
 | Nodes | `GET /api/nodes` · `POST /api/nodes/{id}/identify` · `POST /api/nodes/{id}/action {component, action}` · 🔒 `POST /api/nodes/{id}/adopt` · 🔒 `PUT /api/nodes/{id}/config` · 🔒 `POST /api/nodes/{id}/reboot` · 🔒 `POST /api/nodes/ota {ids}` · 🔒 `GET /api/serial-ports` · 🔒 `POST /api/nodes/flash {port}` |
 | System | `GET /api/system` · 🔒 `POST /api/system/update/check` · 🔒 `POST /api/system/update/install` · 🔒 `POST /api/system/rollback` · 🔒 `POST /api/system/repair` (these three restart the backend: refused with 409 while the fan runs or a program is active) · `GET /api/system/network` (AP passphrase only with admin) · 🔒 `PUT /api/system/ap` · 🔒 `POST /api/system/ap/confirm` · 🔒 `POST /api/system/uplink` · 🔒 `DELETE /api/system/uplink/{ssid}` · 🔒 `PUT /api/system/time` · 🔒 `POST /api/system/power {restart \| shutdown}` · `GET/PUT /api/display` |
@@ -267,7 +267,7 @@ sample there, not over the buckets.
 * There are no user accounts. One **admin PIN** (4–8 digits) is kept as it is in `settings` (D46). The backend makes the first one when it first starts: 4 random digits on the tunnel, `1234` in a demo. `./windtunnel info` shows the current PIN. The UI learns only its length (the dialog's dots) and, in a demo while it is still `1234`, the PIN itself as a hint; a change is announced as the UI event `pin.changed`.
 * `POST /api/auth/unlock` sets an HttpOnly session cookie that is valid for **10 minutes** (sliding).
 * Only endpoints marked 🔒 check it. Everything needed to run the tunnel is open.
-* Failed attempts are rate-limited (5 per minute).
+* Wrong PINs are not limited or locked out (D48): anyone at the tunnel has physical access anyway, and a lockout would only lock out the people there.
 * This is a "please don't change this" barrier, not hardening. The tunnel network is closed and physically restricted.
 
 ## 13. Demo profile (LXC, VM, laptop)
@@ -286,7 +286,7 @@ sample there, not over the buckets.
 ## 14. Export
 
 * **Two layouts (D43):**
-  * *Every 0.1 s* (`layout: frames`, the default): the legacy layout (D10). `Timestamp`, optional readable `Time`, `Run`, `Sequence`, `Step`, then one column per channel with the unit in the header; one row per 100 ms frame with the mean of each channel.
+  * *Every 0.1 s* (`layout: frames`, the default): the legacy layout (D10). `Timestamp`, optional readable `Time`, `Run` (the run each row belongs to, empty between runs), `Sequence`, `Step`, then one column per channel with the unit in the header; one row per 100 ms frame with the mean of each channel.
   * *Every sample* (`layout: samples`): every stored sample at its full rate, one row each: `Timestamp` (µs), optional `Time`, `Run`, `Sequence`, `Step`, `Channel` (its label), `Key` (unique, also when two channels share a label), `Unit`, `Value` (exact: the shortest number that reads back as the stored value), `Status`. Nothing is averaged; the file is larger. The preview counts its rows (up to 2 million).
 * **Process:** the channels are read in time order straight from SQLite (one cursor per channel, merged), so no temporary sort is needed.
 * **Destinations:**

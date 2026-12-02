@@ -267,6 +267,9 @@ function FanPanel() {
         ) : (
           <span className="muted">Loading…</span>
         )}
+        {fan?.measured && fan.linearisation_changed && fan.linearisation_changed > fan.measured ? (
+          <div className="note warn">The output voltage correction was changed after the fan curve was measured, so the curve is out of date. Measure the fan curve again.</div>
+        ) : null}
         <div className="muted" style={{ fontSize: 14 }}>
           Done once on the tunnel, and again after a change to the fan or the drive. The airspeed controller uses the fan curve to know roughly
           which power gives which speed; measure the output voltage first, if at all.
@@ -276,7 +279,7 @@ function FanPanel() {
             className="btn"
             onClick={() =>
               requireAdmin(
-                () => openOverlay((close) => <VoltageWizard close={close} onSaved={reload} corrected={!!fan?.linearisation.length} />),
+                () => openOverlay((close) => <VoltageWizard close={close} onSaved={reload} corrected={!!fan?.linearisation.length} curveMeasured={!!fan?.measured} />),
                 'Measuring the output voltage needs the admin PIN.',
               )
             }
@@ -315,6 +318,17 @@ function FanPanel() {
 
 /** Measures the fan curve as a job on the tunnel computer: the fan steps from 10 to 90 % and the
     settled airspeed of each step is recorded. Nothing changes until "Use this curve". */
+/** Which measured points the controller uses: the same rule as the backend's set_fan_curve,
+    where the airspeed must keep rising (the tunnel's limit near 20 m/s is left out). */
+function usedPoints(points: [number, number][]): boolean[] {
+  let last = -Infinity;
+  return points.map(([, v]) => {
+    const ok = v > 0.2 && v > last + 0.1;
+    if (ok) last = v;
+    return ok;
+  });
+}
+
 /** Measurements whose curve was used or discarded: not offered again when the dialog reopens. */
 const settledMeasurements = new Set<string>();
 
@@ -331,6 +345,7 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
   const job = jobId ? jobs[jobId] : null;
   const running = job?.state === 'running';
   const points = job?.state === 'done' ? ((job.result as { points: [number, number][] }).points ?? []) : [];
+  const used = usedPoints(points);
   // Closing the dialog while the fan is being stepped stops the measurement (and the fan). The
   // job is looked up in the store, not in the last render: a start that has just answered may
   // not be rendered yet.
@@ -435,13 +450,15 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
               <tr>
                 <th className="r">Fan power</th>
                 <th className="r">Airspeed</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
-              {points.map(([u, v]) => (
-                <tr key={u}>
+              {points.map(([u, v], i) => (
+                <tr key={u} className={used[i] ? '' : 'muted'}>
                   <td className="r num">{fmt(u, 0)} %</td>
                   <td className="r num">{speed(v, 1)}</td>
+                  <td>{used[i] ? '' : 'not used: the airspeed no longer rises'}</td>
                 </tr>
               ))}
             </tbody>
@@ -454,7 +471,7 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
 
 /** The output voltage at the drive's setpoint input (the BNC socket), measured with a multimeter
     at a few fan powers: from it the PWM is corrected so that x % gives x % of 10 V. */
-function VoltageWizard({ close, onSaved, corrected }: { close: Close; onSaved: () => void; corrected: boolean }) {
+function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Close; onSaved: () => void; corrected: boolean; curveMeasured: boolean }) {
   const [pts, setPts] = useState<[number, number][]>([]);
   const output = useLive((s) => s.control?.output ?? 0);
   const manual = useLive((s) => s.control?.manual ?? 0);
@@ -519,6 +536,9 @@ function VoltageWizard({ close, onSaved, corrected }: { close: Close; onSaved: (
           Connect a multimeter to the setpoint input (BNC) of the drive cabinet. Set a fan power with the buttons, read the voltage and enter it. Two
           points are enough; four over the range are better. The fan runs while you measure.
         </p>
+        {curveMeasured ? (
+          <div className="note warn">Saving or removing a correction changes which fan power gives which airspeed: measure the fan curve again afterwards.</div>
+        ) : null}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 40, 60, 80].map((u) => (
             <button
@@ -655,10 +675,6 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
       ctx.lineTo(X(now), 10 + ph);
       ctx.stroke();
     }
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = cssVar('--muted');
-    ctx.fillText('● measured points   — fitted curve   - - old factor 17.5   | now', L + 8, 14);
   };
   useEffect(() => {
     drawRef.current();
@@ -668,9 +684,32 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
     ro.observe(box.current!);
     return () => ro.disconnect();
   }, [theme]);
+  // the legend as a line that wraps on narrow screens, above the chart rather than over it
   return (
-    <div style={{ height: 260, position: 'relative' }} ref={box}>
-      <canvas ref={cv} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-label="Airspeed calibration curve" />
+    <div>
+      <div className="legend" style={{ padding: '0 0 6px' }}>
+        <span>
+          <i style={{ width: 9, height: 9, borderRadius: '50%', background: 'var(--set)' }} />
+          measured points
+        </span>
+        <span>
+          <i style={{ background: 'var(--accent)' }} />
+          fitted curve
+        </span>
+        <span>
+          <i style={{ background: 'repeating-linear-gradient(90deg,var(--faint) 0 5px,transparent 5px 9px)' }} />
+          old factor 17.5
+        </span>
+        {now !== null ? (
+          <span>
+            <i style={{ width: 2, height: 12, background: 'var(--fg)' }} />
+            now
+          </span>
+        ) : null}
+      </div>
+      <div style={{ height: 260, position: 'relative' }} ref={box}>
+        <canvas ref={cv} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} aria-label="Airspeed calibration curve" />
+      </div>
     </div>
   );
 }

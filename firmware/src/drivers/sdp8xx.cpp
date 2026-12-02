@@ -67,8 +67,14 @@ class Sdp8xx : public Driver {
   void poll(int64_t now_us) override {
     int64_t mono = clock::mono_us();
     if (mono < ready_at_) return;  // warming up after (re)start
+    // With averaging, a reading is the mean of all the sensor's measurements
+    // since the previous read (or since the start): it is stamped at the
+    // middle of that window, as the HX711's are. Without averaging it is the
+    // latest measurement (under 1 ms old), stamped at the read.
+    int64_t ts = averaging_ ? now_us - (mono - window_start_) / 2 : now_us;
     uint8_t f[9];
     esp_err_t e = i2c_master_receive(dev_, f, sizeof f, kXferTimeoutMs);
+    if (e == ESP_OK) window_start_ = mono;  // read out (also with a CRC error): a new window starts
     float dp = NAN, t = NAN;
     uint8_t st = kStOk;
     if (e == ESP_ERR_TIMEOUT) {
@@ -85,12 +91,12 @@ class Sdp8xx : public Driver {
     if (st == kStOk) {
       errors_ = 0;
       report_ok();
-      push(dp_, {now_us, dp, kStOk});  // the zero offset is calibration data on the server
-      push(temp_, {now_us, t, kStOk});
+      push(dp_, {ts, dp, kStOk});  // the zero offset is calibration data on the server
+      push(temp_, {ts, t, kStOk});
       return;
     }
-    push(dp_, Sample::invalid(now_us, st));
-    push(temp_, Sample::invalid(now_us, st));
+    push(dp_, Sample::invalid(ts, st));
+    push(temp_, Sample::invalid(ts, st));
     if (++errors_ >= kErrorsBeforeRestart) {
       report_error("no valid reading from the sensor at 0x%02x (%s)", unsigned(addr()),
                    e == ESP_OK ? "CRC error" : esp_err_to_name(e));
@@ -108,7 +114,8 @@ class Sdp8xx : public Driver {
     i2c_master_transmit(dev_, kCmdStop, 2, kXferTimeoutMs);  // may NACK if not running
     esp_rom_delay_us(600);                                    // stop needs 500 us
     esp_err_t e = i2c_master_transmit(dev_, averaging_ ? kCmdStartAvg : kCmdStartNoAvg, 2, kXferTimeoutMs);
-    ready_at_ = clock::mono_us() + kWarmupUs;
+    window_start_ = clock::mono_us();  // averaging starts with the measurement
+    ready_at_ = window_start_ + kWarmupUs;
     errors_ = 0;
     return e == ESP_OK;
   }
@@ -120,6 +127,7 @@ class Sdp8xx : public Driver {
   uint16_t address_ = 0x25;
   int64_t period_us_ = 10000;
   int64_t ready_at_ = 0;
+  int64_t window_start_ = 0;  // mono time of the last read-out or start: the averaging window begins
   int64_t last_restart_ = 0;
   int errors_ = 0;
 };

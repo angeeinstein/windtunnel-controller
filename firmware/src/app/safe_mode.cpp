@@ -17,14 +17,16 @@ namespace {
 
 const char* TAG = "safe_mode";
 
-// Survives panics, watchdog and software resets; garbage after power-on
-// (boot_guard tells the two apart).
+// Survives panics, watchdog, brownout and software resets (ESP-IDF restarts
+// the chip by software after a brownout); garbage after power-on (boot_guard
+// tells the two apart).
 RTC_NOINIT_ATTR boot_guard::Record g_record;
 
-std::mutex g_mu;       // g_record, g_active, g_reason, g_crashes
+std::mutex g_mu;       // g_record, g_active, g_reason, g_crashes, g_brownouts
 bool g_active = false;
 std::string g_reason;  // fixed when safe mode starts
 uint32_t g_crashes = 0;
+uint32_t g_brownouts = 0;
 
 esp_timer_handle_t g_timer = nullptr;
 int64_t g_session_since = 0;  // timer task only; 0 = no session
@@ -44,8 +46,10 @@ boot_guard::ResetKind classify(esp_reset_reason_t r) {
     case ESP_RST_DEEPSLEEP:
     case ESP_RST_USB:
     case ESP_RST_JTAG: return K::Fresh;
-    // A weak supply (a servo drawing current, say) or a cause unknown: says
-    // nothing about the config, so the count stays as it is.
+    // A weak supply, or a servo or ESC that draws too much current at
+    // start-up: counted apart from crashes, with a higher limit.
+    case ESP_RST_BROWNOUT: return K::Brownout;
+    // A cause unknown: says nothing about the config, so the counts stay as they are.
     default: return K::Neutral;
   }
 }
@@ -54,9 +58,9 @@ void stop_timer() {
   if (g_timer) esp_timer_stop(g_timer);
 }
 
-// Once a second while crashes are counted. The stored config was applied at
-// boot, so it has run for the whole uptime; a config applied later clears
-// the count itself (config_applied).
+// Once a second while crashes or brownouts are counted. The stored config was
+// applied at boot, so it has run for the whole uptime; a config applied later
+// clears the counts itself (config_applied).
 void check_stable(void*) {
   int64_t now = clock::mono_us();
   if (!link::in_session())
@@ -66,7 +70,8 @@ void check_stable(void*) {
   std::lock_guard<std::mutex> l(g_mu);
   if (g_active) return;  // a callback that was already waiting when safe mode began
   if (!boot_guard::stable(now, g_session_since ? now - g_session_since : 0)) return;
-  ESP_LOGI(TAG, "the config has run stably: crash count (%u) cleared", unsigned(boot_guard::crashes(g_record)));
+  ESP_LOGI(TAG, "the config has run stably: counts cleared (%u crashes, %u brownouts)",
+           unsigned(boot_guard::crashes(g_record)), unsigned(boot_guard::brownouts(g_record)));
   boot_guard::clear(&g_record);
   stop_timer();
 }
@@ -76,8 +81,7 @@ void check_stable(void*) {
 void init() {
   std::lock_guard<std::mutex> l(g_mu);
   boot_guard::on_boot(&g_record, classify(esp_reset_reason()));
-  uint32_t n = boot_guard::crashes(g_record);
-  if (n == 0) return;
+  if (boot_guard::crashes(g_record) == 0 && boot_guard::brownouts(g_record) == 0) return;
   ESP_LOGW(TAG, "%s", boot_guard::reason(g_record).c_str());
   esp_timer_create_args_t a = {};
   a.callback = check_stable;
@@ -88,9 +92,9 @@ void init() {
     g_timer = nullptr;
 }
 
-bool crash_loop() {
+bool boot_loop() {
   std::lock_guard<std::mutex> l(g_mu);
-  return boot_guard::crash_loop(g_record);
+  return boot_guard::boot_loop(g_record);
 }
 
 void enter() {
@@ -98,6 +102,7 @@ void enter() {
     std::lock_guard<std::mutex> l(g_mu);
     g_active = true;
     g_crashes = boot_guard::crashes(g_record);
+    g_brownouts = boot_guard::brownouts(g_record);
     g_reason = boot_guard::reason(g_record);
     stop_timer();  // nothing runs, so there is nothing to prove stable
     ESP_LOGE(TAG,
@@ -134,6 +139,7 @@ cJSON* state_json() {
   cJSON* o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "reason", g_reason.c_str());
   cJSON_AddNumberToObject(o, "crashes", g_crashes);
+  cJSON_AddNumberToObject(o, "brownouts", g_brownouts);
   return o;
 }
 
