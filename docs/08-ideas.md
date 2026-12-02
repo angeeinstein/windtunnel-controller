@@ -113,10 +113,8 @@ as "don't change this". These are therefore questions, not recommendations:
 * **Data timeline.** It always spans the whole recording; after months, a 2-minute run is
   less than a pixel wide. *Proposal:* zoom and presets ("Today", "Last hour", a run), like
   Grafana's time picker.
-* **Small things:**
-  * the node configuration could show I²C addresses in hex ("0x26 (38)") as the datasheet
-    does, and flag duplicate pins and input-only pins (GPIO 34–39) as outputs right away;
-  * theme, and perhaps units, could be kept per device, with only the export settings global.
+* **Display settings per device.** Theme, and perhaps units, could be kept per device, with
+  only the export settings global.
 
 ## Spec and code differ: which is right?
 

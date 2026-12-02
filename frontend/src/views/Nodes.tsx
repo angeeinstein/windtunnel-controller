@@ -15,6 +15,23 @@ const fail = (e: unknown) => toast(errorMessage(e), 'err');
 /** ESP32 strapping pins: they work, but are better avoided in new wiring. */
 const STRAPPING = [0, 2, 5, 12, 15];
 const GPIOS = [0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39];
+/** GPIO 34–39 can only read: no output driver, no pull resistors. */
+const inputOnly = (g: number) => g >= 34 && g <= 39;
+/** The pins with an ADC1 channel (ADC2 does not work while WiFi is on). */
+const ADC1 = [32, 33, 34, 35, 36, 37, 38, 39];
+
+/** A parameter that holds an I²C address (shown in hex, as datasheets write it). */
+const isAddress = (name: string) => /(^|_)addr(ess)?$/.test(name);
+const hex = (v: number) => `0x${v.toString(16).toUpperCase().padStart(2, '0')}`;
+/** "0x26 (38)" */
+const addressText = (v: number) => `${hex(v)} (${v})`;
+/** "0x26", "26h" or "38" → 38; anything else → null. */
+const parseAddress = (t: string): number | null => {
+  const s = t.trim();
+  const m = /^0x([0-9a-f]+)$/i.exec(s) ?? /^([0-9a-f]+)h$/i.exec(s);
+  if (m) return parseInt(m[1], 16);
+  return /^\d+$/.test(s) ? parseInt(s, 10) : null;
+};
 
 const pinsText = (c: NodeComponent) => {
   const p = Object.entries(c.pins ?? {}).map(([k, v]) => `${k.toUpperCase()} ${v}`);
@@ -22,6 +39,7 @@ const pinsText = (c: NodeComponent) => {
   return [...p, ...u].join(' · ') || '—';
 };
 const paramText = (k: string, v: unknown): string => {
+  if (isAddress(k) && typeof v === 'number') return `${k.replace(/_/g, ' ')} ${addressText(v)}`;
   if (typeof v === 'boolean') return `${k.replace(/_/g, ' ')} ${v ? 'on' : 'off'}`;
   if (k.endsWith('_hz') && typeof v === 'number') return v >= 1000 ? `${fmt(v / 1000, 0)} kHz` : `${v} Hz`;
   const m = /^(.*)_(deg_s|us|ms|deg|s)$/.exec(k);
@@ -36,6 +54,49 @@ const strapNote = (c: { pins?: Record<string, number> }) => {
   const s = Object.values(c.pins ?? {}).filter((p) => STRAPPING.includes(p));
   return s.length ? `GPIO${s.join(', GPIO')} ${s.length > 1 ? 'are strapping pins' : 'is a strapping pin'}` : '';
 };
+
+/** What the node would refuse in this configuration, found while editing: keyed by
+    "<component index>.pins.<pin>" or "<component index>.params.<param>". The pin rules are the
+    firmware's (core/board.cpp check_pin, core/config.cpp); the server does not check pins. */
+function configProblems(comps: EditComp[], cat: (d: string) => DriverDesc | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  const users = new Map<number, string[]>(); // GPIO → the pins that use it ("bus SDA")
+  comps.forEach((c, i) => {
+    const desc = cat(c.driver);
+    for (const p of desc?.pins ?? []) {
+      const g = c.pins[p.name];
+      if (g === undefined) continue;
+      const key = `${i}.pins.${p.name}`;
+      if ((p.role === 'output' || p.role === 'io') && inputOnly(g)) out.set(key, `GPIO ${g} is input-only (GPIO 34–39) and cannot be an output.`);
+      else if (p.role === 'analog' && !ADC1.includes(g)) out.set(key, `GPIO ${g} has no ADC1 channel: use GPIO 32–39.`);
+      users.set(g, [...(users.get(g) ?? []), key]);
+    }
+    for (const p of desc?.params ?? []) {
+      const v = c.params[p.name];
+      if ((p.type !== 'int' && p.type !== 'float') || v === undefined) continue;
+      const key = `${i}.params.${p.name}`;
+      const num = (x: number) => (isAddress(p.name) ? addressText(x) : String(x));
+      if (typeof v !== 'number' || !Number.isFinite(v)) out.set(key, isAddress(p.name) ? 'Enter the address in hex (0x26) or as a number (38).' : 'Enter a number.');
+      else if ((p.min !== undefined && v < p.min) || (p.max !== undefined && v > p.max))
+        out.set(
+          key,
+          p.min === undefined ? `At most ${num(p.max!)}.` : p.max === undefined ? `At least ${num(p.min)}.` : `Must be from ${num(p.min)} to ${num(p.max)}.`,
+        );
+    }
+  });
+  const pinName = (key: string) => {
+    const [i, , pin] = key.split('.');
+    return `${comps[Number(i)].id} ${pin.toUpperCase()}`;
+  };
+  for (const [g, keys] of users) {
+    if (keys.length < 2) continue;
+    for (const k of keys) {
+      if (out.has(k)) continue;
+      out.set(k, `GPIO ${g} is also used by ${keys.filter((o) => o !== k).map(pinName).join(', ')}.`);
+    }
+  }
+  return out;
+}
 
 export function NodesView() {
   const nodes = useLive((s) => s.nodes);
@@ -387,6 +448,7 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
       }),
     'danger');
 
+  const problems = drivers ? configProblems(comps, cat) : new Map<string, string>();
   const dismiss = useDismiss(close);
   const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || !!newId;
   return (
@@ -403,7 +465,7 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
           <button className="btn" onClick={dismiss}>
             Cancel
           </button>
-          <button className="btn pri" disabled={busy || !drivers} onClick={send}>
+          <button className="btn pri" disabled={busy || !drivers || problems.size > 0} onClick={send}>
             {busy ? 'Sending…' : 'Send to node'}
           </button>
         </>
@@ -439,20 +501,28 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
                     </button>
                   </div>
                   <div className="pb compedit">
-                    {(desc?.pins ?? []).map((p) => (
-                      <div className="field" key={`pin-${p.name}`}>
-                        <label className="label">{p.name.toUpperCase()} pin</label>
-                        <select value={c.pins[p.name] ?? ''} onChange={(e) => upd(i, (x) => ({ ...x, pins: { ...x.pins, [p.name]: Number(e.target.value) } }))}>
-                          {c.pins[p.name] === undefined ? <option value="">—</option> : null}
-                          {GPIOS.map((g) => (
-                            <option key={g} value={g}>
-                              {g}
-                              {STRAPPING.includes(g) ? ' (strapping)' : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
+                    {(desc?.pins ?? []).map((p) => {
+                      const bad = problems.get(`${i}.pins.${p.name}`);
+                      return (
+                        <div className={`field ${bad ? 'bad' : ''}`} key={`pin-${p.name}`}>
+                          <label className="label">{p.name.toUpperCase()} pin</label>
+                          <select
+                            value={c.pins[p.name] ?? ''}
+                            aria-invalid={!!bad}
+                            onChange={(e) => upd(i, (x) => ({ ...x, pins: { ...x.pins, [p.name]: Number(e.target.value) } }))}
+                          >
+                            {c.pins[p.name] === undefined ? <option value="">—</option> : null}
+                            {GPIOS.map((g) => (
+                              <option key={g} value={g}>
+                                {g}
+                                {inputOnly(g) ? ' (input only)' : STRAPPING.includes(g) ? ' (strapping)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                          {bad ? <span className="hint err-text">{bad}</span> : null}
+                        </div>
+                      );
+                    })}
                     {(desc?.uses ?? []).map((u) => (
                       <div className="field" key={`use-${u.name}`}>
                         <label className="label">{u.name}</label>
@@ -469,7 +539,13 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
                       </div>
                     ))}
                     {(desc?.params ?? []).map((p) => (
-                      <ParamField key={`par-${p.name}`} p={p} value={c.params[p.name]} onChange={(v) => upd(i, (x) => ({ ...x, params: { ...x.params, [p.name]: v } }))} />
+                      <ParamField
+                        key={`par-${p.name}`}
+                        p={p}
+                        value={c.params[p.name]}
+                        problem={problems.get(`${i}.params.${p.name}`)}
+                        onChange={(v) => upd(i, (x) => ({ ...x, params: { ...x.params, [p.name]: v } }))}
+                      />
                     ))}
                     {note ? (
                       <div className="note warn" style={{ gridColumn: '1/-1', fontSize: 14 }}>
@@ -519,14 +595,21 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
             </button>
           </div>
         ) : null}
+        {problems.size ? (
+          <div className="note warn">
+            {problems.size === 1 ? 'One setting is' : `${problems.size} settings are`} marked above: the node would refuse this configuration. Fix{' '}
+            {problems.size === 1 ? 'it' : 'them'} to send it.
+          </div>
+        ) : null}
         {err && drivers ? <div className="note warn">{err}</div> : null}
       </div>
     </Modal>
   );
 }
 
-function ParamField({ p, value, onChange }: { p: ParamDesc; value: unknown; onChange: (v: unknown) => void }) {
+function ParamField({ p, value, problem, onChange }: { p: ParamDesc; value: unknown; problem?: string; onChange: (v: unknown) => void }) {
   const label = p.name.replace(/_/g, ' ');
+  if (p.type === 'int' && isAddress(p.name)) return <AddressField label={label} value={value} problem={problem} onChange={onChange} />;
   if (p.type === 'enum') {
     return (
       <div className="field">
@@ -540,7 +623,7 @@ function ParamField({ p, value, onChange }: { p: ParamDesc; value: unknown; onCh
         >
           {(p.values ?? []).map((v) => (
             <option key={String(v)} value={String(v)}>
-              {String(v)}
+              {isAddress(p.name) && typeof v === 'number' ? addressText(v) : String(v)}
             </option>
           ))}
         </select>
@@ -560,10 +643,11 @@ function ParamField({ p, value, onChange }: { p: ParamDesc; value: unknown; onCh
   }
   if (p.type === 'int' || p.type === 'float') {
     return (
-      <div className="field">
+      <div className={`field ${problem ? 'bad' : ''}`}>
         <label className="label">{label}</label>
         <input
           type="number"
+          aria-invalid={!!problem}
           inputMode="decimal"
           min={p.min}
           max={p.max}
@@ -571,6 +655,7 @@ function ParamField({ p, value, onChange }: { p: ParamDesc; value: unknown; onCh
           value={value === undefined || value === null ? '' : String(value)}
           onChange={(e) => onChange(e.target.value === '' ? p.default : p.type === 'int' ? parseInt(e.target.value, 10) : parseFloat(e.target.value))}
         />
+        {problem ? <span className="hint err-text">{problem}</span> : null}
       </div>
     );
   }
@@ -578,6 +663,30 @@ function ParamField({ p, value, onChange }: { p: ParamDesc; value: unknown; onCh
     <div className="field">
       <label className="label">{label}</label>
       <input value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
+}
+
+/** An I²C address typed as on the datasheet ("0x26") or as a number ("38"). What cannot be
+    read is passed on as text, so the dialog marks it (configProblems) and does not send it. */
+function AddressField({ label, value, problem, onChange }: { label: string; value: unknown; problem?: string; onChange: (v: unknown) => void }) {
+  const [text, setText] = useState(typeof value === 'number' ? hex(value) : String(value ?? ''));
+  const n = parseAddress(text);
+  return (
+    <div className={`field ${problem ? 'bad' : ''}`}>
+      <label className="label">{label}</label>
+      <input
+        className="mono"
+        value={text}
+        placeholder="e.g. 0x26"
+        autoCapitalize="off"
+        aria-invalid={!!problem}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(parseAddress(e.target.value) ?? e.target.value);
+        }}
+      />
+      <span className={`hint ${problem ? 'err-text' : 'muted'}`}>{problem ?? (n !== null ? addressText(n) : '')}</span>
     </div>
   );
 }
