@@ -60,7 +60,7 @@ Every message is an object with a type field `t`:
 | `data` | node → server | Batched samples (see [Data](#data)) |
 | `set` | server → node | Actuator setpoints, fire-and-forget, high rate (see [Actuators](#actuators-and-safety)) |
 | `event` | node → server | Something happened: `ota.progress`, `component.error`, `actuator.failsafe`, `config.applied`, `log` |
-| `state` | node → server | Periodic status snapshot (every 5 s and on change), with each component's state and the effective rate of its input channels (`rates`, Hz), from which the server derives when a channel is stale |
+| `state` | node → server | Periodic status snapshot (every 5 s and on change), with each component's state and the effective rate of its input channels (`rates`, Hz), from which the server derives when a channel is stale, and `safe_mode` while the node is in [safe mode](#safe-mode) |
 
 The node may also send `cmd` to the server in a later version; v1 does not
 need it. Unknown `t` or `op` values are answered with
@@ -94,7 +94,7 @@ need it. Unknown `t` or `op` values are answered with
 }
 ```
 
-* `config` is included only when the node's `config_hash` differs from the server's stored config. The node then validates, stores and applies it, and emits `config.applied` (or an error).
+* `config` is included only when the node's `config_hash` differs from the server's stored config. The node then validates, stores and applies it, and emits `config.applied` (or an error). A node in [safe mode](#safe-mode) reports the hash of the config it has stored but not applied.
 * If `need_catalog` is true, the node follows with an `event` of kind `catalog`, which contains its driver catalogue. The server caches catalogues by `catalog_hash`.
 * Receiving `welcome` is also the node's signal to **confirm a freshly installed OTA image** (see [OTA](#ota-update)).
 
@@ -138,6 +138,36 @@ node stores a copy in NVS.
 
   It warns about strapping pins (0, 2, 5, 12, 15). A rejected config is not applied; the old one keeps running.
 * **Applying** happens without a reboot. Components whose own entry is unchanged keep running (an actuator keeps its output and lease); changed, new and removed ones are restarted or stopped, and so is any component using a restarted one. A new `batch_ms` restarts all of them.
+
+### Safe mode
+
+A node applies its stored config at boot, before it connects. A config that
+crashes the node (in a driver, an interrupt handler, a watchdog) would make it
+reboot for ever, and the server would not send another one, because the
+`config_hash` in `hello` still matches. So the node counts crashes in a row
+(panic and watchdog resets; power-on and deliberate restarts start again from
+0, a brownout leaves the count unchanged). The count clears once the config
+has run 60 s with a session of at least 30 s (or 10 minutes without a server).
+
+After **3 crashes in a row** the node boots in **safe mode**:
+
+* It does not apply the stored config (no components run) but keeps it
+  stored, connects as usual, and adds to every `state`:
+  ```json
+  "safe_mode": { "reason": "3 crashes in a row (panic)", "crashes": 3 }
+  ```
+  The field is absent when the node is not in safe mode.
+* `hello`, `state` and `config.get` report the **stored** config and its
+  hash, so the server sees no difference and does **not** send the same
+  config straight back into the crash. The operator decides what happens.
+* Any config from the server ends safe mode and is applied normally, with
+  the count starting from 0: a `config.set` with a corrected config, a
+  `welcome` with a config that differs (changed on the server meanwhile), or
+  a `config.set` with the **same** config, which a node in safe mode applies
+  although its hash is unchanged (a retry, e.g. after fixing the wiring).
+  `node.reboot` also retries the stored config.
+
+The firmware's details are in [firmware/README.md → Safe mode](../../firmware/README.md#safe-mode).
 
 ### Driver catalogue (self-description)
 

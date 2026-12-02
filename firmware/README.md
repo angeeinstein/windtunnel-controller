@@ -38,7 +38,8 @@ from it and is not committed.
 
 The pure logic in `src/core/` (config validation, catalogue JSON, canonical
 JSON and hash, data batching, ring buffer, failsafe lease, rate limiting,
-sensor decoding, signal generator, message reassembly, JSON size limits)
+sensor decoding, signal generator, message reassembly, JSON size limits,
+the boot-loop guard's crash count)
 builds with the system `g++`:
 
 ```sh
@@ -130,11 +131,12 @@ DevKitC's blue LED) and the board name reported in `hello`.
 ```
 src/main.cpp        start-up order
 src/core/           pure C++ (host-tested): catalogue, config validation, canonical JSON,
-                    sha256, batch encoder, sample ring, lease/rate limit, codecs, sim generator
+                    sha256, batch encoder, sample ring, lease/rate limit, codecs, sim generator,
+                    boot_guard (crash count, when to boot in safe mode)
 src/app/            ESP-IDF modules: link (WebSocket, discovery, session), commands, net (WiFi,
                     mDNS), timesync (SNTP), config_service, components (component layer,
                     acq_poll), actuate, sampler (link_tx), ota, node_status (LED, state),
-                    logfwd, prov, store, device
+                    safe_mode (boot-loop guard), logfwd, prov, store, device
 src/drivers/        driver interface, registry and one file per driver
 test_host/          host unit tests
 ```
@@ -143,7 +145,8 @@ Tasks: WiFi/lwIP/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
 events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
 (polled drivers) and `actuate` (100 Hz) on core 1. All long-running tasks are
 watched by the task watchdog (10 s, reboot on hang). Every hardware wait has
-a timeout.
+a timeout. A config that keeps crashing the node is stopped by the boot-loop
+guard ([Safe mode](#safe-mode)).
 
 ## Protocol notes for the backend
 
@@ -173,7 +176,9 @@ should match them.
 
 As in the spec, with these details:
 
-* `config_hash` is `null` when the node has no (valid) config.
+* `config_hash` is `null` when the node has no (valid) config. In
+  [safe mode](#safe-mode) it is the hash of the stored config, which is not
+  running.
 * `fw.build` is the compile time as `YYYY-MM-DDTHH:MM:SSZ`; `fw.idf` e.g.
   `"v5.5.3"`; `fw.partition` `"ota_0"`/`"ota_1"`.
 * `hw.rev` is the chip's major revision (3 for ESP32 v3.x); `hw.board` comes
@@ -196,7 +201,7 @@ As in the spec, with these details:
   `config.set` also marks the node adopted for the rest of the connection, so
   adoption does not need a reconnect.
 * `need_catalog: true` → event `catalog` (below), before the config is applied.
-* `config` (object or null) → validate, apply, store, then event
+* `config` (object or null) → validate, store, apply, then event
   `config.applied`. `welcome` also confirms a pending OTA image.
 * `seq` of `data` restarts at 0 after each `welcome`, and samples acquired
   before it are discarded.
@@ -252,7 +257,19 @@ start), `active`, `failsafe`. `rates` gives the rate in Hz that each input
 channel is guaranteed to send at, as configured (HX711: `rate_hz / avg`;
 gpio_in: `1000 / report_ms`, changes come in addition); the server judges a
 channel stale only after about three missed samples plus one batch. `problem` is true on any component error or
-active failsafe (the LED then shows short-long).
+active failsafe, and in safe mode (the LED then shows short-long).
+
+`safe_mode` is present only while the node is in [safe mode](#safe-mode)
+(absent otherwise):
+
+```json
+"safe_mode":{"reason":"3 crashes in a row (panic)","crashes":3}
+```
+
+`reason` is plain words for the UI: the number of crashes in a row and the
+kinds seen among them (`panic`, `task watchdog`, `interrupt watchdog`,
+`watchdog`), e.g. `"4 crashes in a row (panic, task watchdog)"`. `crashes` is
+the count (3 or more). `components` is then `{}`.
 
 ### Config and config_hash
 
@@ -302,12 +319,55 @@ active failsafe (the LED then shows short-long).
   a component that changed or `batch_ms` changed. The others are stopped
   (users before buses) and configured anew (buses first). A stopped
   component's pins are left floating, with no pull resistors. A config whose
-  hash equals the running one is not re-applied (`changed: false`). If a stored config no longer
+  hash equals the running one is not re-applied (`changed: false`), except
+  in safe mode (below). A valid config is stored before it is applied, so
+  one that crashes the node while it is being applied is the one it boots
+  with, and the boot-loop guard catches it. If a stored config no longer
   validates after a firmware update, the node reports `config_hash: null`, so
   the server sends it again and sees the errors.
 * A component that validates but fails in hardware (sensor missing) is still
   part of the applied config: it shows `state: error` and its channels send
   `null` samples with a status.
+
+### Safe mode
+
+The node applies its stored config at boot, before WiFi. A config that
+crashes the node later (a driver, an interrupt handler, a stack overflow, a
+watchdog) would make it reboot for ever, and the server would never send
+another one, because the hash still matches. So the node counts crashes in
+a row, in RTC memory that survives a reset (checked with a magic value, so
+the garbage after power-on reads as 0):
+
+| Reset (`reset_reason`) | Count |
+|---|---|
+| `panic` (exception, abort, stack overflow), `int_wdt`, `task_wdt`, `wdt` | + 1 |
+| `poweron` (also the EN button and esptool), `software` (OTA, `node.reboot`, `node.factory_reset`), `deepsleep` | back to 0 |
+| `brownout` and anything else | unchanged: a weak supply says nothing about the config |
+
+The count goes back to 0 once the config has run **60 s with a session to
+the server that has lasted at least 30 s** (so a crash that only shows once
+data flows is still counted), or 10 minutes without a server; and whenever
+a config from the server is applied.
+
+After **3 crashes in a row** the node boots in safe mode:
+
+* The stored config is **not applied** (no components, no outputs driven)
+  and **stays in NVS** unchanged.
+* The node connects as usual and reports `state.safe_mode`; `problem` is
+  true and the LED shows short-long.
+* `hello`, `state` and `config.get` report the **stored** config and its
+  hash. The server therefore sees the hash it expects and does not send the
+  same config straight back into the crash.
+* Safe mode ends when a config from the server is applied: `config.set`
+  with a changed config (the operator fixes it on the Nodes screen), a
+  `welcome` that carries a different config (it was changed on the server
+  meanwhile), or `config.set` with the **same** config (the operator retries
+  it, e.g. after fixing the wiring; it is applied although its hash is the
+  same, `changed: true`). The count then starts from 0, so a config that
+  still crashes brings the node back to safe mode after 3 more crashes.
+* A restart (`node.reboot`, power cycle) also leaves safe mode and retries
+  the stored config. A crash while in safe mode (not caused by the config)
+  keeps it in safe mode and counts on.
 
 ### Catalogue
 
@@ -437,7 +497,7 @@ the old network.
 | Short flash every 2 s | Connected, adopted, running |
 | Solid | Connected, not adopted |
 | Rapid flash (50/50 ms) | `node.identify` |
-| Short-long | Component error or failsafe active |
+| Short-long | Component error, failsafe active, or safe mode |
 
 ## Drivers
 
@@ -484,4 +544,7 @@ error with DOUT held low, pins floating after a component is removed, a servo
 that keeps driving while another component's config changes, SDP810/811
 readout on both addresses, servo pulses on a scope, ADC calibration values,
 OTA download + rollback (power-cycle a pending image without a server),
-`wifi.set` revert, and SNTP against chrony on the Pi.
+`wifi.set` revert, SNTP against chrony on the Pi, and safe mode (that the
+crash count survives panic and watchdog resets, that `esp_reset_reason()`
+reports them as expected, and that a stored config which crashes the node
+leads to safe mode after 3 crashes).
