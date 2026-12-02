@@ -382,6 +382,7 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
         resid = [p - sum(k * s**i for i, k in enumerate(coeffs)) for s, p in pts]
         cal = asdict(c.deriver.air_cal)
         cal.update({"coeffs": coeffs, "points": body.points, "reference": body.reference or cal["reference"],
+                    "calibrated": _today(),
                     "tubing": body.tubing or cal["tubing"], "note": body.note or "Calibrated in the UI"})
         c.deriver.save_calibration("airspeed", cal)
         return {"coeffs": coeffs, "residuals": resid}
@@ -399,8 +400,14 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
     k = (n * sxy - sx * sy) / den
     cal["cells"][body.cell]["k"] = k
     cal["method"] = f"{n}-point weights, {body.note}".strip(", ")
+    cal["calibrated"] = _today()
     c.deriver.save_calibration("balance", cal)
     return {"k": k}
+
+
+def _today() -> str:
+    from datetime import datetime
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
 # ---------------------------------------------------------------- sequences
@@ -652,8 +659,10 @@ async def repair(c: Core = Depends(core)) -> dict:
 
 
 @router.get("/system/network")
-async def network(c: Core = Depends(core)) -> dict:
-    ap = await _agent(c, "ap.get")
+async def network(request: Request, c: Core = Depends(core)) -> dict:
+    ap = dict(await _agent(c, "ap.get"))
+    if c.auth.valid(request.cookies.get("wt_admin")):
+        ap["psk"] = c.ap_credentials()[1]
     up = await _agent(c, "uplink.status")
     return {"ap": ap, "uplink": up, "clients": [n for n in c.hub.summary() if n["online"]]}
 
@@ -844,7 +853,7 @@ async def unlock(body: PinBody, response: Response, c: Core = Depends(core)) -> 
     except PermissionError as e:
         raise fail(429, "too_many", str(e)) from e
     if not token:
-        raise fail(403, "wrong_pin", "Wrong PIN. Try again.")
+        raise fail(401, "wrong_pin", "Wrong PIN. Try again.")
     response.set_cookie("wt_admin", token, httponly=True, samesite="strict", max_age=24 * 3600)
     return {"remaining": c.auth.remaining(token)}
 

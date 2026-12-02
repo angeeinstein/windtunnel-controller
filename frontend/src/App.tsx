@@ -9,6 +9,7 @@ import { connection } from './store/connection';
 import { useLive } from './store/live';
 import { lockAdmin, requireAdmin } from './ui/dialogs';
 import { Overlays } from './ui/Overlays';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import { toast } from './ui/overlay-store';
 import { TunnelView } from './views/Tunnel';
 import { DataView } from './views/Data';
@@ -194,7 +195,9 @@ export function App() {
         <Nav cur={name} />
         <main id="view">
           {ready ? (
-            <View key={`${name}|${vu}|${dec}`} />
+            <ErrorBoundary key={name}>
+              <View key={`${name}|${vu}|${dec}`} />
+            </ErrorBoundary>
           ) : (
             <div className="page">
               <p className="muted">Connecting to the tunnel computer…</p>

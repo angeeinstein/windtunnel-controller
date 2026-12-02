@@ -148,7 +148,7 @@ export function SequencesView() {
                 <Profile steps={shown.steps} status={act} />
                 <div className="steplist">
                   {shown.steps.map((st, i) => (
-                    <div key={i} className={`st ${act && act.index === i ? 'cur' : ''}`}>
+                    <div key={i} className={`st ${act && act.index === i ? "cur" : ""} ${edit ? "ed" : ""}`}>
                       <span className="num muted">{i + 1}</span>
                       {edit ? (
                         <StepEditor

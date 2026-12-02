@@ -235,3 +235,8 @@ a{color:var(--accent)}
 }
 .nodegrid{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:20px}
 @media (max-width:700px){.nodegrid{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:900px){
+  .modal.wide .series-pick{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;flex:none}
+  .modal.wide .series-pick label{flex:none}
+}
+.steplist .st.ed{grid-template-columns:28px auto minmax(0,1fr) auto}

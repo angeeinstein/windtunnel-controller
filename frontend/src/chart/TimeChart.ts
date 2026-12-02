@@ -332,7 +332,8 @@ export class TimeChart {
     const ser = this.series.map((s) => ({ s, data: seriesStore.get(s.key), col: C[s.color] ?? cssVar(s.color) }));
     const units = [...new Set(ser.map((x) => x.s.unit))];
     this.L = 52;
-    this.R = units.length > 1 ? 52 : 14;
+    // one extra axis (labels + unit) per further unit on the right
+    this.R = units.length > 1 ? 52 * (units.length - 1) : 14;
     const T = 10;
     const B = 26;
     const pw = w - this.L - this.R;
@@ -374,7 +375,8 @@ export class TimeChart {
     // grid + y labels
     ctx.font = '12px Barlow, system-ui, sans-serif';
     ctx.textBaseline = 'middle';
-    units.slice(0, 2).forEach((u) => {
+    units.forEach((u, ui) => {
+      const rx = w - this.R + 6 + (ui - 1) * 52; // left edge of this right axis
       const A = ax[u];
       ctx.lineWidth = 1;
       for (let v = Math.ceil(A.mn / A.step) * A.step; v <= A.mx + 1e-9; v += A.step) {
@@ -388,19 +390,18 @@ export class TimeChart {
         }
         ctx.fillStyle = muted;
         ctx.textAlign = A.side === 'l' ? 'right' : 'left';
-        ctx.fillText(fmtY(v, A.step, this.decimal), A.side === 'l' ? this.L - 6 : w - this.R + 6, y);
+        ctx.fillText(fmtY(v, A.step, this.decimal), A.side === 'l' ? this.L - 6 : rx, y);
       }
       ctx.save();
       ctx.fillStyle = muted;
       ctx.textAlign = 'center';
       ctx.font = '600 11px Barlow, system-ui';
-      const x = A.side === 'l' ? 10 : w - 8;
+      const x = A.side === 'l' ? 10 : rx + 38;
       ctx.translate(x, T + ph / 2);
       ctx.rotate(-Math.PI / 2);
-      ctx.fillText(units.length > 2 && A.side === 'r' ? units.slice(1).join(' · ') : u || '–', 0, 0);
+      ctx.fillText(u || '–', 0, 0);
       ctx.restore();
     });
-    for (const u of units.slice(2)) ax[u].side = 'r';
     // x ticks
     const tstep = STEPS.find((s) => pw / (this.span / s) >= 90) ?? 21600;
     ctx.textAlign = 'center';
@@ -441,16 +442,34 @@ export class TimeChart {
       let cmax = 0;
       let last = 0;
       let lastT = -Infinity;
+      // Per pixel column: the min..max range as a filled bar (cheap to rasterise, even in
+      // software), and one line through the columns. A stroked zig-zag over every column's
+      // min and max looks the same but costs ~20x more to rasterise with a 1.6 px pen.
+      const lw = ctx.lineWidth;
+      let segs = 0;
+      ctx.fillStyle = x.col;
       const flush = () => {
         if (col < 0) return;
         const xx = col + 0.5;
+        const yl = Y(last);
         if (!pen) {
-          ctx.moveTo(xx, Y(cmin));
+          ctx.moveTo(xx, yl);
           pen = true;
+          segs = 0;
+        } else {
+          ctx.lineTo(xx, yl);
+          // Short sub-paths: a software rasteriser strokes many small paths much faster than
+          // one long self-overlapping one.
+          if (!x.s.dashed && ++segs >= 24) {
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(xx, yl);
+            segs = 0;
+          }
         }
-        ctx.lineTo(xx, Y(cmin));
-        if (cmax !== cmin) ctx.lineTo(xx, Y(cmax));
-        ctx.lineTo(xx, Y(last));
+        const y0 = Y(cmax);
+        const y1 = Y(cmin);
+        if (y1 - y0 > 1) ctx.fillRect(xx - lw / 2, y0 - lw / 2, lw, y1 - y0 + lw);
       };
       const pad = this.span * 0.02;
       for (const b of x.data.blocks as Block[]) {

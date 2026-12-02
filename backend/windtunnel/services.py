@@ -202,7 +202,8 @@ class SequenceRunner:
             self.control.start("airspeed")
         self.active, self.idx, self.t_in, self.paused = seq, 0, 0.0, False
         self.control.sequence_owner = seq["name"]
-        self.runs.start(f"Program · {seq['name']}", meta={"sequence": seq["name"]})
+        run = self.runs.start(f"Program · {seq['name']}", meta={"sequence": seq["name"]})
+        self.events("run.started", {"id": run["id"], "name": run["name"]})
         self._step_event()
 
     def _step_event(self) -> None:

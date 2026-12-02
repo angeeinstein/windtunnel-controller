@@ -30,6 +30,11 @@ useLive.subscribe((s, p) => {
 
 connection.start();
 
+if (import.meta.env.DEV) {
+  // for performance checks from the browser console / Playwright in development
+  void import('./store/series').then((m) => ((window as unknown as Record<string, unknown>).__wtSeries = m.seriesStore));
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

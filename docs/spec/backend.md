@@ -246,14 +246,14 @@ otherwise.
 | Area | Endpoints |
 |---|---|
 | Control | `POST /api/control/start {mode}` · `POST /api/control/stop` · `PUT /api/control/target {airspeed \| fan}` · `PUT /api/control/mode {mode}` · 🔒 `GET/PUT /api/control/settings` |
-| Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/{id}/end` · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
+| Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/end` (ends the open run) · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
 | Data | `GET /api/history` · `GET /api/channels` · `GET /api/storage` |
-| Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, channels, raw, iso_time, decimal}` → job · `GET /api/export/preview` |
+| Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, channels, raw, iso_time, decimal}` → job · `POST /api/export/preview` (same body as export) |
 | Constants & formulas | `GET/PATCH /api/constants` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
 | Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` · 🔒 `POST /api/calibrations` (from captured points) · `POST /api/calibration/capture {kind}` |
 | Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
 | Nodes | `GET /api/nodes` · `POST /api/nodes/{id}/identify` · `POST /api/nodes/{id}/action {component, action}` · 🔒 `POST /api/nodes/{id}/adopt` · 🔒 `PUT /api/nodes/{id}/config` · 🔒 `POST /api/nodes/{id}/reboot` · 🔒 `POST /api/nodes/ota {ids}` · 🔒 `GET /api/serial-ports` · 🔒 `POST /api/nodes/flash {port}` |
-| System | `GET /api/system` · 🔒 `POST /api/system/update/check` · 🔒 `POST /api/system/update/install` · 🔒 `POST /api/system/rollback` · 🔒 `POST /api/system/repair` · 🔒 `GET/PUT /api/system/network` · 🔒 `PUT /api/system/time` · 🔒 `POST /api/system/power {restart \| shutdown}` · `GET/PUT /api/display` |
+| System | `GET /api/system` · 🔒 `POST /api/system/update/check` · 🔒 `POST /api/system/update/install` · 🔒 `POST /api/system/rollback` · 🔒 `POST /api/system/repair` · `GET /api/system/network` (AP passphrase only with admin) · 🔒 `PUT /api/system/ap` · 🔒 `POST /api/system/ap/confirm` · 🔒 `POST /api/system/uplink` · 🔒 `DELETE /api/system/uplink/{ssid}` · 🔒 `PUT /api/system/time` · 🔒 `POST /api/system/power {restart \| shutdown}` · `GET/PUT /api/display` |
 | Auth | `POST /api/auth/unlock {pin}` · `POST /api/auth/lock` · 🔒 `PUT /api/auth/pin` |
 | Jobs | `GET /api/jobs` · `GET /api/jobs/{id}` (progress and log also arrive as WebSocket events) |
 

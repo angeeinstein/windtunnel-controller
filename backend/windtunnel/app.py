@@ -33,6 +33,7 @@ from .system import AgentClient, AgentError, SimulatedAgent
 from .ui_hub import UiHub
 
 log = logging.getLogger("windtunnel")
+SIM_BY_DEVICE = {"wt-5e1f000a0a01": "aoa"}
 SIM_NAMES = {"pitot": ("Pitot", "pitot"), "balance": ("Force balance", "balance"), "aoa": ("AoA servo", "aoa")}
 
 
@@ -197,6 +198,10 @@ class Core:
                 self.tasks.append(loop.create_task(node.run()))
 
             self.sim_spawn = spawn
+            for did, row in self.hub.node_rows().items():
+                kind = SIM_BY_DEVICE.get(did)
+                if kind and row.get("template") == kind:
+                    spawn(kind)
 
     async def stop(self) -> None:
         self.control.stop("shutdown")

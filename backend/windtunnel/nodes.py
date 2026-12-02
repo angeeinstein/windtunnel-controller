@@ -165,7 +165,7 @@ class NodeHub:
             "ip": (s.ws.client.host if s and s.ws.client else None), "rssi": st.get("rssi"),
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
             "simulated": bool(s.hello.get("simulated")) if s else False,
-            "components": comps, "last_seen": r.get("last_seen"), "ota": s.ota if s else None,
+            "components": comps, "config": r.get("config"), "last_seen": r.get("last_seen"), "ota": s.ota if s else None,
             "drops": s.drops if s else 0,
         }
 

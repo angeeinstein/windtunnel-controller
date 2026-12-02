@@ -37,7 +37,7 @@ def test_start_airspeed_requires_reading(client):
 
 def test_admin_pin_flow(client):
     assert client.put("/api/control/settings", json={"kp": 2}).status_code == 403
-    assert client.post("/api/auth/unlock", json={"pin": "9999"}).status_code == 403
+    assert client.post("/api/auth/unlock", json={"pin": "9999"}).status_code == 401
     r = client.post("/api/auth/unlock", json={"pin": "1234"})
     assert r.status_code == 200 and r.json()["remaining"] > 500
     assert client.put("/api/control/settings", json={"kp": 2}).json()["kp"] == 2

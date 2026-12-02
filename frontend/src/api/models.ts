@@ -114,6 +114,7 @@ export interface NodeSummary {
   time_synced?: boolean | null;
   simulated: boolean;
   components: NodeComponent[];
+  config?: { schema?: number; batch_ms?: number; components?: unknown[] } | null;
   last_seen?: number | null;
   ota?: { percent: number | null; state: string } | null;
   drops?: number;

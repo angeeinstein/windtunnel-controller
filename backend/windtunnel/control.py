@@ -318,6 +318,7 @@ class ControlService:
             "state": self.ctl.state if self.mode == "airspeed" else ("manual" if self.mode == "manual" else "stopped"),
             "steady_for": round(self.ctl.steady_for, 1), "alarm": self.alarm, "max_airspeed": self.cfg.max_airspeed,
             "ramp": self.cfg.ramp, "sequence": self.sequence_owner, "started_at": self.started_at,
+            "preferred_mode": self.db.get_setting("preferred_mode", "airspeed"),
         }
 
     def tick(self, dt: float) -> None:

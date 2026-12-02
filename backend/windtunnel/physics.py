@@ -23,6 +23,7 @@ class AirspeedCalibration:
     reference: str = "PCE-PDA handheld with its own Prandtl tube, side by side"
     tubing: str = "Legacy setup"
     note: str = "Imported from the legacy calibration spreadsheet"
+    calibrated: str = "Legacy spreadsheet (date unknown)"
 
     def dp(self, s: float) -> float:
         x = s - self.zero_offset
@@ -87,6 +88,7 @@ class BalanceCalibration:
     drag_cells: list[str] = field(default_factory=lambda: ["drag"])
     lever_m: float = 0.08  # distance between the two lift cells
     method: str = "Factors from the legacy balance; recalibrate with known weights"
+    calibrated: str = "Legacy balance factors (date unknown)"
 
     def force(self, cell: str, raw: float) -> float:
         c = self.cells[cell]

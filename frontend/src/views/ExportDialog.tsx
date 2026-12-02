@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { ExportPreview, ExportResult, Run, UsbDevice } from '../api/models';
 import { Icon } from '../lib/icons';
-import { fmt, time } from '../lib/format';
+import { bytes, time } from '../lib/format';
 import { useLive } from '../store/live';
 import { keypad } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
@@ -128,7 +128,7 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
   };
 
   const prevText = prev
-    ? `${prev.text.replace(/\n+$/, '')}\n… ${prev.rows.toLocaleString('en')} rows · ${prev.columns} columns · about ${fmt(prev.bytes / 1e6, 1)} MB`
+    ? `${prev.text.replace(/\n+$/, '')}\n… ${prev.rows.toLocaleString('en')} rows · ${prev.columns} columns · about ${bytes(prev.bytes)}`
     : prevErr || 'Loading preview…';
 
   const modes: [Mode, string][] = [

@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
 import { closeTop, useOverlays } from './overlay-store';
+import { ErrorBoundary } from './ErrorBoundary';
+import { Modal } from './Modal';
 
 /** Renders the open dialogs and the toasts. */
 export function Overlays() {
@@ -39,5 +41,16 @@ function OverlayEntry({ id }: { id: number }) {
     useOverlays.setState({ stack: st.stack.filter((e) => e.id !== id) });
     entry.onClose?.();
   };
-  return <>{entry.render(close)}</>;
+  return (
+    <ErrorBoundary
+      fallback={(err) => (
+        <Modal title="Something went wrong" close={close}>
+          <p style={{ margin: 0 }}>This dialog ran into a problem. Close it and try again.</p>
+          <div className="mono muted">{err.message}</div>
+        </Modal>
+      )}
+    >
+      {entry.render(close)}
+    </ErrorBoundary>
+  );
 }

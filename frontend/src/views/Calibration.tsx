@@ -66,6 +66,8 @@ export function CalibrationView() {
   const A = cal.airspeed;
   const B = cal.balance;
   const created = (kind: string) => {
+    const data = (kind === 'airspeed' ? A : B) as { calibrated?: string };
+    if (data.calibrated) return data.calibrated;
     const h = cal.history.find((x) => x.kind === kind && x.active);
     return h ? dateTime(h.created / 1e6) : '—';
   };

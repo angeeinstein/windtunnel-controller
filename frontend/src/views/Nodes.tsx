@@ -24,7 +24,7 @@ const pinsText = (c: NodeComponent) => {
 const paramText = (k: string, v: unknown): string => {
   if (typeof v === 'boolean') return `${k.replace(/_/g, ' ')} ${v ? 'on' : 'off'}`;
   if (k.endsWith('_hz') && typeof v === 'number') return v >= 1000 ? `${fmt(v / 1000, 0)} kHz` : `${v} Hz`;
-  const m = /^(.*)_(us|ms|s|deg|deg_s)$/.exec(k);
+  const m = /^(.*)_(deg_s|us|ms|deg|s)$/.exec(k);
   if (m && typeof v === 'number') return `${m[1].replace(/_/g, ' ')} ${v} ${{ us: 'µs', ms: 'ms', s: 's', deg: '°', deg_s: '°/s' }[m[2]]}`;
   return `${k.replace(/_/g, ' ')} ${String(v)}`;
 };
@@ -250,7 +250,8 @@ function JobLog({ job }: { job: Job | null }) {
 }
 
 function OtaDialog({ close, ids, info }: { close: Close; ids: string[]; info: NodesResponse }) {
-  const nodes = useLive((s) => s.nodes.filter((n) => ids.includes(n.device_id)));
+  const allNodes = useLive((s) => s.nodes);
+  const nodes = allNodes.filter((n) => ids.includes(n.device_id));
   const jobs = useLive((s) => s.jobs);
   const [jobId, setJobId] = useState<string | null>(null);
   const job = jobId ? jobs[jobId] : null;
@@ -355,7 +356,7 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
           if (c.failsafe) out.failsafe = c.failsafe;
           return out;
         });
-        await api.put('/api/nodes/{device_id}/config', { path: { device_id: n.device_id }, body: { config: { schema: 1, batch_ms: 100, components } } });
+        await api.put('/api/nodes/{device_id}/config', { path: { device_id: n.device_id }, body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } } });
         close();
         onDone();
         toast(`${name}: configuration checked and applied`);
