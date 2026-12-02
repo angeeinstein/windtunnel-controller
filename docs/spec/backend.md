@@ -212,7 +212,7 @@ needs no new control paths.
   * the WebSocket endpoint `/api/nodes/ws`, the `hello`/`welcome` handshake and the token check;
   * adoption, config push by hash, the catalogue cache, command request/replies with timeouts, and data intake into the ChannelStore.
 * **Templates** live in the repo as YAML (pitot node, force-balance node, AoA servo node) and are applied at adoption.
-* **OTA:** firmware images come from `/var/lib/windtunnel/firmware/` and are served at `/firmware/`. The hub orchestrates the updates (one node at a time by default) and reports progress as jobs.
+* **OTA:** firmware images come from `/var/lib/windtunnel-firmware/` (root's own folder; the backend only reads it) and are served at `/firmware/`. The hub orchestrates the updates (one node at a time by default) and reports progress as jobs.
 * **Flashing over USB** is done by the agent (`serial.flash`): the backend generates the provisioning NVS image and the agent runs esptool.
 * Node and component status (online, RSSI, firmware, errors) is part of the live state.
 

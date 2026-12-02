@@ -172,9 +172,11 @@ active before the last update and applies it. The checkout is then not on a bran
 * `./windtunnel update` returns to the newest version of the branch;
 * `./windtunnel rollback` again returns to where the rollback started.
 
-Rolling back changes the software only. Recorded data stays; if the newer version
-had already changed the database layout, the older one may not read it (see the
-backend's migration notes). Older node firmware versions are kept in
+Rolling back changes the software only. Recorded data stays. If the newer version
+had already changed the database layout, the older backend refuses to start on it
+rather than write into a layout it does not know: the System screen is then not
+reachable, `./windtunnel logs` says so, and `./windtunnel update` brings the newer
+version back. Older node firmware versions are kept in
 `/var/lib/windtunnel-firmware/`, so the nodes can be rolled back from the UI too.
 
 ## The agent
