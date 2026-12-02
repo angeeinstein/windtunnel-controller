@@ -244,6 +244,10 @@ class JobTest(AgentTest):
             # flock and its sleep (which holds the lock too).
             os.killpg(holder.pid, 9)
             holder.wait()
+        # The sleep child holds the lock as well and may exit a moment after flock: wait for it.
+        deadline = time.time() + 5
+        while agent.cli_busy() and time.time() < deadline:
+            time.sleep(0.05)
         self.assertFalse(agent.cli_busy())
 
     def test_cli_jobs_need_the_cli(self):
