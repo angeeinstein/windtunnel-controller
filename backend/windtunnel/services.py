@@ -262,10 +262,12 @@ class SequenceRunner:
         return step["v"]
 
     def tick(self, dt: float) -> None:
-        if not self.active or self.paused:
+        if not self.active:
             return
-        if self.control.mode != "airspeed":
+        if self.control.mode != "airspeed":  # also while paused: the program has been left
             self.stop()
+            return
+        if self.paused:
             return
         step = self.active["steps"][self.idx]
         self.t_in += dt

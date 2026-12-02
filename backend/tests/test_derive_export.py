@@ -348,3 +348,18 @@ def test_component_ids_are_usable_in_formulas():
     assert check_config({"components": [{"id": "load-cell", "driver": "hx711"}]}, CATALOG)
     assert check_config({"components": [{"id": "load_cell", "driver": "hx711"}]}, CATALOG) == []
     assert Formula("balance.load_cell.raw / 20850").names == ["balance.load_cell.raw"]
+
+
+def test_paused_program_ends_when_leaving_airspeed_mode(tmp_path: Path):
+    """Pause, then switch to fan power: the program and its run end (Codex P2)."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    core.store.add("airspeed", [(now_us(), 0.0, 0)])
+    seq = core.sequences.save(None, {"name": "P", "steps": [{"type": "hold", "v": 5, "dur": 60}]})
+    core.sequences.start(seq["id"])
+    core.sequences.pause(True)
+    core.control.set_mode("manual")
+    core.sequences.tick(0.1)
+    assert core.sequences.active is None and core.runs.open_run() is None
