@@ -42,6 +42,8 @@ SCHEMA = [
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
+    # Incremental auto-vacuum (retention gives pages back) must be chosen before WAL mode and tables.
+    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -51,6 +53,13 @@ def connect(path: Path) -> sqlite3.Connection:
 
 def migrate(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version and conn.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+        # A database made without incremental auto-vacuum is converted once. VACUUM can only
+        # change the setting outside WAL mode.
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA journal_mode=WAL")
     for i, script in enumerate(SCHEMA[version:], start=version + 1):
         conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
 
@@ -227,11 +236,22 @@ class SampleWriter(threading.Thread):
         except sqlite3.Error:
             conn.execute("ROLLBACK")
 
+    @staticmethod
+    def reusable_bytes(conn: sqlite3.Connection) -> int:
+        """Pages SQLite has free inside the file: new samples reuse them before the file grows."""
+        return conn.execute("PRAGMA freelist_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
+
+    @staticmethod
+    def release_space(conn: sqlite3.Connection) -> None:
+        conn.execute("PRAGMA incremental_vacuum").fetchall()  # one page per step: run it to the end
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def retention(self, conn: sqlite3.Connection) -> int:
+        """Delete the oldest day of samples while free space (disk + reusable pages) is below min_free."""
         deleted = 0
         for _ in range(50):
             du = shutil.disk_usage(self.path.parent)
-            if du.free / du.total >= self.min_free:
+            if (du.free + self.reusable_bytes(conn)) / du.total >= self.min_free:
                 break
             row = conn.execute("SELECT MIN(t) FROM samples").fetchone()
             if not row or row[0] is None:
@@ -245,4 +265,5 @@ class SampleWriter(threading.Thread):
                          (now_us(), "recorder.retention", json.dumps({"deleted": cur.rowcount, "before": cutoff})))
             if cur.rowcount == 0:
                 break
+            self.release_space(conn)
         return deleted
