@@ -707,15 +707,6 @@ class ApBody(BaseModel):
     channel: int = Field(6, ge=1, le=13)
 
 
-async def _nodes_wifi(c: Core, ssid: str, psk: str) -> None:
-    """Stage credentials on every connected node (each reverts by itself if it cannot reconnect)."""
-    for did in list(c.hub.sessions):
-        try:
-            await c.hub.command(did, "wifi.set", {"ssid": ssid, "psk": psk, "server": AP_ADDRESS})
-        except NodeError:
-            pass
-
-
 @router.put("/system/ap", dependencies=ADMIN)
 async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
     """Change the AP. The agent reverts it after `revert_in` s unless confirmed; nodes commit new
@@ -728,33 +719,21 @@ async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
                                 "Keep it, or wait until the old settings are back.")
     if (old_ssid, old_psk, int(old.get("channel", 0))) == (body.ssid, body.psk, body.channel):
         return {"changed": False}
-    await _nodes_wifi(c, body.ssid, body.psk)
+    await c.nodes_wifi(body.ssid, body.psk)
     try:
         res = await _agent(c, "ap.set", body.model_dump())
     except HTTPException:
-        await _nodes_wifi(c, old_ssid, old_psk)  # refused: the nodes keep the network they are on
+        await c.nodes_wifi(old_ssid, old_psk)  # refused: the nodes keep the network they are on
         raise
-    if c.ap_revert_task:
-        c.ap_revert_task.cancel()
-        c.ap_revert_task = None
     if res.get("changed", True) and old_psk:
-        revert_in = float(res.get("revert_in", 180))
-
-        async def restore_nodes() -> None:
-            await asyncio.sleep(max(5.0, revert_in - 15.0))
-            await _nodes_wifi(c, old_ssid, old_psk)
-            c.db.event("ap.unconfirmed", {"restored_nodes_to": old_ssid})
-
-        c.ap_revert_task = asyncio.get_running_loop().create_task(restore_nodes())
+        c.schedule_node_restore(old_ssid, old_psk, time.time() + float(res.get("revert_in", 180)))
     return res
 
 
 @router.post("/system/ap/confirm", dependencies=ADMIN)
 async def confirm_ap(c: Core = Depends(core)) -> dict:
     res = await _agent(c, "ap.confirm")
-    if c.ap_revert_task:
-        c.ap_revert_task.cancel()
-        c.ap_revert_task = None
+    c.cancel_node_restore()
     return res
 
 

@@ -25,7 +25,7 @@ from .config import AP_ADDRESS, Settings, load_settings
 from .control import ControlService, PwmSysfs, SimulatedFan
 from .db import Database, SampleWriter
 from .derive import Deriver
-from .nodes import NodeHub
+from .nodes import NodeError, NodeHub
 from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
 from .sim.nodes import SimNode, make_nodes
 from .sim.plant import Plant
@@ -84,7 +84,7 @@ class Core:
         self.sim_nodes: list[SimNode] = []
         self.sim_spawn: Callable[[str], None] | None = None
         self.tasks: list[asyncio.Task] = []
-        self.ap_revert_task: asyncio.Task | None = None
+        self.ap_restore_task: asyncio.Task | None = None
         self._fw_cache: tuple[float, dict] = (0.0, {})
 
     # --- info ------------------------------------------------------------------------------
@@ -179,6 +179,34 @@ class Core:
                     self.flags[key] = [] if key == "usb" else None
             await asyncio.sleep(10)
 
+    # --- access point change: the nodes follow it, and are given the old network back in time ---
+    async def nodes_wifi(self, ssid: str, psk: str) -> None:
+        """Stage credentials on every connected node (each reverts by itself if it cannot reconnect)."""
+        for did in list(self.hub.sessions):
+            with contextlib.suppress(NodeError):
+                await self.hub.command(did, "wifi.set", {"ssid": ssid, "psk": psk, "server": AP_ADDRESS})
+
+    def schedule_node_restore(self, ssid: str, psk: str, deadline: float) -> None:
+        """The agent puts the old AP back at `deadline` (wall time) unless the change is confirmed;
+        nodes commit new credentials as soon as they reconnect, so 15 s before that they are given
+        the old ones back. Stored in the database, so a backend restart in between keeps the plan."""
+        self.cancel_node_restore()
+        self.db.set_setting("ap_rollback", {"ssid": ssid, "psk": psk, "deadline": deadline})
+
+        async def restore() -> None:
+            await asyncio.sleep(max(0.0, deadline - 15.0 - time.time()))
+            await self.nodes_wifi(ssid, psk)
+            self.db.event("ap.unconfirmed", {"restored_nodes_to": ssid})
+            self.db.set_setting("ap_rollback", None)
+
+        self.ap_restore_task = asyncio.get_running_loop().create_task(restore())
+
+    def cancel_node_restore(self) -> None:
+        if self.ap_restore_task:
+            self.ap_restore_task.cancel()
+            self.ap_restore_task = None
+        self.db.set_setting("ap_rollback", None)
+
     def check_clock(self) -> None:
         """Compare the wall clock with the monotonic clock. A backward step (time set by hand, or NTP
         stepping a wrong boot time once the Pi is online) would leave live samples in the future,
@@ -212,6 +240,9 @@ class Core:
         for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
                      self.refresh_flags(), self.clock_watch()):
             self.tasks.append(loop.create_task(coro))
+        pending = self.db.get_setting("ap_rollback")
+        if pending:  # an AP change was waiting for confirmation when the backend stopped
+            self.schedule_node_restore(pending["ssid"], pending["psk"], float(pending["deadline"]))
         if self.plant:
             self.tasks.append(loop.create_task(self.plant_loop()))
         if self.settings.simulated and self.start_sim:

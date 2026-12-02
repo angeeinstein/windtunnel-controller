@@ -356,16 +356,41 @@ def test_ap_unchanged_does_not_disturb_the_nodes(client):
     async def fake_wifi(*a, **k):
         staged.append(a)
 
-    import windtunnel.api as apimod
-    orig = apimod._nodes_wifi
-    apimod._nodes_wifi = fake_wifi
-    try:
-        client.post("/api/auth/unlock", json={"pin": "1234"})
-        ap = c.agent.ap
-        r = client.put("/api/system/ap", json={"ssid": ap["ssid"], "psk": ap["psk"], "channel": ap["channel"]}).json()
-        assert r == {"changed": False} and staged == []
-    finally:
-        apimod._nodes_wifi = orig
+    c.nodes_wifi = fake_wifi
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    ap = c.agent.ap
+    r = client.put("/api/system/ap", json={"ssid": ap["ssid"], "psk": ap["psk"], "channel": ap["channel"]}).json()
+    assert r == {"changed": False} and staged == []
+
+
+def test_node_restore_survives_a_backend_restart(tmp_path: Path):
+    """The plan to give the nodes the old network back is stored, not only in memory (Codex P2)."""
+    import asyncio
+    import time as _t
+
+    from windtunnel.app import Core
+
+    async def main():
+        core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+        core.schedule_node_restore("windtunnel", "oldpassphrase", _t.time() + 180)
+        core.ap_restore_task.cancel()  # the backend stops here
+        core2 = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+        got: list = []
+
+        async def fake_wifi(ssid, psk):
+            got.append((ssid, psk))
+
+        core2.nodes_wifi = fake_wifi
+        pending = core2.db.get_setting("ap_rollback")
+        assert pending["ssid"] == "windtunnel"
+        core2.schedule_node_restore(pending["ssid"], pending["psk"], _t.time() + 15)  # due now
+        await asyncio.sleep(0.05)
+        assert got == [("windtunnel", "oldpassphrase")] and core2.db.get_setting("ap_rollback") is None
+        core2.schedule_node_restore("a", "b", _t.time() + 180)
+        core2.cancel_node_restore()
+        assert core2.db.get_setting("ap_rollback") is None
+
+    asyncio.run(main())
 
 
 def test_offline_node_config_is_checked_and_reported_as_saved(client):
