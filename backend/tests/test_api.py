@@ -1,0 +1,97 @@
+"""API tests without simulated nodes (TestClient) plus one node-protocol handshake over the real endpoint."""
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from windtunnel.app import create_app
+from windtunnel.config import Settings
+from windtunnel.provision import make_provisioning_image
+
+
+@pytest.fixture()
+def client(tmp_path: Path):
+    s = Settings(mode="dev", data_dir=tmp_path, port=8765)
+    app = create_app(s, start_sim=False)
+    with TestClient(app) as c:
+        yield c
+
+
+def test_snapshot_and_channels(client):
+    st = client.get("/api/state").json()
+    assert st["t"] == "snapshot" and st["simulated"] is True
+    keys = {c["key"] for c in st["channels"]}
+    assert {"airspeed", "lift", "cl", "fan.output"} <= keys
+    assert st["control"]["mode"] == "stopped"
+
+
+def test_start_airspeed_requires_reading(client):
+    r = client.post("/api/control/start", json={"mode": "airspeed"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "cannot_start"
+    r = client.post("/api/control/start", json={"mode": "manual"})
+    assert r.status_code == 200 and r.json()["mode"] == "manual"
+    assert client.post("/api/control/stop").json()["mode"] == "stopped"
+
+
+def test_admin_pin_flow(client):
+    assert client.put("/api/control/settings", json={"kp": 2}).status_code == 403
+    assert client.post("/api/auth/unlock", json={"pin": "9999"}).status_code == 403
+    r = client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert r.status_code == 200 and r.json()["remaining"] > 500
+    assert client.put("/api/control/settings", json={"kp": 2}).json()["kp"] == 2
+    client.post("/api/auth/lock")
+    assert client.put("/api/control/settings", json={"kp": 3}).status_code == 403
+
+
+def test_runs_and_sequences(client):
+    run = client.post("/api/runs", json={"name": "Test run"}).json()
+    assert run["t1"] is None
+    client.post("/api/runs/end")
+    runs = client.get("/api/runs").json()
+    assert runs[0]["t1"] is not None
+    seqs = client.get("/api/sequences").json()["sequences"]
+    assert len(seqs) == 3
+    bad = client.post("/api/sequences", json={"name": "x", "steps": [{"type": "hold", "v": 99, "dur": 5}]})
+    assert bad.status_code == 400
+
+
+def test_formula_test_and_constants(client):
+    assert client.post("/api/formulas/test", json={"expression": "lift / (q * area)"}).json()["ok"] is True
+    r = client.post("/api/formulas/test", json={"expression": "import os"}).json()
+    assert r["ok"] is False
+    c = client.patch("/api/constants", json={"aoa": 6.5}).json()
+    assert c["aoa"] == 6.5 and abs(c["area"] - 0.03) < 1e-9
+
+
+def test_node_handshake_and_adoption(client):
+    token = client.app.state.core.node_token
+    with client.websocket_connect("/api/nodes/ws") as ws:
+        ws.send_text(json.dumps({"t": "hello", "proto": 1, "device_id": "wt-0123456789ab", "token": token,
+                                 "fw": {"version": "1.0.0"}, "catalog_hash": "sha256:x", "config_hash": ""}))
+        w = json.loads(ws.receive_text())
+        assert w["t"] == "welcome" and w["adopted"] is False and w["need_catalog"] is True
+        nodes = client.get("/api/nodes").json()["nodes"]
+        assert any(n["device_id"] == "wt-0123456789ab" and not n["adopted"] for n in nodes)
+    with client.websocket_connect("/api/nodes/ws") as ws:
+        ws.send_text(json.dumps({"t": "hello", "device_id": "wt-0123456789ab", "token": "wrong"}))
+        with pytest.raises(Exception):  # noqa: B017 - closed with 4401
+            ws.receive_text()
+
+
+def test_ui_ws_snapshot_and_stop(client):
+    client.post("/api/control/start", json={"mode": "manual"})
+    with client.websocket_connect("/api/ui/ws") as ws:
+        snap = json.loads(ws.receive_text())
+        assert snap["t"] == "snapshot"
+        ws.send_text(json.dumps({"t": "stop"}))
+        msg = json.loads(ws.receive_text())
+        assert msg["t"] in ("state", "event")
+    assert client.get("/api/state").json()["control"]["mode"] == "stopped"
+
+
+def test_provisioning_image(tmp_path: Path):
+    out = make_provisioning_image(tmp_path / "p.bin", ssid="windtunnel", psk="secretpass", server="10.42.0.1",
+                                  token="abc", name="Pitot")
+    assert out.stat().st_size == 0x6000

@@ -1,0 +1,61 @@
+import math
+
+import pytest
+
+from windtunnel.formula import Formula, FormulaError
+from windtunnel.physics import (
+    LEGACY_AIRSPEED_POINTS,
+    AirspeedCalibration,
+    BalanceCalibration,
+    air_density,
+    airspeed,
+    fit_polynomial,
+)
+
+
+def test_legacy_fit_matches_documented_coefficients():
+    c = fit_polynomial(LEGACY_AIRSPEED_POINTS + [(0.0, 0.0)], degree=2)
+    assert c[0] == 0.0
+    assert c[1] == pytest.approx(19.516, abs=0.01)
+    assert c[2] == pytest.approx(-0.14052, abs=0.001)
+
+
+def test_airspeed_from_calibration_points_within_documented_accuracy():
+    cal = AirspeedCalibration()
+    rho = 1.2
+    for s, ref in LEGACY_AIRSPEED_POINTS:
+        v_ref = math.sqrt(2 * ref / rho)
+        if v_ref >= 3:
+            assert abs(airspeed(cal.dp(s), rho) - v_ref) < 0.37
+
+
+def test_density_and_sign():
+    assert air_density(1013.25, 15) == pytest.approx(1.225, abs=0.001)
+    assert airspeed(-10, 1.2) < 0
+
+
+def test_balance_loads():
+    b = BalanceCalibration()
+    raw = {n: c["tare"] + c["k"] * 1.0 for n, c in b.cells.items()}
+    raw["lift_rear"] = b.cells["lift_rear"]["tare"]
+    loads = b.loads(raw)
+    assert loads["lift"] == pytest.approx(1.0)
+    assert loads["drag"] == pytest.approx(1.0)
+    assert loads["moment"] == pytest.approx(0.04)
+
+
+def test_formula_basics():
+    f = Formula("lift / (q * area)")
+    assert f.names == ["area", "lift", "q"]
+    assert f.evaluate({"lift": 2.0, "q": 100.0, "area": 0.02}) == pytest.approx(1.0)
+    assert f.evaluate({"lift": 2.0, "q": None, "area": 0.02}) is None
+    assert Formula("2^3^2").evaluate({}) == 512
+    assert Formula("-sqrt(4) + max(1, 3, 2) * pi").evaluate({}) == pytest.approx(-2 + 3 * math.pi)
+    assert Formula("1/x").evaluate({"x": 0.0}) is None
+    assert Formula("1e-3 * 2").evaluate({}) == pytest.approx(0.002)
+
+
+@pytest.mark.parametrize("bad", ["__import__('os')", "a;b", "", "1 +", "foo(1)", "x[0]", "(1", "1 2"])
+def test_formula_rejects(bad):
+    with pytest.raises(FormulaError):
+        Formula(bad)

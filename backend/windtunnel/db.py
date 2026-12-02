@@ -1,0 +1,248 @@
+"""SQLite storage (spec backend §7): schema, small synchronous accessors and the sample writer."""
+
+from __future__ import annotations
+
+import json
+import queue
+import shutil
+import sqlite3
+import threading
+import time
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from .clock import US, now_us
+
+SCHEMA = [
+    # version 1
+    """
+    CREATE TABLE channels (id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, label TEXT, unit TEXT,
+        kind TEXT, meta TEXT, created INTEGER);
+    CREATE TABLE samples (channel_id INTEGER NOT NULL, t INTEGER NOT NULL, v REAL, st INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (channel_id, t)) WITHOUT ROWID;
+    CREATE TABLE runs (id INTEGER PRIMARY KEY, name TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+        t0 INTEGER NOT NULL, t1 INTEGER, meta TEXT NOT NULL DEFAULT '{}', keep INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX runs_t0 ON runs(t0);
+    CREATE TABLE events (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}');
+    CREATE INDEX events_t ON events(t);
+    CREATE TABLE calibrations (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, created INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
+    CREATE TABLE nodes (device_id TEXT PRIMARY KEY, name TEXT NOT NULL, alias TEXT NOT NULL, template TEXT,
+        adopted_at INTEGER, config TEXT, config_hash TEXT, catalog_hash TEXT, last_seen INTEGER, fw TEXT, info TEXT);
+    CREATE TABLE catalogs (hash TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE formulas (key TEXT PRIMARY KEY, label TEXT NOT NULL, unit TEXT NOT NULL DEFAULT '',
+        expression TEXT NOT NULL, digits INTEGER NOT NULL DEFAULT 3);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE sequences (id INTEGER PRIMARY KEY, name TEXT NOT NULL, definition TEXT NOT NULL);
+    """,
+]
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    for i, script in enumerate(SCHEMA[version:], start=version + 1):
+        conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
+
+
+class Database:
+    """Small synchronous accessors used from the event loop (all fast, single-row operations)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.conn = connect(path)
+        migrate(self.conn)
+        self.lock = threading.Lock()
+        self._channel_ids: dict[str, int] = {r["key"]: r["id"] for r in self.conn.execute("SELECT id,key FROM channels")}
+
+    def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
+        with self.lock:
+            return self.conn.execute(sql, tuple(params))
+
+    def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+        with self.lock:
+            return self.conn.execute(sql, tuple(params)).fetchall()
+
+    # --- settings -----------------------------------------------------------
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        rows = self.query("SELECT value FROM settings WHERE key=?", (key,))
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (key, json.dumps(value)))
+
+    # --- channels -----------------------------------------------------------
+    def channel_id(self, key: str, label: str = "", unit: str = "", kind: str = "", meta: dict | None = None) -> int:
+        cid = self._channel_ids.get(key)
+        if cid is not None:
+            return cid
+        with self.lock:
+            self.conn.execute("INSERT OR IGNORE INTO channels(key,label,unit,kind,meta,created) VALUES(?,?,?,?,?,?)",
+                              (key, label, unit, kind, json.dumps(meta or {}), now_us()))
+            cid = self.conn.execute("SELECT id FROM channels WHERE key=?", (key,)).fetchone()[0]
+        self._channel_ids[key] = cid
+        return cid
+
+    def known_channel_keys(self) -> dict[str, int]:
+        return dict(self._channel_ids)
+
+    # --- events ---------------------------------------------------------------
+    def event(self, kind: str, data: dict | None = None, t: int | None = None) -> None:
+        self.execute("INSERT INTO events(t,kind,data) VALUES(?,?,?)", (t or now_us(), kind, json.dumps(data or {})))
+
+    def events(self, t0: int, t1: int, kinds: list[str] | None = None) -> list[dict]:
+        rows = self.query("SELECT t,kind,data FROM events WHERE t BETWEEN ? AND ? ORDER BY t", (t0, t1))
+        out = [{"t": r["t"], "kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
+        return [e for e in out if not kinds or e["kind"] in kinds]
+
+    def last_event(self, kind: str, before: int) -> dict | None:
+        rows = self.query("SELECT t,kind,data FROM events WHERE kind=? AND t<=? ORDER BY t DESC LIMIT 1", (kind, before))
+        return {"t": rows[0]["t"], "kind": rows[0]["kind"], "data": json.loads(rows[0]["data"])} if rows else None
+
+    # --- samples (read side) --------------------------------------------------
+    def history(self, key: str, t0: int, t1: int, points: int) -> list[tuple[int, float | None, float | None, float | None]]:
+        """min/mean/max per time bucket from the database."""
+        cid = self._channel_ids.get(key)
+        if cid is None or t1 <= t0:
+            return []
+        bucket = max(1, (t1 - t0) // max(1, points))
+        rows = self.query(
+            "SELECT (t / ?) * ? AS b, MIN(v), AVG(v), MAX(v) FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? "
+            "AND st IN (0,1) GROUP BY b ORDER BY b", (bucket, bucket, cid, t0, t1))
+        return [(r[0] + bucket // 2, r[1], r[2], r[3]) for r in rows]
+
+    def samples(self, keys: list[str], t0: int, t1: int) -> Iterable[tuple[str, int, float | None, int]]:
+        ids = {self._channel_ids[k]: k for k in keys if k in self._channel_ids}
+        if not ids:
+            return []
+        # A dedicated read connection so long exports never hold the shared lock.
+        conn = connect(self.path)
+        try:
+            marks = ",".join("?" * len(ids))
+            cur = conn.execute(f"SELECT channel_id,t,v,st FROM samples WHERE channel_id IN ({marks}) "
+                               f"AND t BETWEEN ? AND ? ORDER BY t", (*ids.keys(), t0, t1))
+            for cid, t, v, st in cur:
+                yield ids[cid], t, v, st
+        finally:
+            conn.close()
+
+    def data_span(self) -> tuple[int | None, int | None]:
+        rows = self.query("SELECT MIN(t), MAX(t) FROM samples")
+        return (rows[0][0], rows[0][1]) if rows else (None, None)
+
+    def size_bytes(self) -> int:
+        total = 0
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self.path) + suffix)
+            if p.exists():
+                total += p.stat().st_size
+        return total
+
+
+class SampleWriter(threading.Thread):
+    """Writes queued samples in batches (every 0.5 s) on its own connection.
+
+    Idle compaction (D43): channels in `compact` are averaged to 1 s means while `idle` is true.
+    Retention: when the disk has less than `min_free` free, the oldest day of samples is deleted.
+    """
+
+    def __init__(self, path: Path, min_free: float = 0.10) -> None:
+        super().__init__(name="sample-writer", daemon=True)
+        self.path = path
+        self.q: queue.Queue[tuple[int, int, float | None, int] | None] = queue.Queue(maxsize=500_000)
+        self.idle = False
+        self.compact: set[int] = set()
+        self.min_free = min_free
+        self.dropped = 0
+        self._acc: dict[int, list[float]] = {}
+        self._acc_sec: dict[int, int] = {}
+        self._stop = threading.Event()
+        self.last_retention = 0.0
+
+    def put(self, cid: int, t: int, v: float | None, st: int) -> None:
+        if self.idle and cid in self.compact:
+            sec = t // US
+            prev = self._acc_sec.get(cid)
+            if prev is not None and prev != sec and self._acc.get(cid):
+                vals = self._acc.pop(cid)
+                self._enqueue((cid, prev * US + US // 2, sum(vals) / len(vals), st))
+            self._acc_sec[cid] = sec
+            if v is not None:
+                self._acc.setdefault(cid, []).append(v)
+            return
+        self._enqueue((cid, t, v, st))
+
+    def _enqueue(self, item: tuple[int, int, float | None, int]) -> None:
+        try:
+            self.q.put_nowait(item)
+        except queue.Full:
+            self.dropped += 1
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.q.put(None)
+
+    def run(self) -> None:
+        conn = connect(self.path)
+        batch: list[tuple[int, int, float | None, int]] = []
+        last = time.monotonic()
+        while True:
+            try:
+                item = self.q.get(timeout=0.2)
+            except queue.Empty:
+                item = ()
+            if item is None:
+                self._flush(conn, batch)
+                break
+            if item:
+                batch.append(item)
+            if batch and (time.monotonic() - last > 0.5 or len(batch) > 20_000):
+                self._flush(conn, batch)
+                batch = []
+                last = time.monotonic()
+            if time.monotonic() - self.last_retention > 3600:
+                self.last_retention = time.monotonic()
+                self.retention(conn)
+        conn.close()
+
+    @staticmethod
+    def _flush(conn: sqlite3.Connection, batch: list) -> None:
+        if not batch:
+            return
+        try:
+            conn.execute("BEGIN")
+            conn.executemany("INSERT OR REPLACE INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)", batch)
+            conn.execute("COMMIT")
+        except sqlite3.Error:
+            conn.execute("ROLLBACK")
+
+    def retention(self, conn: sqlite3.Connection) -> int:
+        deleted = 0
+        for _ in range(50):
+            du = shutil.disk_usage(self.path.parent)
+            if du.free / du.total >= self.min_free:
+                break
+            row = conn.execute("SELECT MIN(t) FROM samples").fetchone()
+            if not row or row[0] is None:
+                break
+            cutoff = row[0] + 86400 * US
+            protected = conn.execute("SELECT t0, COALESCE(t1, ?) FROM runs WHERE keep=1", (now_us(),)).fetchall()
+            cur = conn.execute("DELETE FROM samples WHERE t < ?" + "".join(" AND NOT (t BETWEEN ? AND ?)" for _ in protected),
+                               (cutoff, *[x for p in protected for x in p]))
+            deleted += cur.rowcount
+            conn.execute("INSERT INTO events(t,kind,data) VALUES(?,?,?)",
+                         (now_us(), "recorder.retention", json.dumps({"deleted": cur.rowcount, "before": cutoff})))
+            if cur.rowcount == 0:
+                break
+        return deleted

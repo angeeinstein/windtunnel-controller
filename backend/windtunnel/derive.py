@@ -1,0 +1,217 @@
+"""Derived channels (spec backend §6): airspeed per pitot sample; balance loads and formula
+channels on a 10 Hz frame from fresh inputs only."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import asdict
+from typing import Any
+
+from .channels import Channel, ChannelStore, Sample, St, is_valid
+from .clock import now_us
+from .db import Database
+from .formula import Formula, FormulaError
+from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed
+
+log = logging.getLogger("windtunnel.derive")
+
+DEFAULT_CONSTANTS = {"model": "NACA 0012 (3D-printed)", "aoa": 4.0, "chord": 0.10, "span": 0.30, "p_amb": 975.0}
+DEFAULT_FORMULAS = [
+    {"key": "ld", "label": "L/D", "unit": "", "expression": "lift / drag", "digits": 1},
+    {"key": "cl", "label": "C_L", "unit": "", "expression": "lift / (q * area)", "digits": 3},
+    {"key": "cd", "label": "C_D", "unit": "", "expression": "drag / (q * area)", "digits": 4},
+]
+SOURCES = {"dp": "pitot.sdp.dp", "temp": "pitot.sdp.temp",
+           "cells": {"lift_front": "balance.lift_front.raw", "lift_rear": "balance.lift_rear.raw", "drag": "balance.drag.raw"}}
+Q_MIN_PA = 3.0
+FLOW_NAMES = {"q", "airspeed", "lift", "drag", "moment"}  # formulas using these need flow
+
+
+class Deriver:
+    def __init__(self, store: ChannelStore, db: Database) -> None:
+        self.store = store
+        self.db = db
+        self.constants: dict[str, Any] = {**DEFAULT_CONSTANTS, **db.get_setting("constants", {})}
+        self.sources = db.get_setting("sources", SOURCES)
+        self.air_cal = AirspeedCalibration()
+        self.bal_cal = BalanceCalibration()
+        self.formulas: dict[str, Formula] = {}
+        self._load_calibrations()
+        self._define()
+        self._load_formulas()
+        store.subscribe(self._on_samples)
+
+    # --- setup ---------------------------------------------------------------------------
+    def _load_calibrations(self) -> None:
+        for kind, default in (("airspeed", self.air_cal), ("balance", self.bal_cal)):
+            rows = self.db.query("SELECT data FROM calibrations WHERE kind=? AND active=1 ORDER BY id DESC LIMIT 1", (kind,))
+            if rows:
+                data = json.loads(rows[0]["data"])
+                for k, v in data.items():
+                    if hasattr(default, k):
+                        setattr(default, k, [tuple(p) for p in v] if k == "points" else v)
+            else:
+                self.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)",
+                                (kind, now_us(), json.dumps(asdict(default))))
+
+    def save_calibration(self, kind: str, data: dict) -> None:
+        self.db.execute("UPDATE calibrations SET active=0 WHERE kind=?", (kind,))
+        self.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))
+        self.db.event("calibration.changed", {"kind": kind})
+        self._load_calibrations()
+
+    def _define(self) -> None:
+        d = self.store.define
+        d(Channel("airspeed", "Airspeed", "m/s", 2, "derived", "Flow", color="--accent", max_age_ms=500,
+                  description="Pitot Δp → calibration → density"), rate_hz=100)
+        d(Channel("q", "Dynamic pressure", "Pa", 1, "derived", "Flow", color="--temp", max_age_ms=500,
+                  description="Calibrated pitot Δp"), rate_hz=100)
+        d(Channel("tair", "Air temperature", "°C", 1, "derived", "Flow", color="--temp", max_age_ms=1000,
+                  description="Pitot node sensor temperature"), rate_hz=100)
+        d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
+                  description="p_amb / (R · T)"), rate_hz=100)
+        for key, label, unit, digits, color in (("lift", "Lift", "N", 3, "--lift"), ("drag", "Drag", "N", 3, "--drag"),
+                                                ("moment", "Pitching moment", "N·m", 4, "--moment")):
+            d(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500,
+                      description="Force balance (cell factors, tare, geometry)"))
+
+    def _load_formulas(self) -> None:
+        if not self.db.query("SELECT 1 FROM formulas LIMIT 1") and not self.db.get_setting("formulas_seeded"):
+            for f in DEFAULT_FORMULAS:
+                self.db.execute("INSERT INTO formulas(key,label,unit,expression,digits) VALUES(?,?,?,?,?)",
+                                (f["key"], f["label"], f["unit"], f["expression"], f["digits"]))
+            self.db.set_setting("formulas_seeded", True)
+        self.formulas.clear()
+        for r in self.db.query("SELECT * FROM formulas"):
+            try:
+                self.formulas[r["key"]] = Formula(r["expression"])
+            except FormulaError as e:
+                log.warning("formula %s invalid: %s", r["key"], e)
+                continue
+            self.store.define(Channel(r["key"], r["label"], r["unit"], r["digits"], "formula", "Coefficients",
+                                      color="--muted", max_age_ms=500, description=r["expression"]))
+
+    def formula_rows(self) -> list[dict]:
+        return [dict(r) for r in self.db.query("SELECT * FROM formulas ORDER BY key")]
+
+    def env_names(self) -> list[str]:
+        return sorted(set(self.store.channels) | set(self.constant_env()))
+
+    def constant_env(self) -> dict[str, float]:
+        c = self.constants
+        return {"aoa": float(c["aoa"]), "chord": float(c["chord"]), "span": float(c["span"]),
+                "area": float(c["chord"]) * float(c["span"]), "p_amb": float(c["p_amb"])}
+
+    def check_formula(self, key: str, expression: str) -> Formula:
+        f = Formula(expression)
+        known = set(self.env_names())
+        unknown = [n for n in f.names if n not in known]
+        if unknown:
+            raise FormulaError(f"Unknown name '{unknown[0]}'")
+        if key in f.names:
+            raise FormulaError("A formula cannot use itself")
+        for other_key, other in self.formulas.items():
+            if other_key != key and key in other.names and other_key in f.names:
+                raise FormulaError(f"Circular reference with '{other_key}'")
+        return f
+
+    def save_formula(self, key: str, label: str, unit: str, expression: str, digits: int) -> None:
+        self.check_formula(key, expression)
+        self.db.execute("INSERT INTO formulas(key,label,unit,expression,digits) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE "
+                        "SET label=excluded.label, unit=excluded.unit, expression=excluded.expression, digits=excluded.digits",
+                        (key, label, unit, expression, digits))
+        self.db.event("formula.changed", {"key": key, "expression": expression})
+        self._load_formulas()
+
+    def delete_formula(self, key: str) -> None:
+        self.db.execute("DELETE FROM formulas WHERE key=?", (key,))
+        self.formulas.pop(key, None)
+        self.store.remove(key)
+
+    def set_constants(self, values: dict[str, Any]) -> None:
+        allowed = set(DEFAULT_CONSTANTS)
+        for k, v in values.items():
+            if k in allowed:
+                self.constants[k] = str(v) if k == "model" else float(v)
+        self.db.set_setting("constants", self.constants)
+        self.db.event("constant.changed", {k: v for k, v in values.items() if k in allowed})
+
+    # --- per-sample: airspeed ------------------------------------------------------------------
+    def _on_samples(self, ch: Channel, samples: list[Sample]) -> None:
+        if ch.key == self.sources["temp"]:
+            self.store.add("tair", samples)
+            return
+        if ch.key != self.sources["dp"]:
+            return
+        temp = self.store.current(self.sources["temp"])
+        t_c = temp[1] if temp else 20.0
+        rho = air_density(float(self.constants["p_amb"]), t_c)
+        out_q, out_v, out_r = [], [], []
+        for t, v, st in samples:
+            if v is None or not is_valid(st):
+                out_q.append((t, None, st))
+                out_v.append((t, None, st))
+                continue
+            dp = self.air_cal.dp(v)
+            out_q.append((t, dp, st))
+            out_v.append((t, airspeed(dp, rho), st))
+            out_r.append((t, rho, st))
+        self.store.add("q", out_q)
+        self.store.add("airspeed", out_v)
+        if out_r:
+            self.store.add("rho", [out_r[-1]])
+
+    # --- 10 Hz frame: balance and formulas ----------------------------------------------------
+    def frame(self) -> None:
+        now = now_us()
+        cells = self.sources["cells"]
+        raw: dict[str, float] = {}
+        sim = False
+        for name, key in cells.items():
+            s = self.store.current(key, now)
+            if s is None:
+                raw = {}
+                break
+            raw[name] = s[1]  # type: ignore[assignment]
+            sim |= s[2] == St.SIMULATED
+        st = int(St.SIMULATED if sim else St.OK)
+        if raw and len(raw) == len(cells):
+            loads = self.bal_cal.loads(raw)
+            for k in ("lift", "drag", "moment"):
+                self.store.add(k, [(now, loads[k], st)])
+        elif any(k in self.store.latest for k in cells.values()):
+            for k in ("lift", "drag", "moment"):
+                self.store.add(k, [(now, None, int(St.STALE))])
+        env: dict[str, float | None] = dict(self.constant_env())
+        for key, f in self.formulas.items():
+            any_sim = False
+            for n in f.names:
+                if n in env:
+                    continue
+                s = self.store.current(n, now)
+                env[n] = s[1] if s else None
+                any_sim |= bool(s and s[2] == St.SIMULATED)
+            if any(env.get(n) is None for n in f.names):
+                self.store.add(key, [(now, None, int(St.STALE))])
+                continue
+            if FLOW_NAMES & set(f.names):
+                qs = self.store.current("q", now)
+                q = qs[1] if qs else None
+            else:
+                q = None
+            if q is not None and q < Q_MIN_PA:
+                self.store.add(key, [(now, None, int(St.NOT_COMPUTABLE))])
+                continue
+            v = f.evaluate(env)
+            self.store.add(key, [(now, v, int(St.SIMULATED if any_sim else St.OK) if v is not None else int(St.NOT_COMPUTABLE))])
+            env[key] = v
+
+    async def run(self) -> None:
+        while True:
+            try:
+                self.frame()
+            except Exception:  # noqa: BLE001 - keep deriving even if one frame fails
+                log.exception("derive frame failed")
+            await asyncio.sleep(0.1)

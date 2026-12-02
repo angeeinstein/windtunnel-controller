@@ -1,0 +1,156 @@
+"""Live UI WebSocket (spec backend §10): snapshot on connect, 10 Hz state, subscribed samples, events."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from fastapi import WebSocket, WebSocketDisconnect
+
+from .channels import is_valid
+from .clock import now_us
+
+if TYPE_CHECKING:
+    from .app import Core
+
+log = logging.getLogger("windtunnel.ui")
+MAX_SUBSCRIPTIONS = 32
+
+
+@dataclass(eq=False)
+class Client:
+    ws: WebSocket
+    token: str | None
+    subs: set[str] = field(default_factory=set)
+    sent_t: dict[str, int] = field(default_factory=dict)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def send(self, msg: dict) -> None:
+        async with self.lock:
+            await self.ws.send_text(json.dumps(msg, separators=(",", ":"), allow_nan=False))
+
+
+class UiHub:
+    def __init__(self, core: Core) -> None:
+        self.core = core
+        self.clients: set[Client] = set()
+        self._stats_cache: dict[str, dict] = {}
+        self._frame = 0
+
+    def event(self, kind: str, data: dict) -> None:
+        msg = {"t": "event", "kind": kind, "data": data}
+        for c in list(self.clients):
+            asyncio.get_running_loop().create_task(self._safe_send(c, msg))
+
+    async def _safe_send(self, c: Client, msg: dict) -> None:
+        try:
+            await c.send(msg)
+        except Exception:  # noqa: BLE001 - client went away
+            self.clients.discard(c)
+
+    def values(self, with_stats: bool) -> dict[str, Any]:
+        store = self.core.store
+        now = now_us()
+        out: dict[str, Any] = {}
+        for key, ch in store.channels.items():
+            s = store.latest.get(key)
+            fresh = bool(s and now - s[0] <= ch.max_age_ms * 1000)
+            item: dict[str, Any] = {
+                "v": None if not s or s[1] is None else round(s[1], 6),
+                "st": s[2] if s else None, "t": s[0] if s else None, "fresh": fresh and bool(s and is_valid(s[2])),
+            }
+            if with_stats:
+                self._stats_cache[key] = store.stats(key, 5.0, now).as_dict()
+            item["stats"] = self._stats_cache.get(key)
+            out[key] = item
+        return out
+
+    def snapshot(self, token: str | None) -> dict:
+        core = self.core
+        return {
+            "t": "snapshot", "server_time": now_us(), "mode": core.settings.mode,
+            "simulated": core.settings.simulated,
+            "channels": [c.meta() for c in core.store.channels.values()],
+            "values": self.values(True),
+            "control": core.control.state_dict(), "controller": core.control.settings_dict(),
+            "nodes": core.hub.summary(), "run": core.runs.open_run(), "sequence": core.sequences.status(),
+            "constants": core.deriver.constants, "admin_remaining": core.auth.remaining(token),
+            "display": core.db.get_setting("display", {"theme": "auto", "vunit": "m/s", "decimal": "."}),
+            "system": core.system_flags(),
+        }
+
+    async def handle(self, ws: WebSocket) -> None:
+        await ws.accept()
+        c = Client(ws=ws, token=ws.cookies.get("wt_admin"))
+        self.clients.add(c)
+        self.core.control.ui_clients = len(self.clients)
+        try:
+            await c.send(self.snapshot(c.token))
+            while True:
+                msg = json.loads(await ws.receive_text())
+                await self._on_message(c, msg)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        except ValueError:
+            log.warning("UI client sent invalid JSON")
+        finally:
+            self.clients.discard(c)
+            self.core.control.ui_clients = len(self.clients)
+
+    async def _on_message(self, c: Client, msg: dict) -> None:
+        t = msg.get("t")
+        ctl = self.core.control
+        if t == "subscribe":
+            keys = [k for k in (msg.get("channels") or []) if k in self.core.store.channels][:MAX_SUBSCRIPTIONS]
+            new = set(keys) - c.subs
+            c.subs = set(keys)
+            now = now_us()
+            for k in new:
+                c.sent_t[k] = now
+        elif t == "stop":
+            ctl.stop("user")
+        elif t == "target":
+            if msg.get("axis") == "fan":
+                ctl.set_manual(float(msg.get("value", 0)))
+            else:
+                ctl.set_target(float(msg.get("value", 0)))
+        elif t == "ping":
+            await c.send({"t": "pong", "server_time": now_us()})
+
+    async def run(self) -> None:
+        while True:
+            await asyncio.sleep(0.1)
+            self._frame += 1
+            if not self.clients:
+                continue
+            core = self.core
+            with_stats = self._frame % 5 == 0
+            state = {"t": "state", "server_time": now_us(), "values": self.values(with_stats),
+                     "control": core.control.state_dict(), "sequence": core.sequences.status()}
+            if self._frame % 10 == 0:
+                state["nodes"] = core.hub.summary()
+                state["run"] = core.runs.open_run()
+                state["system"] = core.system_flags()
+            for c in list(self.clients):
+                try:
+                    state["admin_remaining"] = core.auth.remaining(c.token) if self._frame % 10 == 0 else None
+                    await c.send(state)
+                    if c.subs:
+                        await c.send({"t": "samples", "ch": self._new_samples(c)})
+                except Exception:  # noqa: BLE001 - client went away
+                    self.clients.discard(c)
+            core.control.ui_clients = len(self.clients)
+
+    def _new_samples(self, c: Client) -> dict[str, list]:
+        out: dict[str, list] = {}
+        now = now_us()
+        for k in c.subs:
+            since = c.sent_t.get(k, now)
+            rows = self.core.store.range(k, since + 1, now)
+            if rows:
+                c.sent_t[k] = rows[-1][0]
+                out[k] = [[t, None if v is None else round(v, 6), st] for t, v, st in rows[-400:]]
+        return out

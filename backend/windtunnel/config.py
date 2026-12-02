@@ -1,0 +1,83 @@
+"""Backend configuration: /etc/windtunnel/config.toml plus environment overrides."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MODES = ("hardware", "demo", "dev")
+
+
+@dataclass
+class FanConfig:
+    pwm_chip: int = 0
+    pwm_channel: int = 0
+    frequency_hz: int = 2000
+
+
+@dataclass
+class SimConfig:
+    nodes: list[str] = field(default_factory=lambda: ["pitot", "balance"])
+
+
+@dataclass
+class Settings:
+    mode: str = "dev"
+    host: str = "0.0.0.0"
+    port: int = 8000
+    data_dir: Path = Path("./data")
+    frontend_dir: Path | None = None
+    firmware_dir: Path | None = None
+    secrets_dir: Path | None = None
+    agent_socket: str = ""
+    fan: FanConfig = field(default_factory=FanConfig)
+    sim: SimConfig = field(default_factory=SimConfig)
+
+    @property
+    def simulated(self) -> bool:
+        return self.mode in ("demo", "dev")
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "windtunnel.db"
+
+
+def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
+    """Read the TOML file (if any) and apply WT_* environment overrides."""
+    path = path or os.environ.get("WT_CONFIG")
+    raw: dict = {}
+    if path and Path(path).exists():
+        with open(path, "rb") as fh:
+            raw = tomllib.load(fh)
+    s = Settings()
+    for key in ("mode", "host", "agent_socket"):
+        if key in raw:
+            setattr(s, key, str(raw[key]))
+    if "port" in raw:
+        s.port = int(raw["port"])
+    for key in ("data_dir", "frontend_dir", "firmware_dir", "secrets_dir"):
+        if raw.get(key):
+            setattr(s, key, Path(raw[key]))
+    if isinstance(raw.get("fan"), dict):
+        s.fan = FanConfig(**{k: int(v) for k, v in raw["fan"].items() if k in FanConfig.__dataclass_fields__})
+    if isinstance(raw.get("sim"), dict) and "nodes" in raw["sim"]:
+        s.sim = SimConfig(nodes=[str(n) for n in raw["sim"]["nodes"]])
+    env = os.environ
+    if env.get("WT_MODE"):
+        s.mode = env["WT_MODE"]
+    if env.get("WT_DATA_DIR"):
+        s.data_dir = Path(env["WT_DATA_DIR"])
+    if env.get("WT_PORT"):
+        s.port = int(env["WT_PORT"])
+    if env.get("WT_FRONTEND_DIR"):
+        s.frontend_dir = Path(env["WT_FRONTEND_DIR"])
+    if s.mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}, not {s.mode!r}")
+    if s.frontend_dir is None:
+        guess = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+        s.frontend_dir = guess if guess.exists() else None
+    if s.firmware_dir is None:
+        s.firmware_dir = s.data_dir / "firmware"
+    return s
