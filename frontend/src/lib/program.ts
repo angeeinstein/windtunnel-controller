@@ -7,9 +7,15 @@ import { fmt, vconv, vunit } from './format';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 
-/** "Hold 10.0 m/s" or "Ramp 5.0 → 15.0 m/s", in the selected unit. */
-export const stepText = (st: SequenceStep): string =>
-  st.type === 'hold' ? `Hold ${fmt(vconv(st.v), 1)} ${vunit()}` : `Ramp ${fmt(vconv(st.from), 1)} → ${fmt(vconv(st.to), 1)} ${vunit()}`;
+/** "Hold" or "Ramp". */
+export const stepKind = (st: SequenceStep): string => (st.type === 'hold' ? 'Hold' : 'Ramp');
+
+/** "10.0 m/s" or "5.0 → 15.0 m/s", in the selected unit. */
+export const stepSpeed = (st: SequenceStep): string =>
+  st.type === 'hold' ? `${fmt(vconv(st.v), 1)} ${vunit()}` : `${fmt(vconv(st.from), 1)} → ${fmt(vconv(st.to), 1)} ${vunit()}`;
+
+/** "Hold 10.0 m/s" or "Ramp 5.0 → 15.0 m/s". */
+export const stepText = (st: SequenceStep): string => `${stepKind(st)} ${stepSpeed(st)}`;
 
 export function pauseProgram(paused: boolean): void {
   void api.post('/api/sequences/pause', { body: { paused } }).catch(fail);

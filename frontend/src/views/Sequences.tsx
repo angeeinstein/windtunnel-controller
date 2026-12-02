@@ -5,7 +5,7 @@ import { api, errorMessage } from '../api/client';
 import type { Sequence, SequenceStatus, SequenceStep } from '../api/models';
 import { cssVar, dur, fmt, vconv, vunit } from '../lib/format';
 import { useLoad } from '../lib/hooks';
-import { pauseProgram, stepText, stopProgram } from '../lib/program';
+import { pauseProgram, stepKind, stepSpeed, stopProgram } from '../lib/program';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
 import { confirmDialog, keypad } from '../ui/dialogs';
@@ -185,8 +185,8 @@ export function SequencesView() {
                         />
                       ) : (
                         <>
-                          <span>{st.type === 'hold' ? 'Hold' : 'Ramp'}</span>
-                          <span>{stepText(st)}</span>
+                          <b>{stepKind(st)}</b>
+                          <span className="num">{stepSpeed(st)}</span>
                           <span className="num muted">
                             {act && act.index === i ? `${fmt(act.t_in, 0)} / ` : ''}
                             {st.dur} s
