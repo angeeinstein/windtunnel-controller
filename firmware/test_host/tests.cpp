@@ -23,6 +23,7 @@
 #include "sample.hpp"
 #include "sha256.hpp"
 #include "simgen.hpp"
+#include "ws_message.hpp"
 
 using namespace wt;
 
@@ -524,6 +525,44 @@ static void test_codecs() {
   CHECK(sdp_decode(f, &dp, &t) == SdpDecode::CrcError);
 }
 
+static void test_ws_message() {
+  using R = MessageAssembler::Result;
+  MessageAssembler a(10);
+  // one frame in one event
+  CHECK(a.feed(1, "{}", 2, 0, 2, true) == R::Complete);
+  CHECK_EQ(a.message(), std::string("{}"));
+  // one frame in two events
+  CHECK(a.feed(1, "[1,", 3, 0, 5, true) == R::Incomplete);
+  CHECK(a.feed(1, "2]", 2, 3, 5, true) == R::Complete);
+  CHECK_EQ(a.message(), std::string("[1,2]"));
+  // a fragmented message: text frame without FIN, then a continuation frame
+  CHECK(a.feed(1, "[3,", 3, 0, 3, false) == R::Incomplete);
+  CHECK(a.feed(0, "4]", 2, 0, 2, true) == R::Complete);
+  CHECK_EQ(a.message(), std::string("[3,4]"));
+
+  // Too large: dropped once, and the rest of the same frame is not a message.
+  CHECK(a.feed(1, "[\"aaaaaaa", 9, 0, 16, true) == R::Incomplete);
+  CHECK(a.feed(1, "aaaa", 4, 9, 16, true) == R::TooLarge);
+  CHECK(a.feed(1, "a\"]", 3, 13, 16, true) == R::Incomplete);  // tail: discarded, not dispatched
+  CHECK(a.feed(1, "{}", 2, 0, 2, true) == R::Complete);         // the next message is fine
+  CHECK_EQ(a.message(), std::string("{}"));
+  // ... also across the continuation frames of a fragmented message
+  CHECK(a.feed(1, "[1,2,3,", 7, 0, 7, false) == R::Incomplete);
+  CHECK(a.feed(0, "4,5,6", 5, 0, 5, false) == R::TooLarge);
+  CHECK(a.feed(0, "7,8", 3, 0, 3, false) == R::Incomplete);
+  CHECK(a.feed(0, "]", 1, 0, 1, true) == R::Incomplete);
+  CHECK(a.feed(0, "{}", 2, 0, 2, true) == R::Incomplete);  // stray continuation: ignored
+  // a message that overflows in its final chunk leaves nothing to discard
+  CHECK(a.feed(1, "[\"aaaaaaaaaaa\"]", 15, 0, 15, true) == R::TooLarge);
+  CHECK(a.feed(1, "[]", 2, 0, 2, true) == R::Complete);
+  // a new connection forgets a partial message
+  CHECK(a.feed(1, "[1,", 3, 0, 5, true) == R::Incomplete);
+  a.reset();
+  CHECK(a.feed(1, "2]", 2, 3, 5, true) == R::Incomplete);
+  // empty messages are not handed on
+  CHECK(a.feed(1, "", 0, 0, 0, true) == R::Incomplete);
+}
+
 static void test_simgen() {
   SimGen s(SimGen::Wave::Sine, 2, 1, 4, 0);
   CHECK(std::fabs(s.value(1.0) - 3.0) < 1e-9);
@@ -566,6 +605,7 @@ int main(int argc, char** argv) {
       {"ring", test_ring},               {"batch", test_batch},
       {"lease", test_lease},             {"actuator_math", test_actuator_math},
       {"codecs", test_codecs},           {"simgen", test_simgen},
+      {"ws_message", test_ws_message},
   };
   for (auto& t : tests) {
     int before = g_failures;

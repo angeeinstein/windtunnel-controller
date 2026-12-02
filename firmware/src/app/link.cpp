@@ -26,6 +26,7 @@
 #include "sampler.hpp"
 #include "tasks.hpp"
 #include "timesync.hpp"
+#include "ws_message.hpp"
 
 namespace wt::link {
 namespace {
@@ -55,7 +56,7 @@ std::atomic<bool> g_adopted{false};
 std::atomic<bool> g_reconnect{false};
 std::atomic<int64_t> g_last_rx{0};
 std::atomic<int64_t> g_staged_deadline{0};  // mono us, 0 = no staged credentials pending
-std::string g_rx;                           // reassembly, WebSocket task only
+MessageAssembler g_rx(kMaxRx);              // WebSocket task only
 
 // ---- receive ----------------------------------------------------------------
 
@@ -82,6 +83,7 @@ void on_ws_event(void*, esp_event_base_t, int32_t id, void* event_data) {
   auto* d = static_cast<esp_websocket_event_data_t*>(event_data);
   switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
+      g_rx.reset();
       g_last_rx = clock::mono_us();
       xEventGroupSetBits(g_events, kConnected);
       break;
@@ -93,18 +95,16 @@ void on_ws_event(void*, esp_event_base_t, int32_t id, void* event_data) {
     case WEBSOCKET_EVENT_DATA: {
       g_last_rx = clock::mono_us();
       if (d->op_code != 0x1 && d->op_code != 0x0) break;  // pings etc. only count as traffic
-      if (d->op_code == 0x1 && d->payload_offset == 0) g_rx.clear();
-      if (g_rx.size() + size_t(d->data_len) > kMaxRx) {
-        ESP_LOGW(TAG, "message larger than %u bytes, dropped", unsigned(kMaxRx));
-        g_rx.clear();
-        g_rx.shrink_to_fit();
-        break;
-      }
-      g_rx.append(d->data_ptr, size_t(d->data_len));
-      bool frame_done = d->payload_offset + d->data_len >= d->payload_len;
-      if (frame_done && d->fin && !g_rx.empty()) {
-        dispatch(g_rx);
-        g_rx.clear();
+      switch (g_rx.feed(d->op_code, d->data_ptr, size_t(d->data_len), size_t(d->payload_offset),
+                        size_t(d->payload_len), d->fin)) {
+        case MessageAssembler::Result::Complete:
+          dispatch(g_rx.message());
+          break;
+        case MessageAssembler::Result::TooLarge:
+          ESP_LOGW(TAG, "message larger than %u bytes, dropped", unsigned(kMaxRx));
+          break;
+        case MessageAssembler::Result::Incomplete:
+          break;
       }
       break;
     }
