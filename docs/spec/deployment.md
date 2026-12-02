@@ -98,7 +98,7 @@ the UI streams them live and reconnects when the backend comes back.
 
 1. Admin → System → Update shows the uplink state (none, connected, internet reachable), the current version and branch.
 2. **Check** lists the new commits. **Install** starts the job and shows its live log, with a line that says what is happening ("Installing the update…", then "Restarting the tunnel software…" while the connection is down).
-   * The job runs in its own unit on the agent and goes on while the backend restarts near its end. The restarted backend finds it in the agent's job list and follows it again (`resume_system_job`), so the reloaded page shows the rest of the log and the result; the fan stays held until it ends.
+   * The job runs in its own unit on the agent and goes on while the backend restarts near its end. The restarted backend finds it in the agent's job list and follows it again (`resume_system_job`), so the reloaded page shows the rest of the log and the result; the fan stays held until it ends. From its start until it knows whether such a job still runs (the agent may answer late after a restart), the backend does not let the fan start either.
    * When it ends, the panel says how: "✓ Update installed. Running version main @ abc1234 (before: …). Node firmware 1.0.3. Up to date." (the backend checks for updates again after an update), or "✗ … failed" with the error. The backend keeps this as `last_job` in the system state, so a page opened later shows it too, for 6 hours or until **OK** is pressed. Repair and Roll back work the same way.
 3. If the firmware pin changed, the UI offers **Update nodes** (OTA with rollback on each node).
 4. **Roll back** returns to the previous version if something is wrong.

@@ -710,6 +710,30 @@ def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
     asyncio.run(main())
 
 
+def test_the_fan_waits_at_startup_until_a_running_update_is_known(tmp_path):
+    """The agent may answer late after a restart: the fan cannot start before the backend knows
+    whether an update still runs (else it could start in the middle of one)."""
+    import asyncio
+
+    from windtunnel.app import Core
+
+    async def main() -> None:
+        core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+        core.agent.simulated = False  # as with the real agent
+        core.hold_until_resumed()
+        with pytest.raises(ValueError, match="update still running"):
+            core.control.start("manual")
+        await core.resume_system_job()  # no job: the fan is free again
+        assert core.control.hold is None
+        # an update still running: its own hold takes over, no gap in between
+        core.hold_until_resumed()
+        core.agent._job("update", "Update", ["$ windtunnel update", "✓ Done"])
+        await core.resume_system_job()
+        assert core.control.hold and "Install update" in core.control.hold
+
+    asyncio.run(main())
+
+
 def test_zeroing_and_repair_do_not_clear_each_others_hold(client):
     core = client.app.state.core
     client.post("/api/auth/unlock", json={"pin": "1234"})

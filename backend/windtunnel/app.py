@@ -34,6 +34,8 @@ from .ui_hub import UiHub
 
 log = logging.getLogger("windtunnel")
 
+# Held from the start until it is known whether an update, repair or rollback still runs.
+STARTUP_HOLD = "A check for an update still running"
 # The agent's job kinds for update, repair and rollback: the backend's job kind and title for each.
 SYSTEM_JOBS = {"update": ("update.install", "Install update"), "apply": ("apply", "Repair"), "rollback": ("rollback", "Roll back")}
 SIM_BY_DEVICE = {"wt-5e1f000a0a01": "aoa"}
@@ -217,17 +219,32 @@ class Core:
 
         return self.jobs.start(kind, title, run)
 
+    def hold_until_resumed(self) -> None:
+        """Called before the API serves: the fan cannot start until resume_system_job knows whether
+        an update still runs (the agent may take a while to answer after a restart). Not for the
+        simulated agent, which lives in this process and has no job left from before it."""
+        if not getattr(self.agent, "simulated", False) and not self.control.hold:
+            self.control.hold = STARTUP_HOLD
+
     async def resume_system_job(self) -> None:
         """After a restart (an update restarts this backend near its end), find the agent's newest
         update, repair or rollback: still running, it is followed again, so its log and result
         reach the screens; finished, `last_job` says how it ended."""
-        for _ in range(30):  # the agent may be restarting too
+        try:
+            await self._resume_system_job()
+        finally:
+            if self.control.hold == STARTUP_HOLD:
+                self.control.hold = None
+
+    async def _resume_system_job(self) -> None:
+        for _ in range(15):  # the agent may be restarting too (about 30 s at most)
             try:
                 jobs = (await self.agent.call("job.list", timeout=5)).get("jobs", [])
                 break
             except (TimeoutError, AgentError, OSError):
                 await asyncio.sleep(2)
         else:
+            log.warning("the agent did not answer: an update still running is not followed")
             return
         mine = sorted((j for j in jobs if j.get("kind") in SYSTEM_JOBS), key=lambda j: j.get("created") or 0)
         if not mine:
@@ -235,8 +252,8 @@ class Core:
         last = mine[-1]
         kind, title = SYSTEM_JOBS[last["kind"]]
         if last.get("state") == "running":
-            if not self.control.hold and self.control.mode == "stopped":
-                self.follow_system_job(kind, title, agent_job=last["job"])
+            if self.control.hold in (None, STARTUP_HOLD) and self.control.mode == "stopped":
+                self.follow_system_job(kind, title, agent_job=last["job"])  # replaces the startup hold
             return
         self.flags["last_job"] = {"kind": kind, "title": title, "state": last.get("state"),
                                   "finished": last.get("finished"),
@@ -303,6 +320,7 @@ class Core:
 
     def start(self) -> None:
         self.writer.start()
+        self.hold_until_resumed()
         loop = asyncio.get_running_loop()
         self.ui.loop = loop
         self.jobs.loop = loop

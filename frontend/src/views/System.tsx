@@ -66,12 +66,11 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   const jobs = useLive((s) => s.jobs);
   const [checked, setChecked] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
-  const [jobId, setJobId] = useState<string | null>(null);
   const [fullLog, setFullLog] = useState<string[] | null>(null);
-  // The job started here, or else the newest update, repair or rollback the tunnel computer
-  // knows: after its restart the backend follows the job again under a new id (an update reloads
-  // the page; a repair without a new version only reconnects it).
-  const job = (jobId ? jobs[jobId] : undefined) ?? Object.values(jobs).filter((j) => j.kind in JOB_KIND).pop() ?? null;
+  // The newest update, repair or rollback the tunnel computer knows, whichever screen started it:
+  // after its restart the backend follows the job again under a new id (an update reloads the
+  // page; a repair without a new version only reconnects it).
+  const job = Object.values(jobs).filter((j) => j.kind in JOB_KIND).pop() ?? null;
   const conn = useLive((s) => s.conn);
   const lastJob = useLive((s) => s.system?.last_job ?? null);
   const [dismissed, setDismissed] = useState<string | null>(() => {
@@ -150,7 +149,6 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
             const j: Job = await api.post(path);
             useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
             setFullLog(null);
-            setJobId(j.id);
           }, why);
         },
       );
@@ -162,14 +160,12 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
   const now = Date.now() / 1000;
   // How the last update, repair or rollback ended: from the job on this page, or else from the
   // backend (the job ended while no page followed it), for a few hours unless dismissed.
-  // It is known by the agent's job id (the same before and after the backend restarts), so OK
-  // stays pressed across a restart.
+  // The backend's record of the newest one that ended (set when it ends, kept across a restart),
+  // known by the agent's job id, so OK stays pressed across a restart. Not while one runs.
   const outcome: { key: string; kind: string; title: string; ok: boolean; error: string | null } | null =
-    job && job.state !== 'running'
-      ? { key: lastJob?.agent_job ?? job.id, kind: job.kind, title: job.title, ok: job.state === 'done', error: job.error }
-      : !job && lastJob?.finished && now - lastJob.finished < 6 * 3600
-        ? { key: lastJob.agent_job ?? String(lastJob.finished), kind: lastJob.kind, title: lastJob.title, ok: lastJob.state === 'done', error: lastJob.error }
-        : null;
+    job?.state !== 'running' && lastJob?.finished && now - lastJob.finished < 6 * 3600
+      ? { key: lastJob.agent_job ?? String(lastJob.finished), kind: lastJob.kind, title: lastJob.title, ok: lastJob.state === 'done', error: lastJob.error }
+      : null;
   const showOutcome = outcome && outcome.key !== dismissed;
   const dismiss = () => {
     if (!outcome) return;
