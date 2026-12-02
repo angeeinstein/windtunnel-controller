@@ -64,6 +64,10 @@ as_root() {
   fi
 }
 
+# The backend's data (/var/lib/windtunnel) is read and changed as the backend's own account,
+# never as root: the backend can swap anything in there for a link.
+as_backend() { as_root runuser -u windtunnel -- "$@"; }
+
 # Settings from config/local.yml (simple "key: value" lines).
 setting() { # <key>
   [[ -f "$CONFIG" ]] || return 0
@@ -313,7 +317,7 @@ cmd_info() {
     echo "Open:       http://<one of the addresses above>/"
   fi
   # The PIN is kept as it is in the backend's settings (D46): this shows the current one.
-  pin="$(as_root python3 -I -c '
+  pin="$(as_backend python3 -I -c '
 import json, sqlite3, sys
 db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
 row = db.execute("SELECT value FROM settings WHERE key = ?", ("admin_pin",)).fetchone()
@@ -366,7 +370,7 @@ cmd_demo_reset() {
     [[ "${answer,,}" == y* ]] || { echo "Nothing changed."; return 0; }
   fi
   as_root systemctl stop windtunnel
-  as_root rm -f /var/lib/windtunnel/windtunnel.db /var/lib/windtunnel/windtunnel.db-wal /var/lib/windtunnel/windtunnel.db-shm
+  as_backend rm -f /var/lib/windtunnel/windtunnel.db /var/lib/windtunnel/windtunnel.db-wal /var/lib/windtunnel/windtunnel.db-shm
   as_root systemctl start windtunnel
   echo "Demo data deleted; the backend starts again with its example data."
 }
