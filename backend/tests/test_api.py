@@ -95,3 +95,25 @@ def test_provisioning_image(tmp_path: Path):
     out = make_provisioning_image(tmp_path / "p.bin", ssid="windtunnel", psk="secretpass", server="10.42.0.1",
                                   token="abc", name="Pitot")
     assert out.stat().st_size == 0x6000
+
+
+def test_config_hash_matches_firmware_reference():
+    """Same canonical form as firmware/test_host/config_hash.py (whole floats as ints, sorted keys)."""
+    import hashlib
+    import json as _json
+
+    from windtunnel.nodes import TEMPLATES, config_hash
+    cfg = {"b": 1.0, "a": [2.5, 3.0], "name": "Kraftwaage ü"}
+    text = '{"a":[2.5,3],"b":1,"name":"Kraftwaage ü"}'
+    assert config_hash(cfg) == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    # Templates must only use drivers/params the firmware catalogue knows.
+    cat = {d["driver"]: d for d in _json.loads((Path(__file__).parents[1] / "windtunnel/sim/catalog.json").read_text())}
+    for tpl in TEMPLATES.values():
+        for comp in tpl["config"]["components"]:
+            d = cat[comp["driver"]]
+            names = {p["name"]: p for p in d["params"]}
+            for k, v in comp.get("params", {}).items():
+                assert k in names, (comp["id"], k)
+                if names[k]["type"] == "enum":
+                    assert v in names[k]["values"], (comp["id"], k, v)
+            assert set(comp.get("pins", {})) <= {p["name"] for p in d["pins"]}

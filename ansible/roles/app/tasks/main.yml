@@ -1,0 +1,328 @@
+---
+# The application (docs/spec/conventions.md, installed layout): the backend as the
+# systemd service windtunnel.service (user windtunnel), the built frontend beside it, and
+# the node firmware images. Code and builds come from this checkout; data lives in
+# /var/lib/windtunnel and is never touched by an update.
+
+# ---- Account and directories -------------------------------------------------------------
+
+- name: Look up the groups for the fan PWM and USB serial ports
+  ansible.builtin.getent:
+    database: group
+
+- name: Create the backend's system user
+  ansible.builtin.user:
+    name: windtunnel
+    group: windtunnel
+    # gpio exists on Raspberry Pi OS only.
+    groups: "{{ ['gpio', 'dialout', 'plugdev'] | select('in', ansible_facts['getent_group']) | list }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/windtunnel
+    create_home: false
+
+- name: Create the application directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.owner | default('root') }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop:
+    - {path: /opt/windtunnel}
+    - {path: /opt/windtunnel/app}
+    - {path: /opt/windtunnel/app/backend}
+    - {path: /opt/windtunnel/app/frontend}
+    - {path: /opt/windtunnel/bin}
+    - {path: /var/cache/windtunnel}
+    - {path: /var/lib/windtunnel, owner: windtunnel, mode: "0750"}
+    - {path: /var/lib/windtunnel/firmware, owner: windtunnel}
+
+- name: Install the fan switch-off program (ExecStopPost of the backend)
+  ansible.builtin.copy:
+    src: pwm-off
+    dest: /opt/windtunnel/bin/pwm-off
+    mode: "0755"
+
+# ---- uv (installs the backend's locked dependencies) ----------------------------------------
+
+- name: Read the installed uv version
+  ansible.builtin.command: /opt/windtunnel/tools/bin/uv --version
+  register: app_uv
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install uv {{ wt_uv_version }}
+  when: app_uv.rc != 0 or app_uv.stdout.split()[1] | default('') != wt_uv_version
+  block:
+    - name: Create the tools environment
+      ansible.builtin.command: python3 -m venv /opt/windtunnel/tools
+      args:
+        creates: /opt/windtunnel/tools/bin/pip
+
+    - name: Install uv from PyPI (pinned)
+      ansible.builtin.command:
+        argv: [/opt/windtunnel/tools/bin/pip, install, --quiet, --disable-pip-version-check, "uv=={{ wt_uv_version }}"]
+      changed_when: true
+
+# ---- Backend -------------------------------------------------------------------------------
+
+- name: Look for the backend's lockfile
+  ansible.builtin.stat:
+    path: "{{ wt_checkout }}/backend/uv.lock"
+  register: app_lock
+
+- name: Note that the backend is not in this checkout yet
+  ansible.builtin.debug:
+    msg: backend/uv.lock is missing in {{ wt_checkout }}; the backend is skipped (nothing to install yet).
+  when: not app_lock.stat.exists
+
+- name: Deploy the backend
+  when: app_lock.stat.exists
+  block:
+    # rsync lists what it changes (--itemize-changes); in a dry run it changes nothing.
+    - name: Copy the backend from the checkout
+      ansible.builtin.command:
+        argv: "{{ ['rsync', '--archive', '--delete', '--itemize-changes', '--no-owner', '--no-group',
+                   '--chmod=D0755,F0644', '--exclude=.venv/', '--exclude=__pycache__/', '--exclude=*.pyc',
+                   '--exclude=.pytest_cache/', '--exclude=.ruff_cache/', '--exclude=tests/', '--exclude=*.db',
+                   '--exclude=BUILD_INFO.json']
+                  + (['--dry-run'] if ansible_check_mode else [])
+                  + [wt_checkout ~ '/backend/', '/opt/windtunnel/app/backend/'] }}"
+      register: app_backend_sync
+      changed_when: app_backend_sync.stdout | trim | length > 0
+      check_mode: false
+      notify: Restart the backend
+
+    - name: Read the checked-out version
+      ansible.builtin.command:
+        argv: [git, -C, "{{ wt_checkout }}", log, -1, "--format=%H%n%h%n%cI"]
+      register: app_git_version
+      changed_when: false
+      check_mode: false
+      become: true
+      become_user: "{{ wt_user }}"
+
+    - name: Read the checked-out branch
+      ansible.builtin.command:
+        argv: [git, -C, "{{ wt_checkout }}", rev-parse, --abbrev-ref, HEAD]
+      register: app_git_branch
+      changed_when: false
+      check_mode: false
+      become: true
+      become_user: "{{ wt_user }}"
+
+    - name: Record the version for the System screen
+      ansible.builtin.copy:
+        dest: /opt/windtunnel/app/backend/BUILD_INFO.json
+        content: "{{ {'commit': app_git_version.stdout_lines[0], 'short': app_git_version.stdout_lines[1],
+                     'date': app_git_version.stdout_lines[2],
+                     'branch': app_git_branch.stdout | trim} | to_nice_json }}\n"
+        mode: "0644"
+
+    - name: Fingerprint the backend's dependencies
+      ansible.builtin.stat:
+        path: "{{ wt_checkout }}/backend/{{ item }}"
+        checksum_algorithm: sha256
+      loop: [pyproject.toml, uv.lock]
+      register: app_backend_files
+
+    - name: Read the fingerprint of the installed dependencies
+      ansible.builtin.slurp:
+        src: /opt/windtunnel/venv/.wt-stamp
+      register: app_venv_stamp
+      failed_when: false
+      check_mode: false
+
+    - name: Install the backend's locked dependencies (uv sync --frozen)
+      ansible.builtin.command:
+        argv: [/opt/windtunnel/tools/bin/uv, sync, --frozen, --no-dev, --python, /usr/bin/python3,
+               --directory, /opt/windtunnel/app/backend]
+      environment:
+        UV_PROJECT_ENVIRONMENT: /opt/windtunnel/venv
+        # Kept, so a repair without internet finds the packages it needs.
+        UV_CACHE_DIR: /var/cache/windtunnel/uv
+        UV_PYTHON_DOWNLOADS: never
+        UV_LINK_MODE: copy
+        UV_COMPILE_BYTECODE: "1"
+        UV_NO_PROGRESS: "1"
+      when: (app_venv_stamp.content | default('') | b64decode | trim) != app_venv_wanted
+      changed_when: true
+      notify: Restart the backend
+
+    - name: Remember the fingerprint of the installed dependencies
+      ansible.builtin.copy:
+        dest: /opt/windtunnel/venv/.wt-stamp
+        content: "{{ app_venv_wanted }}\n"
+        mode: "0644"
+      when: not ansible_check_mode
+
+# ---- Frontend ------------------------------------------------------------------------------
+#
+# Built on the machine (deployment spec, build artifacts) with Debian's Node.js, as the
+# administrator in the checkout, and only when its tracked files changed: the last build
+# stays in frontend/dist, so a repair needs no internet.
+
+- name: Look for the frontend's lockfile
+  ansible.builtin.stat:
+    path: "{{ wt_checkout }}/frontend/package-lock.json"
+  register: app_frontend_lock
+
+- name: Note that the frontend is not in this checkout yet
+  ansible.builtin.debug:
+    msg: frontend/package-lock.json is missing in {{ wt_checkout }}; the frontend is skipped.
+  when: not app_frontend_lock.stat.exists
+
+- name: Build and deploy the frontend
+  when: app_frontend_lock.stat.exists
+  block:
+    - name: Install Node.js and npm
+      ansible.builtin.apt:
+        name: [nodejs, npm]
+        state: present
+
+    - name: Fingerprint the frontend's tracked files
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail &&
+          git -c safe.directory='{{ wt_checkout }}' ls-files -z -- frontend
+          | while IFS= read -r -d '' file; do if [ -f "$file" ]; then sha256sum -- "$file"; fi; done
+          | sha256sum | cut -d' ' -f1
+        executable: /bin/bash
+        chdir: "{{ wt_checkout }}"
+      register: app_frontend_hash
+      changed_when: false
+      check_mode: false
+
+    - name: Read the fingerprint of the last build
+      ansible.builtin.slurp:
+        src: "{{ wt_checkout }}/frontend/dist/.wt-source-hash"
+      register: app_frontend_built
+      failed_when: false
+      check_mode: false
+
+    - name: Build the frontend (npm ci && npm run build)
+      ansible.builtin.command:
+        argv: [runuser, -u, "{{ wt_user }}", --, env, "HOME={{ wt_home }}", sh, -c,
+               "npm ci --no-audit --no-fund && npm run build"]
+        chdir: "{{ wt_checkout }}/frontend"
+      when: (app_frontend_built.content | default('') | b64decode | trim) != app_frontend_hash.stdout
+      changed_when: true
+
+    - name: Remember what the build was made from
+      ansible.builtin.copy:
+        dest: "{{ wt_checkout }}/frontend/dist/.wt-source-hash"
+        content: "{{ app_frontend_hash.stdout }}\n"
+        owner: "{{ wt_user }}"
+        mode: "0644"
+      when: not ansible_check_mode
+
+    - name: Copy the built frontend into place
+      ansible.builtin.command:
+        argv: "{{ ['rsync', '--archive', '--delete', '--itemize-changes', '--no-owner', '--no-group',
+                   '--chmod=D0755,F0644', '--exclude=.wt-source-hash']
+                  + (['--dry-run'] if ansible_check_mode else [])
+                  + [wt_checkout ~ '/frontend/dist/', '/opt/windtunnel/app/frontend/'] }}"
+      register: app_frontend_sync
+      changed_when: app_frontend_sync.stdout | trim | length > 0
+      # In a dry run before the first build there is no dist yet.
+      failed_when: app_frontend_sync.rc != 0 and not ansible_check_mode
+      check_mode: false
+
+# ---- Node firmware -------------------------------------------------------------------------
+#
+# The version firmware/VERSION pins, from the GitHub release fw-v<version>, verified
+# against SHA256SUMS. A missing download never fails the apply: offline, the nodes keep
+# their firmware and the next apply with internet fetches it.
+
+- name: Read the pinned node firmware version
+  ansible.builtin.slurp:
+    src: "{{ wt_checkout }}/firmware/VERSION"
+  register: app_firmware_version
+  failed_when: false
+
+- name: Fetch the node firmware
+  when: wt_firmware_download | bool and app_firmware_pinned | length > 0
+  block:
+    - name: Download and verify the node firmware {{ app_firmware_pinned }}
+      ansible.builtin.command:
+        argv: "{{ ['/usr/bin/python3', role_path ~ '/files/fetch-firmware', app_firmware_pinned,
+                   '/var/lib/windtunnel/firmware',
+                   'https://github.com/' ~ wt_github_repo ~ '/releases/download/fw-v' ~ app_firmware_pinned]
+                  + (['--check'] if ansible_check_mode else []) }}"
+      register: app_firmware
+      changed_when: app_firmware.stdout == 'downloaded' or (ansible_check_mode and app_firmware.stdout == 'missing')
+      failed_when: false
+      check_mode: false
+
+    - name: Warn that the node firmware is not there
+      ansible.builtin.debug:
+        msg: >-
+          Node firmware {{ app_firmware_pinned }} could not be fetched
+          ({{ app_firmware.stdout | default('') }} {{ app_firmware.stderr | default('') }},
+          exit code {{ app_firmware.rc }}).
+          The UI cannot update the nodes until it is there; apply again with internet.
+      when: app_firmware.rc != 0 or app_firmware.stdout is search('not downloaded')
+
+# ---- Configuration, fan PWM, service --------------------------------------------------------
+
+# Raspberry Pi 5: PWM0 of the RP1 chip (GPIO12) once the overlay is loaded (after the
+# restart that follows the first apply). Its pwmchip number depends on the kernel.
+- name: Find the fan's PWM chip
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      for chip in /sys/class/pwm/pwmchip*; do
+        case "$(readlink -f "$chip")" in *1f00098000.pwm*) basename "$chip" | tr -dc 0-9; echo; esac;
+      done
+    executable: /bin/bash
+  register: app_pwm_found
+  changed_when: false
+  check_mode: false
+  when: wt_pi and wt_fan_pwm_chip == 'auto'
+
+- name: Note that the fan's PWM chip is found after the restart
+  ansible.builtin.debug:
+    msg: >-
+      The fan PWM (GPIO12) appears after the restart that loads the boot setting. Restart
+      (sudo reboot), then run ./windtunnel apply once more so the backend finds it.
+  when: wt_pi and wt_mode == 'hardware' and wt_fan_pwm_chip == 'auto' and app_pwm_found.stdout | trim | length == 0
+
+- name: Write the backend configuration
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/windtunnel/config.toml
+    owner: root
+    group: windtunnel
+    mode: "0640"
+  notify: Restart the backend
+
+- name: Let the backend drive the fan PWM (Raspberry Pi)
+  ansible.builtin.copy:
+    src: 99-windtunnel-pwm.rules
+    dest: /etc/udev/rules.d/99-windtunnel-pwm.rules
+    mode: "0644"
+  when: wt_pi
+  notify: Apply the PWM permissions
+
+- name: Install the backend service
+  ansible.builtin.template:
+    src: windtunnel.service.j2
+    dest: /etc/systemd/system/windtunnel.service
+    mode: "0644"
+  register: app_unit
+  notify: Restart the backend
+
+- name: Check for the installed backend
+  ansible.builtin.stat:
+    path: /opt/windtunnel/venv/bin/windtunnel-backend
+  register: app_backend_installed
+
+- name: Start the backend at boot
+  ansible.builtin.systemd_service:
+    name: windtunnel
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: app_backend_installed.stat.exists and not (ansible_check_mode and app_unit is changed)

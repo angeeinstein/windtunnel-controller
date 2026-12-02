@@ -1,0 +1,224 @@
+# Deployment guide
+
+How to install, update and repair the wind tunnel controller, on the tunnel's
+Raspberry Pi and as a demo on any Debian 13 machine. The design behind it is in
+[spec/deployment.md](spec/deployment.md); paths, service names and the agent
+protocol are fixed in [spec/conventions.md](spec/conventions.md).
+
+**In short:** everything on the machine is described in this repository and
+applied by Ansible, which runs on the machine itself. `./windtunnel apply` brings
+the machine to the state of the checked-out version. Running it again is always
+safe: install, update and repair are the same step. Recorded data lives in
+`/var/lib/windtunnel/` and is never touched by an update.
+
+## What gets installed
+
+| Part | Where | Notes |
+|---|---|---|
+| Checkout (source of truth) | `~/windtunnel-controller` | Owned by your user. `config/local.yml` holds this machine's settings. |
+| Backend | `/opt/windtunnel/app/backend`, venv `/opt/windtunnel/venv` | Service `windtunnel.service` on port 80, user `windtunnel` |
+| Web UI | `/opt/windtunnel/app/frontend` | Built on the machine from `frontend/` |
+| Agent | `/opt/windtunnel/agent/` | Service `windtunnel-agent.service` (root), socket `/run/windtunnel-agent/agent.sock` |
+| Settings for the backend | `/etc/windtunnel/config.toml` | Written by apply; change `config/local.yml` instead |
+| Secrets | `/etc/windtunnel/secrets/` | `node_token`, `admin_pin`, `ap_psk`; made once, shown by `./windtunnel info` |
+| Data | `/var/lib/windtunnel/` | Database, node firmware images (`firmware/<version>/`) |
+| Agent jobs | `/var/lib/windtunnel-agent/jobs/` | Record and log of every update, repair and flash |
+
+The roles (in `ansible/roles/`) and which profile uses them:
+
+| Role | tunnel | demo | What it does |
+|---|---|---|---|
+| `base` | yes | yes | Packages, time zone, language, journal limits, secrets. Tunnel only: host name `windtunnel`, chrony (time for the nodes), `config.txt` (fan PWM on GPIO12, RTC battery charging). |
+| `network` | yes | – | The Wi-Fi access point `windtunnel` at 10.42.0.1, DHCP and DNS for it, `windtunnel.local`, no internet for its devices. |
+| `kiosk` | yes | – | Automatic login, Chromium full screen on the UI, on-screen keyboard. |
+| `app` | yes | yes | Backend, web UI, node firmware download, `config.toml`, the backend service. |
+| `agent` | yes | yes | The root agent the backend uses for updates, network, USB sticks, flashing nodes, time and restart. |
+
+## Install on the tunnel's Raspberry Pi
+
+You need: Raspberry Pi 5 with the NVMe SSD, the touchscreen, and internet for the
+installation (a USB Wi-Fi stick on a phone hotspot, USB tethering from a phone, or a
+network cable).
+
+1. **Flash the SSD** with Raspberry Pi Imager (SSD in a USB adapter, or the Pi's own
+   SSD while booted from an SD card):
+   * Device *Raspberry Pi 5*, operating system *Raspberry Pi OS (64-bit)* (the one
+     **with desktop**, current release, Debian 13 "Trixie"), storage: the SSD.
+   * In the customisation ("Edit settings"): host name `windtunnel`; a user name and
+     password (this is your account on the Pi; the touchscreen logs in as this user);
+     time zone `Europe/Vienna` and your keyboard layout; under *Services* enable SSH.
+   * **Leave Wi-Fi empty.** The built-in Wi-Fi becomes the tunnel's access point. (If
+     you set it anyway, the Pi uses it for the installation; at the next restart the
+     access point takes the radio over and that network is no longer joined.)
+2. **Boot** from the SSD. A Pi 5 with current firmware boots from NVMe by itself; if
+   not: `sudo raspi-config` → Advanced Options → Boot Order → NVMe/USB Boot.
+3. **Connect the internet:** plug in the USB Wi-Fi stick and join the phone hotspot
+   from the desktop's network menu (or `nmcli device wifi connect "<hotspot>" password "<password>" ifname wlan1`),
+   or switch on USB tethering on a phone connected by USB, or plug in a network cable.
+4. **Run the installer** in a terminal on the Pi or over SSH, as your user (not root):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/angeeinstein/windtunnel-controller/main/install.sh | bash
+   ```
+   It clones the repository to `~/windtunnel-controller`, installs the Ansible
+   toolchain into `.venv`, asks for the Wi-Fi country (`AT`) and the time zone
+   (`Europe/Vienna`), and applies everything. It asks for your password once (sudo).
+   The first run takes a while (packages, the web UI build, the node firmware download).
+5. **Restart** when it says so (`sudo reboot`): the fan PWM and the RTC charging are
+   boot settings. After the restart run `cd ~/windtunnel-controller && ./windtunnel apply`
+   once more, so the backend finds the fan PWM (its `pwmchip` number exists only after
+   the restart).
+6. The touchscreen shows the UI. The access point `windtunnel` is up at `10.42.0.1`.
+   `./windtunnel info` shows the Wi-Fi passphrase and the first admin PIN.
+
+**RTC battery.** The official rechargeable ML-2020 cell is charged by the Pi only when
+`config/local.yml` has `wt_rtc_rechargeable: true` (then apply and restart). Never set
+it for a CR2032.
+
+**Another branch.** `WT_BRANCH=<branch>` before `bash` in the installer line (or
+`wt_branch:` in `config/local.yml`) makes the Pi follow that branch, for example to
+try a development branch on the tunnel.
+
+### The tunnel's network
+
+* The **access point** `windtunnel` (WPA2, 2.4 GHz channel 6) is the Pi's own network
+  for the nodes and for laptops or phones. The Pi is always `10.42.0.1`, also reachable
+  as `http://windtunnel/` and `http://windtunnel.local/` on it. It hands out addresses
+  `10.42.0.10–250`, and tells the nodes to take their time from the Pi.
+* Its name, passphrase and channel are changed in the UI (Admin → Network). The change
+  takes effect at once and is **undone after 3 minutes unless it is confirmed** from
+  the UI, so a typo cannot lock everyone out.
+* Devices on the access point get **no internet** through the Pi. To let laptops use
+  the Pi's uplink, set `wt_ap_share_internet: true` and apply.
+* The **uplink** (internet for updates and time only) is a USB Wi-Fi stick that joins
+  saved networks (the phone hotspot; saved from the UI, Admin → Network), or USB
+  tethering, or a cable. Whichever is plugged in is used; the access point is never
+  the way out.
+
+### The touchscreen (kiosk)
+
+| | |
+|---|---|
+| Automatic | Login of your user; Chromium full screen on `http://localhost/` (it waits for the backend after a restart and starts again whenever it ends); no screen blanking (the desktop's panel and blanking are not started); no "restore pages" prompt after a power cut; no pinch zoom or swipe-back; no translate or password prompts. |
+| Should work, not checked on the hardware yet | The on-screen keyboard (squeekboard) opening for text fields: Chromium is started with Wayland text input enabled. Numbers have the UI's own keypad either way (D38). If the keyboard does not appear, a USB keyboard works. |
+| Not automatic | Hiding the mouse pointer: labwc has no setting for it. It is not shown while only the touchscreen is used on current versions; a mouse makes it appear. |
+
+For maintenance on the screen itself, set `wt_kiosk: false` and apply: the normal
+desktop comes back at the next login. `./windtunnel logs kiosk` shows Chromium's output.
+
+## Demo install (Proxmox container, VM, laptop)
+
+The demo profile installs the same software with a simulated fan, tunnel and nodes:
+for showing the UI, teaching and development. There is no access point and no kiosk.
+
+**Proxmox LXC container:**
+
+* Template: **Debian 13** (`debian-13-standard`). **Unprivileged** is fine.
+* Options → Features: **nesting = on** (the default for new unprivileged containers
+  in current Proxmox). Debian 13's systemd sandboxes its own services with namespaces,
+  which fail without it. The wind tunnel services and the agent's jobs (`systemd-run`)
+  do not need more than that; no other feature (keyctl, FUSE, device access) is needed.
+* 2 cores, 2 GB memory (the web UI build needs about 1 GB), 8 GB disk, network by DHCP.
+
+Then, in the container's console as root (a fresh container has no other account,
+which is fine for a demo):
+
+```bash
+apt update && apt install -y curl
+curl -fsSL https://raw.githubusercontent.com/angeeinstein/windtunnel-controller/main/install.sh | bash -s -- --profile demo
+```
+
+Open `http://<container address>/` (`./windtunnel info` lists the addresses). The UI
+always shows a "Simulated data" badge. `./windtunnel demo-reset` deletes the recorded
+data and starts fresh.
+
+In a demo, the backend simulates the agent (updates, network, USB and power answer
+plausibly and do nothing). To install real updates from the UI, set
+`wt_demo_use_agent: true` and apply; `./windtunnel update` works in any case.
+
+The same works on a Debian 13 VM or laptop. On a machine with your own account, run
+the installer as that user (not root).
+
+## Updating
+
+* **From the UI:** Admin → System → Update shows the uplink, the current version and
+  the new commits; *Install* runs the update as a job and shows its log. The UI
+  reconnects after the backend restarted.
+* **From a terminal:** `cd ~/windtunnel-controller && ./windtunnel update`. It gets the
+  newest version (`git pull --ff-only` of the tracked branch), remembers the version it
+  replaced, and applies.
+* **Repair** (same version, everything put back in place): `./windtunnel apply`, or
+  Repair in the UI. No internet is needed when nothing changed.
+* `./windtunnel plan` shows what apply would change without changing anything.
+* If the pinned node firmware (`firmware/VERSION`) changed, apply downloads it and the
+  UI offers to update the nodes over the air.
+
+Only one update, repair or setup runs at a time, whether it was started in a terminal
+or from the UI. A second one says so and stops.
+
+## Rolling back
+
+`./windtunnel rollback` (or *Roll back* in the UI) checks out the version that was
+active before the last update and applies it. The checkout is then not on a branch
+("detached HEAD") and updates are paused:
+
+* `./windtunnel update` returns to the newest version of the branch;
+* `./windtunnel rollback` again returns to where the rollback started.
+
+Rolling back changes the software only. Recorded data stays; if the newer version
+had already changed the database layout, the older one may not read it (see the
+backend's migration notes). Older node firmware versions are kept in
+`/var/lib/windtunnel/firmware/`, so the nodes can be rolled back from the UI too.
+
+## The agent
+
+The backend runs without root rights. For the few actions that need root it asks the
+agent (`windtunnel-agent.service`, root), through a Unix socket that only the group
+`windtunnel` can open. The agent offers a fixed list of actions and checks every
+argument; nothing is passed through a shell.
+
+| Action | What it does |
+|---|---|
+| `update.check` | `git fetch`, lists the new commits |
+| `update.install`, `apply`, `rollback` | Runs `./windtunnel update`, `apply` or `rollback` as a job |
+| `uplink.status`, `uplink.list`, `uplink.join`, `uplink.forget` | The internet uplink: state (none, connected, internet), saved and visible networks of the USB Wi-Fi stick |
+| `ap.get`, `ap.set`, `ap.confirm` | The access point's name, passphrase and channel (undone after 3 minutes unless confirmed) |
+| `usb.list`, `usb.mount`, `usb.eject` | USB sticks for the export (FAT32, exFAT, NTFS), mounted at `/run/windtunnel/usb/<label>` for the backend |
+| `serial.list`, `serial.flash` | Nodes plugged into the Pi's USB; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job, with images from `/var/lib/windtunnel/` only |
+| `time.set` | Sets the clock by hand, only while it is not synchronised |
+| `system.reboot`, `system.shutdown` | 3 seconds later, so the answer still reaches the UI |
+| `job.status`, `job.log`, `job.list` | Progress and log of jobs |
+
+**Jobs** (updates, repairs, rollbacks, flashing) run in their own transient systemd
+unit `windtunnel-job-<id>`, so they keep running when the backend and the agent
+restart during an update. Their record and log are in `/var/lib/windtunnel-agent/jobs/`
+(the newest 30 are kept).
+
+For testing on the machine: `sudo python3 /opt/windtunnel/agent/windtunnel_agent.py call ping`
+(or any action, e.g. `call uplink.status`, `call job.status '{"job": "<id>"}'`).
+The agent's tests: `python3 -m unittest discover -s agent/tests`.
+
+## Settings
+
+Change settings in `config/local.yml`, then `./windtunnel apply`. Every setting and its
+default is described in `ansible/group_vars/all/main.yml`; the most used ones are in
+`config/local.example.yml`. Settings changed by hand in system files are put back by the
+next apply.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Something is wrong, no idea what | `./windtunnel apply` repairs whatever this repository describes. `./windtunnel info` shows the state. |
+| The UI does not load | `./windtunnel logs` (backend log), `systemctl status windtunnel`. The backend reports itself ready to systemd; if it does not within 60 s, systemd restarts it. |
+| "already running" | An update, repair or setup runs (maybe from the UI). Wait for it; the UI shows its log, or `journalctl -u 'windtunnel-job-*'`. |
+| An update from the UI failed | Its log: in the UI, or `/var/lib/windtunnel-agent/jobs/<id>.log`. Fix the cause (often: no internet), then Repair. |
+| `./windtunnel update` says "local changes" | Someone edited files in the checkout. `git status` shows them; `git stash` (or `git checkout -- <file>`) and update again. |
+| Wrong version after an experiment | `./windtunnel rollback`, or `./windtunnel update` for the newest. |
+| The access point is not visible | `nmcli connection show wt-ap`; `sudo nmcli connection up wt-ap`. Check the Wi-Fi country (`wt_wifi_country`) and `journalctl -u NetworkManager`. |
+| Devices on the access point have no internet | Intended (`wt_ap_share_internet: false`). |
+| `windtunnel.local` does not open on a laptop | Use `http://10.42.0.1/` or `http://windtunnel/`. |
+| The fan does not react (hardware mode) | Restarted after the first install? `ls /sys/class/pwm/`, then `./windtunnel apply` once more. The backend's log says which `pwmchip` it uses (`/etc/windtunnel/config.toml`, `[fan]`). |
+| The clock is wrong | The RTC battery may be empty and there was no internet. Connect the uplink (chrony syncs), or set the time in the UI (Admin → System). |
+| The node firmware is missing | Apply needs internet once to download it; `./windtunnel info` shows whether it is there. |
+| The touchscreen shows the desktop instead of the UI | `wt_kiosk` must be true; apply, then restart. `./windtunnel logs kiosk`. |
+| The checkout is broken beyond repair | Data is outside it: `mv ~/windtunnel-controller ~/windtunnel-controller.old` and run the installer again (keep `config/local.yml` from the old one). Reflashing the SSD and installing again is supported too; copy `/var/lib/windtunnel/` and `/etc/windtunnel/` first to keep the data and the secrets. |

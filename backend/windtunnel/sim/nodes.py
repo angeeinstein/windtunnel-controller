@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import time
+from pathlib import Path
 from typing import Any
 
 import websockets
@@ -22,49 +23,16 @@ from .plant import Plant
 log = logging.getLogger("windtunnel.sim.nodes")
 FW_VERSION = "1.0.0"
 
-CATALOG: list[dict[str, Any]] = [
-    {"driver": "i2c_bus", "version": 1, "title": "I²C bus",
-     "pins": [{"name": "sda", "role": "io", "required": True}, {"name": "scl", "role": "io", "required": True}],
-     "params": [{"name": "freq_hz", "type": "int", "min": 10000, "max": 1000000, "default": 400000}],
-     "channels": [], "actions": []},
-    {"driver": "sdp8xx", "version": 1, "title": "Sensirion SDP8xx/SDP3x differential pressure",
-     "pins": [], "uses": [{"name": "bus", "driver": "i2c_bus"}],
-     "params": [{"name": "address", "type": "enum", "values": ["0x25", "0x26"], "default": "0x26"},
-                {"name": "averaging", "type": "bool", "default": True}],
-     "channels": [{"name": "dp", "dir": "in", "unit": "Pa", "type": "float", "nominal_rate_hz": 100},
-                  {"name": "temp", "dir": "in", "unit": "°C", "type": "float", "nominal_rate_hz": 100}],
-     "actions": [{"name": "zero", "args": [], "help": "Store the current reading as zero flow"}]},
-    {"driver": "hx711", "version": 1, "title": "HX711 load-cell ADC",
-     "pins": [{"name": "dout", "role": "input", "required": True}, {"name": "sck", "role": "output", "required": True}],
-     "params": [{"name": "gain", "type": "enum", "values": [128, 64, 32], "default": 128},
-                {"name": "avg", "type": "int", "min": 1, "max": 64, "default": 1}],
-     "channels": [{"name": "raw", "dir": "in", "unit": "counts", "type": "float", "nominal_rate_hz": 10}],
-     "actions": [{"name": "tare", "args": [{"name": "samples", "type": "int", "default": 20}],
-                  "help": "Measure and store the zero offset on the node"}]},
-    {"driver": "servo_pwm", "version": 1, "title": "Hobby servo (PWM)",
-     "pins": [{"name": "signal", "role": "output", "required": True}],
-     "params": [{"name": "min_us", "type": "int", "min": 500, "max": 2500, "default": 1000},
-                {"name": "max_us", "type": "int", "min": 500, "max": 2500, "default": 2000},
-                {"name": "min_deg", "type": "float", "min": -90, "max": 90, "default": -15},
-                {"name": "max_deg", "type": "float", "min": -90, "max": 90, "default": 25},
-                {"name": "max_rate_deg_s", "type": "float", "min": 0.1, "max": 360, "default": 10}],
-     "channels": [{"name": "angle", "dir": "out", "unit": "°", "type": "float"},
-                  {"name": "angle_cmd", "dir": "in", "unit": "°", "type": "float", "nominal_rate_hz": 10}],
-     "actions": []},
-    {"driver": "sim", "version": 1, "title": "Signal generator (simulated data)",
-     "pins": [], "params": [{"name": "shape", "type": "enum", "values": ["sine", "step", "noise"], "default": "sine"},
-                            {"name": "period_s", "type": "float", "min": 0.1, "max": 3600, "default": 10}],
-     "channels": [{"name": "value", "dir": "in", "unit": "", "type": "float", "nominal_rate_hz": 10}],
-     "actions": []},
-]
-CATALOG_HASH = "sha256:" + hashlib.sha256(json.dumps(CATALOG, sort_keys=True).encode()).hexdigest()
+# The real firmware's driver catalogue (firmware/test_host: `tests --catalog`), so forms match real nodes.
+CATALOG: list[dict[str, Any]] = json.loads((Path(__file__).parent / "catalog.json").read_text())
+CATALOG_TEXT = json.dumps(CATALOG, separators=(",", ":"), ensure_ascii=False)
+CATALOG_HASH = "sha256:" + hashlib.sha256(CATALOG_TEXT.encode()).hexdigest()
 
 
-def config_hash(config: dict | None) -> str:
-    """Hash of a node config (must match NodeHub.config_hash)."""
-    if not config:
-        return ""
-    return "sha256:" + hashlib.sha256(json.dumps(config, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def config_hash(config: dict | None) -> str | None:
+    """Hash of a node config, as the firmware computes it (None without config)."""
+    from ..nodes import config_hash as canonical_hash
+    return canonical_hash(config) or None
 
 
 class SimNode:
@@ -113,7 +81,7 @@ class SimNode:
             return
         self.adopted = bool(welcome.get("adopted"))
         if welcome.get("need_catalog"):
-            await ws.send(json.dumps({"t": "event", "kind": "catalog", "data": {"hash": CATALOG_HASH, "drivers": CATALOG}}))
+            await ws.send(f'{{"t":"event","kind":"catalog","data":{{"catalog_hash":"{CATALOG_HASH}","drivers":{CATALOG_TEXT}}}}}')
         if welcome.get("config"):
             await self.apply_config(ws, welcome["config"])
         self.reboot.clear()
@@ -136,7 +104,8 @@ class SimNode:
 
     async def apply_config(self, ws: Any, cfg: dict) -> None:
         self.config = cfg
-        await ws.send(json.dumps({"t": "event", "kind": "config.applied", "data": {"config_hash": config_hash(cfg)}}))
+        await ws.send(json.dumps({"t": "event", "kind": "config.applied",
+                                  "data": {"ok": True, "config_hash": config_hash(cfg), "changed": True, "warnings": []}}))
 
     def components(self, driver: str) -> list[dict]:
         return [c for c in (self.config or {}).get("components", []) if c.get("driver") == driver]
@@ -190,11 +159,12 @@ class SimNode:
             self.boot = time.time() + 3
             await ws.close()
         elif op == "ota.start":
-            await reply()
             for p in range(0, 101, 10):
-                await ws.send(json.dumps({"t": "event", "kind": "ota.progress", "data": {"percent": p}}))
+                await ws.send(json.dumps({"t": "event", "kind": "ota.progress",
+                                          "data": {"state": "download" if p < 100 else "done", "pct": p}}))
                 await asyncio.sleep(0.3)
             self.fw = str(args.get("version", self.fw))
+            await reply(result={"version": self.fw, "bytes": int(args.get("size", 0)), "rebooting": True})
             self.reboot.set()
             await ws.close()
         elif op in ("node.factory_reset",):
@@ -213,7 +183,9 @@ class SimNode:
             await ws.send(json.dumps({"t": "state", "uptime_s": int(time.time() - self.boot), "rssi": self.rssi(),
                                       "heap": 182000, "time_synced": True,
                                       "identify": time.time() < self.identify_until,
-                                      "components": {c["id"]: "ok" for c in (self.config or {}).get("components", [])}}))
+                                      "config_hash": config_hash(self.config), "adopted": self.adopted,
+                                      "components": {c["id"]: {"driver": c["driver"], "state": "ok"}
+                                                     for c in (self.config or {}).get("components", [])}}))
             await asyncio.sleep(5)
 
     async def sender(self, ws: Any) -> None:

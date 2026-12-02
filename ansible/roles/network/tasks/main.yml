@@ -52,12 +52,13 @@
 
 - name: Find the Wi-Fi adapters
   ansible.builtin.shell:
-    cmd: >-
-      set -o pipefail;
+    # One line per adapter: name, MAC address, driver.
+    cmd: |
+      set -o pipefail
       for dev in /sys/class/net/*; do
-        [ -d "$dev/wireless" ] || [ -d "$dev/phy80211" ] || continue;
-        printf '%s %s %s\n' "$(basename "$dev")" "$(cat "$dev/address")"
-        "$(basename "$(readlink -f "$dev/device/driver" 2>/dev/null)" 2>/dev/null)";
+        [ -d "$dev/wireless" ] || [ -d "$dev/phy80211" ] || continue
+        driver="$(readlink -f "$dev/device/driver" 2>/dev/null || true)"
+        echo "$(basename "$dev") $(cat "$dev/address") ${driver##*/}"
       done
     executable: /bin/bash
   register: network_wifi_list

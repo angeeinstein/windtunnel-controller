@@ -1,0 +1,54 @@
+// The component layer: driver instances built from the config, the shared
+// polling task (acq_poll) and the layer lock. Applying a config restarts
+// this layer without a reboot.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "actuator.hpp"
+#include "cJSON.h"
+#include "config.hpp"
+#include "driver.hpp"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+namespace wt::components {
+
+struct Component {
+  ComponentConfig cfg;
+  std::unique_ptr<Driver> drv;
+  std::unique_ptr<Lease> lease;  // actuators only
+  std::string setup_error;       // configure() failed: the driver is not running
+  int64_t next_poll_us = 0;
+  bool running() const { return drv && setup_error.empty(); }
+};
+
+void init();  // layer lock and the acq_poll task
+// Stops the running components and builds the ones of `cfg`.
+void apply(const NodeConfig& cfg);
+void stop_all();
+
+// component.action; runs on the command worker.
+Status action(const std::string& component, const std::string& action, const cJSON* args, cJSON* result);
+
+// {"<id>": {"driver": .., "state": "ok|error|stopped|failsafe", "error": .., ...}}
+cJSON* status_json();
+bool has_problem();  // a component error or an active failsafe
+
+// Holds the layer lock; the component list may only be used while held.
+class Guard {
+ public:
+  explicit Guard(TickType_t wait);
+  ~Guard();
+  Guard(const Guard&) = delete;
+  Guard& operator=(const Guard&) = delete;
+  bool held() const { return held_; }
+  std::vector<std::unique_ptr<Component>>& list();
+
+ private:
+  bool held_;
+};
+
+}  // namespace wt::components

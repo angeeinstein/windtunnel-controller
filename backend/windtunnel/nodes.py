@@ -25,15 +25,15 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "config": {"schema": 1, "batch_ms": 100, "components": [
             {"id": "i2c0", "driver": "i2c_bus", "pins": {"sda": 16, "scl": 5}, "params": {"freq_hz": 400000}},
             {"id": "sdp", "driver": "sdp8xx", "pins": {}, "uses": {"bus": "i2c0"},
-             "params": {"address": "0x26", "averaging": True}},
+             "params": {"address": 38, "rate_hz": 100, "averaging": True}},
         ]},
     },
     "balance": {
         "title": "Force-balance node", "alias": "balance",
         "config": {"schema": 1, "batch_ms": 100, "components": [
-            {"id": "lift_front", "driver": "hx711", "pins": {"dout": 16, "sck": 4}, "params": {"gain": 128}},
-            {"id": "lift_rear", "driver": "hx711", "pins": {"dout": 18, "sck": 19}, "params": {"gain": 128}},
-            {"id": "drag", "driver": "hx711", "pins": {"dout": 17, "sck": 5}, "params": {"gain": 128}},
+            {"id": "lift_front", "driver": "hx711", "pins": {"dout": 16, "sck": 4}, "params": {"gain": 128, "rate_hz": 10}},
+            {"id": "lift_rear", "driver": "hx711", "pins": {"dout": 18, "sck": 19}, "params": {"gain": 128, "rate_hz": 10}},
+            {"id": "drag", "driver": "hx711", "pins": {"dout": 17, "sck": 5}, "params": {"gain": 128, "rate_hz": 10}},
         ]},
     },
     "aoa": {
@@ -48,11 +48,34 @@ TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 
+def canonical(o: Any) -> Any:
+    """Whole-number floats become integers, exactly like the firmware's canonical JSON."""
+    if isinstance(o, float) and o.is_integer() and abs(o) < 2**53:
+        return int(o)
+    if isinstance(o, dict):
+        return {k: canonical(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [canonical(v) for v in o]
+    return o
+
+
 def config_hash(config: dict | None) -> str:
-    """Canonical hash of a node config: sha256 of compact, key-sorted JSON."""
+    """sha256 of the canonical config JSON (firmware/README.md, firmware/test_host/config_hash.py)."""
     if not config:
         return ""
-    return "sha256:" + hashlib.sha256(json.dumps(config, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    text = json.dumps(canonical(config), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+UNITS = {"degC": "°C", "deg": "°"}
+
+
+def _comp_state(v: Any, online: bool) -> str:
+    if not online:
+        return "offline"
+    if isinstance(v, dict):
+        return str(v.get("state", "unknown"))
+    return str(v) if v else "unknown"
 
 
 class NodeError(Exception):
@@ -132,7 +155,9 @@ class NodeHub:
             d = cat.get(c.get("driver"), {})
             comps.append({**c, "channels": [f"{c['id']}.{ch['name']}" for ch in d.get("channels", [])],
                           "actions": [a["name"] for a in d.get("actions", [])],
-                          "status": (s.state.get("components", {}) if s else {}).get(c["id"], "unknown" if s else "offline")})
+                          "status": _comp_state((s.state.get("components", {}) if s else {}).get(c["id"]), s is not None),
+                          "error": ((s.state.get("components", {}) if s else {}).get(c["id"]) or {}).get("error")
+                          if s and isinstance((s.state.get("components", {})).get(c["id"]), dict) else None})
         st = dict(s.state) if s else {}
         return {
             "device_id": did, "name": r["name"], "alias": r["alias"], "template": r.get("template"),
@@ -228,7 +253,7 @@ class NodeHub:
     async def _event(self, s: Session, msg: dict) -> None:
         kind, data = msg.get("kind"), msg.get("data") or {}
         if kind == "catalog":
-            h = data.get("hash") or s.hello.get("catalog_hash")
+            h = data.get("catalog_hash") or data.get("hash") or s.hello.get("catalog_hash")
             drivers = data.get("drivers") or []
             self.catalog_cache[h] = drivers
             self.db.execute("INSERT OR REPLACE INTO catalogs(hash,data) VALUES(?,?)", (h, json.dumps(drivers)))
@@ -236,7 +261,8 @@ class NodeHub:
             if s.adopted:
                 self._define_channels(s.device_id)
         elif kind == "ota.progress":
-            s.ota = {"percent": data.get("percent"), "state": data.get("state", "downloading")}
+            pct = data.get("pct", data.get("percent"))
+            s.ota = {"percent": pct, "state": data.get("state", "download"), "msg": data.get("msg")}
             self.events("node.ota", {"device_id": s.device_id, **(s.ota or {})})
         elif kind in ("component.error", "actuator.failsafe", "config.applied", "config.error"):
             self.db.event(f"node.{kind}", {"device_id": s.device_id, **data})
@@ -285,9 +311,10 @@ class NodeHub:
                     continue
                 rate = int(ch.get("nominal_rate_hz") or 10)
                 key = f"{row['alias']}.{comp['id']}.{ch['name']}"
+                unit = UNITS.get(ch.get("unit", ""), ch.get("unit", ""))
                 self.store.define(Channel(
-                    key=key, label=f"{row['name']} · {comp['id']}.{ch['name']}", unit=ch.get("unit", ""),
-                    digits=0 if ch.get("unit") == "counts" else 3, kind="node", group="Raw",
+                    key=key, label=f"{row['name']} · {comp['id']}.{ch['name']}", unit=unit,
+                    digits=0 if unit == "counts" else 3, kind="node", group="Raw",
                     origin={"node": device_id, "component": comp["id"], "channel": ch["name"], "driver": comp["driver"]},
                     max_age_ms=max(300, int(3000 / max(rate, 1)) + 300), color="--faint",
                     description=f"{d.get('title', comp['driver'])} on node {row['name']}"), rate_hz=max(rate, 10))

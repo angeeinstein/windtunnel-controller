@@ -84,7 +84,8 @@
       ansible.builtin.debug:
         msg: >-
           {{ 'Touchscreen: http://localhost/ · on the Wi-Fi: http://10.42.0.1/ or http://windtunnel.local/'
-             if wt_profile == 'tunnel' else 'Open http://' ~ (ansible_facts['default_ipv4']['address'] | default('<address>')) ~ '/' }}.
+             if wt_profile == 'tunnel'
+             else 'Open http://' ~ (ansible_facts['default_ipv4']['address'] | default('<address>')) ~ '/' }}.
           The Wi-Fi passphrase and the first admin PIN: ./windtunnel info
       tags: always
 

@@ -48,7 +48,7 @@ uvicorn (1 process, 1 worker, D42) ── FastAPI app ── lifespan starts:
 ```
 
 **systemd integration** (`hardware` mode):
-* `Type=notify` with `WatchdogSec=2`. The controller loop sends `WATCHDOG=1` each cycle, so a stalled loop gets the process killed and restarted.
+* `Type=notify` with `WatchdogSec=5`. The controller loop sends `WATCHDOG=1` each cycle, so a stalled loop gets the process killed and restarted.
 * `ExecStopPost` runs a tiny script that sets the PWM duty to 0 and disables the channel. **A sysfs PWM keeps running when the process dies**, so this step is mandatory.
 * On startup the fan output is always initialised at 0.
 

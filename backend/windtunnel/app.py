@@ -92,7 +92,7 @@ class Core:
         return info
 
     def firmware_info(self) -> dict:
-        """Newest node firmware image available under firmware_dir/<version>/manifest.json."""
+        """Newest node firmware under firmware_dir/<version>/manifest.json (release zip, see firmware-release.yml)."""
         if time.monotonic() - self._fw_cache[0] < 30:
             return self._fw_cache[1]
         best: dict = {}
@@ -101,19 +101,24 @@ class Core:
             for m in sorted(d.glob("*/manifest.json")):
                 try:
                     man = json.loads(m.read_text())
-                except ValueError:
+                    app = man["app"]
+                    app_file = app["file"] if isinstance(app, dict) else str(app)
+                except (ValueError, KeyError, TypeError):
                     continue
-                app = man.get("app", "firmware.bin")
-                app_path = m.parent / app
+                app_path = m.parent / app_file
                 if not app_path.exists():
                     continue
                 ver = str(man.get("version", m.parent.name))
-                if not best or _vkey(ver) > _vkey(best["version"]):
-                    best = {"version": ver, "app": app, "dir": str(m.parent), "size": app_path.stat().st_size,
-                            "sha256": hashlib.sha256(app_path.read_bytes()).hexdigest(), "files": man.get("files", [])}
+                if best and _vkey(ver) <= _vkey(best["version"]):
+                    continue
+                prov = next((p for p in man.get("partitions", []) if p.get("label") == "prov"), None)
+                best = {"version": ver, "app": app_file, "dir": str(m.parent), "size": app_path.stat().st_size,
+                        "sha256": (app.get("sha256") if isinstance(app, dict) else None)
+                        or hashlib.sha256(app_path.read_bytes()).hexdigest(),
+                        "images": man.get("images", []), "prov_offset": int(prov["offset"], 0) if prov else 0x3A0000}
         if not best and self.settings.simulated:
             best = {"version": "1.1.0", "app": "firmware.bin", "dir": "", "size": 1_200_000, "sha256": "0" * 64,
-                    "files": [], "simulated": True}
+                    "images": [], "prov_offset": 0x3A0000, "simulated": True}
         self._fw_cache = (time.monotonic(), best)
         return best
 
@@ -125,16 +130,24 @@ class Core:
         prov_path = self.settings.data_dir / "firmware" / "provisioning.bin"
         ssid, psk = self.ap_credentials()
         make_provisioning_image(prov_path, ssid=ssid, psk=psk, server="10.42.0.1", token=self.node_token, name=name)
-        images = [{"offset": int(f["offset"], 0) if isinstance(f["offset"], str) else int(f["offset"]),
-                   "path": str(Path(fw["dir"]) / f["name"])} for f in fw.get("files", []) if f.get("name") != "provisioning"]
-        images.append({"offset": 0x3A0000, "path": str(prov_path)})
+        images = []
+        for img in fw.get("images", []):
+            off = img["offset"]
+            images.append({"offset": int(off, 0) if isinstance(off, str) else int(off), "path": str(Path(fw["dir"]) / img["file"])})
+        images.append({"offset": fw["prov_offset"], "path": str(prov_path)})
         return images
 
     def ap_credentials(self) -> tuple[str, str]:
-        psk = ""
-        if self.settings.secrets_dir and (self.settings.secrets_dir / "ap_psk").exists():
-            psk = (self.settings.secrets_dir / "ap_psk").read_text().strip()
-        return "windtunnel", psk
+        """AP name from /etc/windtunnel/ap.json (managed by the agent), passphrase from secrets/ap_psk."""
+        ssid, psk = "windtunnel", ""
+        sd = self.settings.secrets_dir
+        if sd and (sd / "ap_psk").exists():
+            psk = (sd / "ap_psk").read_text().strip()
+        apj = (sd.parent / "ap.json") if sd else None
+        if apj and apj.exists():
+            with contextlib.suppress(ValueError, OSError):
+                ssid = json.loads(apj.read_text()).get("ssid", ssid)
+        return ssid, psk
 
     def system_flags(self) -> dict:
         return {"agent_simulated": bool(getattr(self.agent, "simulated", False)), "uplink": self.flags.get("uplink"),

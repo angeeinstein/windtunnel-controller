@@ -299,7 +299,7 @@ EOF
 
 cmd_info() {
   local addresses ap_ssid ap_psk pin version branch fw
-  addresses="$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" { sub(/\/.*/, "", $4); printf "%s (%s)  ", $4, $2 }')"
+  addresses="$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" { sub(/\/.*/, "", $4); printf "%s (%s)  ", $4, $2 }' || true)"
   echo "Profile:    $(profile)   Host: $(hostname)"
   echo "Addresses:  ${addresses:-none}"
   if [[ "$(profile)" == tunnel ]]; then
@@ -320,7 +320,7 @@ cmd_info() {
   if [[ -x /opt/windtunnel/venv/bin/python ]]; then
     echo "Backend:    $(/opt/windtunnel/venv/bin/python -c 'import importlib.metadata as m; print(m.version("windtunnel"))' 2>/dev/null || echo unknown)"
   fi
-  fw="$(tr -d '[:space:]' < "$ROOT/firmware/VERSION" 2>/dev/null || true)"
+  fw="$(tr -d '[:space:]' 2>/dev/null < "$ROOT/firmware/VERSION" || true)"
   if [[ -n "$fw" ]]; then
     if [[ -f "/var/lib/windtunnel/firmware/$fw/manifest.json" ]]; then
       echo "Firmware:   $fw (downloaded)"
@@ -328,9 +328,10 @@ cmd_info() {
       echo "Firmware:   $fw (not downloaded yet; apply fetches it when online)"
     fi
   fi
-  local unit
+  local unit state
   for unit in windtunnel windtunnel-agent; do
-    printf '%-11s %s\n' "$unit:" "$(systemctl is-active "$unit" 2>/dev/null || true)"
+    state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    printf 'Service:    %-17s %s\n' "$unit" "${state:-unknown}"
   done
   [[ ! -e /run/reboot-required ]] ||
     echo "Restart needed: a boot setting changed (e.g. the fan PWM or the RTC battery). sudo reboot"

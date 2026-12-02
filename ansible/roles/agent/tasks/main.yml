@@ -1,0 +1,114 @@
+---
+# The agent (docs/spec/deployment.md): a small root service with a fixed list of actions
+# for the backend (updates, network, USB sticks, flashing nodes, time, restart). The
+# backend reaches it through a Unix socket only the group windtunnel can open.
+- name: Look for this checkout's CLI
+  ansible.builtin.stat:
+    path: "{{ wt_checkout }}/windtunnel"
+  register: agent_cli
+
+- name: Check that the agent can use the checkout
+  ansible.builtin.assert:
+    that: agent_cli.stat.exists and agent_cli.stat.executable
+    fail_msg: "The agent runs {{ wt_checkout }}/windtunnel for updates, which does not exist or is not executable."
+    quiet: true
+
+- name: Install what the agent uses
+  ansible.builtin.apt:
+    name: [git, util-linux]
+    state: present
+
+# USB sticks for the export: FAT and exFAT are in the kernel, NTFS needs ntfs-3g; udisks2
+# powers a stick off after "eject". Not in a demo (no USB there).
+- name: Install what the agent uses for USB sticks
+  ansible.builtin.apt:
+    name: [ntfs-3g, udisks2]
+    state: present
+    install_recommends: false
+  when: wt_profile == 'tunnel'
+
+- name: Create the agent's directory
+  ansible.builtin.file:
+    path: /opt/windtunnel/agent
+    state: directory
+    mode: "0755"
+
+- name: Install the agent
+  ansible.builtin.copy:
+    src: "{{ wt_checkout }}/agent/windtunnel_agent.py"
+    dest: /opt/windtunnel/agent/windtunnel_agent.py
+    mode: "0755"
+  notify: Restart the agent
+
+# esptool flashes nodes plugged into the Pi's USB (serial.flash). In the agent's own
+# environment with a pinned version, so a system update never changes it.
+- name: Read the installed esptool version
+  ansible.builtin.command: /opt/windtunnel/agent/venv/bin/esptool version
+  register: agent_esptool
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: wt_agent_esptool | bool
+
+- name: Install esptool {{ wt_esptool_version }}
+  when: wt_agent_esptool | bool and wt_esptool_version not in agent_esptool.stdout | default('')
+  block:
+    - name: Create the agent's environment
+      ansible.builtin.command: python3 -m venv /opt/windtunnel/agent/venv
+      args:
+        creates: /opt/windtunnel/agent/venv/bin/pip
+
+    - name: Install esptool from PyPI (pinned)
+      ansible.builtin.command:
+        argv: [/opt/windtunnel/agent/venv/bin/pip, install, --quiet, --disable-pip-version-check,
+               "esptool=={{ wt_esptool_version }}"]
+      changed_when: true
+
+- name: Tell the agent where things are
+  ansible.builtin.copy:
+    dest: /etc/windtunnel/agent.env
+    content: |
+      # Managed by the wind tunnel controller (ansible/roles/agent).
+      WT_CHECKOUT={{ wt_checkout }}
+      WT_ADMIN_USER={{ wt_user }}
+      WT_PROFILE={{ wt_profile }}
+      WT_ESPTOOL=/opt/windtunnel/agent/venv/bin/esptool
+    mode: "0644"
+  notify: Restart the agent
+
+- name: Install the agent service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/windtunnel-agent.service
+    content: |
+      # Managed by the wind tunnel controller (ansible/roles/agent).
+      [Unit]
+      Description=Wind tunnel agent (root actions for the backend)
+      Before=windtunnel.service
+      After=NetworkManager.service
+
+      [Service]
+      EnvironmentFile=/etc/windtunnel/agent.env
+      ExecStart=/usr/bin/python3 /opt/windtunnel/agent/windtunnel_agent.py serve
+      # /run/windtunnel-agent/agent.sock: group windtunnel, mode 0660 (made by the agent).
+      RuntimeDirectory=windtunnel-agent
+      RuntimeDirectoryMode=0755
+      # Job records and logs: /var/lib/windtunnel-agent/jobs.
+      StateDirectory=windtunnel-agent
+      StateDirectoryMode=0700
+      Restart=always
+      RestartSec=2
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  notify: Restart the agent
+  register: agent_unit
+
+- name: Start the agent at boot
+  ansible.builtin.systemd_service:
+    name: windtunnel-agent
+    enabled: true
+    state: started
+    daemon_reload: true
+  # A dry run on a fresh system has no unit file yet.
+  when: not (ansible_check_mode and agent_unit is changed)

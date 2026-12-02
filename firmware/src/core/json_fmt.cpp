@@ -31,6 +31,11 @@ void append_float(std::string& out, float v) {
     out += "null";
     return;
   }
+  if (v == std::floor(v) && std::fabs(v) < 1e9f) {  // e.g. ADC counts: "-4410", not "-4.41e+03"
+    std::snprintf(buf, sizeof buf, "%.0f", static_cast<double>(v));
+    out += buf;
+    return;
+  }
   for (int p = 1; p <= 9; ++p) {
     std::snprintf(buf, sizeof buf, "%.*g", p, static_cast<double>(v));
     if (std::strtof(buf, nullptr) == v) break;

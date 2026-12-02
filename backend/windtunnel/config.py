@@ -12,7 +12,7 @@ MODES = ("hardware", "demo", "dev")
 
 @dataclass
 class FanConfig:
-    pwm_chip: int = 0
+    pwm_chip: int | str = "auto"  # number of /sys/class/pwm/pwmchip<N>, or "auto" (Pi 5 RP1 PWM)
     pwm_channel: int = 0
     frequency_hz: int = 2000
 
@@ -61,7 +61,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         if raw.get(key):
             setattr(s, key, Path(raw[key]))
     if isinstance(raw.get("fan"), dict):
-        s.fan = FanConfig(**{k: int(v) for k, v in raw["fan"].items() if k in FanConfig.__dataclass_fields__})
+        fan = {k: v for k, v in raw["fan"].items() if k in FanConfig.__dataclass_fields__}
+        s.fan = FanConfig(**{k: (v if k == "pwm_chip" and v == "auto" else int(v)) for k, v in fan.items()})
     if isinstance(raw.get("sim"), dict) and "nodes" in raw["sim"]:
         s.sim = SimConfig(nodes=[str(n) for n in raw["sim"]["nodes"]])
     env = os.environ

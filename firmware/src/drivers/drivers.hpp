@@ -1,0 +1,19 @@
+// Factories of the built-in drivers (one file per driver in this directory).
+#pragma once
+
+#include <memory>
+
+#include "driver.hpp"
+
+namespace wt {
+
+std::unique_ptr<Driver> make_i2c_bus();
+std::unique_ptr<Driver> make_sdp8xx();
+std::unique_ptr<Driver> make_hx711();
+std::unique_ptr<Driver> make_servo_pwm();
+std::unique_ptr<Driver> make_gpio_in();
+std::unique_ptr<Driver> make_gpio_out();
+std::unique_ptr<Driver> make_adc();
+std::unique_ptr<Driver> make_sim();
+
+}  // namespace wt

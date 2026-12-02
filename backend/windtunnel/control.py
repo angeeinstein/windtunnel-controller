@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import socket
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -40,43 +41,81 @@ class SimulatedFan:
 
 
 class PwmSysfs:
-    """Hardware PWM through /sys/class/pwm (GPIO12 = PWM0 ch0 with dtoverlay=pwm,pin=12,func=4)."""
+    """Hardware PWM through /sys/class/pwm (GPIO12 = PWM0 ch0 with dtoverlay=pwm,pin=12,func=4).
+
+    `chip` may be "auto": the Raspberry Pi 5 RP1 PWM is found by its device name. Until the chip and
+    its permissions are there (first boot after the overlay, udev rule), init is retried every 5 s.
+    """
 
     simulated = False
+    RP1_PWM = "1f00098000.pwm"
 
-    def __init__(self, chip: int, channel: int, frequency_hz: int, linearisation: list[tuple[float, float]] | None = None):
-        self.base = Path(f"/sys/class/pwm/pwmchip{chip}")
-        self.ch = self.base / f"pwm{channel}"
+    def __init__(self, chip: int | str, channel: int, frequency_hz: int,
+                 linearisation: list[tuple[float, float]] | None = None):
+        self.chip = chip
         self.channel = channel
         self.period_ns = int(1e9 / frequency_hz)
         self.lin = linearisation  # [(percent_of_10V, duty_percent)]
         self.ok = False
+        self.ch: Path | None = None
+        self._next_try = 0.0
         self._init()
 
-    def _w(self, path: Path, value: str) -> None:
-        path.write_text(value)
+    def _find_chip(self) -> Path | None:
+        if self.chip != "auto":
+            return Path(f"/sys/class/pwm/pwmchip{int(self.chip)}")
+        for p in sorted(Path("/sys/class/pwm").glob("pwmchip*")):
+            if self.RP1_PWM in str(p.resolve()):
+                return p
+        return None
+
+    @staticmethod
+    def _w(path: Path, value: str, retries: int = 20) -> None:
+        for i in range(retries):
+            try:
+                path.write_text(value)
+                return
+            except PermissionError:
+                if i == retries - 1:
+                    raise
+                time.sleep(0.1)  # the udev rule fixes permissions right after export
 
     def _init(self) -> None:
+        self._next_try = time.monotonic() + 5
+        base = self._find_chip()
+        if base is None or not base.exists():
+            log.error("Fan PWM chip not found (chip=%s); retrying every 5 s", self.chip)
+            return
+        ch = base / f"pwm{self.channel}"
         try:
-            if not self.ch.exists():
-                self._w(self.base / "export", str(self.channel))
-            self._w(self.ch / "duty_cycle", "0")
-            self._w(self.ch / "period", str(self.period_ns))
-            self._w(self.ch / "duty_cycle", "0")
-            self._w(self.ch / "enable", "1")
-            self.ok = True
+            if not ch.exists():
+                self._w(base / "export", str(self.channel))
+                for _ in range(20):
+                    if ch.exists():
+                        break
+                    time.sleep(0.05)
+            self._w(ch / "duty_cycle", "0")
+            self._w(ch / "period", str(self.period_ns))
+            self._w(ch / "duty_cycle", "0")
+            self._w(ch / "enable", "1")
+            self.ch, self.ok = ch, True
+            log.info("Fan PWM on %s, %d Hz", ch, int(1e9 / self.period_ns))
         except OSError as e:
-            log.error("PWM init failed (%s); fan output disabled", e)
+            log.error("PWM init failed (%s); retrying every 5 s", e)
 
     def set(self, percent: float) -> None:
         if not self.ok:
-            return
+            if time.monotonic() >= self._next_try:
+                self._init()
+            if not self.ok:
+                return
         p = max(0.0, min(100.0, percent))
         duty = interp(self.lin, p) if self.lin else p
         try:
-            self._w(self.ch / "duty_cycle", str(int(self.period_ns * duty / 100.0)))
+            self._w(self.ch / "duty_cycle", str(int(self.period_ns * duty / 100.0)), retries=1)  # type: ignore[operator]
         except OSError as e:
             log.error("PWM write failed: %s", e)
+            self.ok = False
 
     def safe_off(self) -> None:
         self.set(0.0)

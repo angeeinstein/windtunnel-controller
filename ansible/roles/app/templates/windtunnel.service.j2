@@ -1,0 +1,30 @@
+# Managed by the wind tunnel controller (ansible/roles/app, docs/spec/conventions.md).
+[Unit]
+Description=Wind tunnel controller (backend and web UI)
+After=network.target windtunnel-agent.service
+
+[Service]
+Type=notify
+# The controller loop sends WATCHDOG=1 every cycle; a stalled loop is killed and restarted.
+WatchdogSec=5
+User=windtunnel
+Group=windtunnel
+# Port 80 without root (D42).
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/var/lib/windtunnel
+ExecStart=/opt/windtunnel/venv/bin/windtunnel-backend serve --config /etc/windtunnel/config.toml
+{% if wt_mode == 'hardware' %}
+# A sysfs PWM keeps running when the process dies: fan to 0 after every stop. "+": as
+# root, so it works even if the PWM's permissions are wrong.
+ExecStopPost=+/opt/windtunnel/bin/pwm-off
+{% endif %}
+Restart=always
+RestartSec=2
+TimeoutStartSec=60
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

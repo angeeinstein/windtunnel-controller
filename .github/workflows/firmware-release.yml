@@ -1,0 +1,127 @@
+name: Node firmware release
+
+# A tag fw-v<version> (equal to firmware/VERSION) builds the node firmware and publishes
+# it as a GitHub release. The Pi's apply downloads it from there (ansible/roles/app),
+# checks node-firmware-<version>.zip against SHA256SUMS and each image against the
+# manifest.json inside it:
+#
+#   git tag fw-v1.0.0 && git push origin fw-v1.0.0
+on:
+  push:
+    tags: ["fw-v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag must match firmware/VERSION
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#fw-v}"
+          pinned="$(tr -d '[:space:]' < firmware/VERSION)"
+          if [ "$version" != "$pinned" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match firmware/VERSION ($pinned)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Cache PlatformIO (toolchain and ESP-IDF)
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install platformio==6.2.0
+
+      - name: Build
+        run: pio run -d firmware -e esp32dev
+
+      - name: Package the images
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 - <<'EOF'
+          """node-firmware-<version>.zip: the images, their flash offsets and SHA-256 in
+          manifest.json (offsets from ESP-IDF's flasher_args.json; the partition table as
+          read from partitions.bin, e.g. where the provisioning NVS goes), and SHA256SUMS."""
+          import hashlib, json, os, struct, zipfile
+
+          version = os.environ["VERSION"]
+          build = "firmware/.pio/build/esp32dev"
+          os.makedirs("dist", exist_ok=True)
+
+          def sha256(path):
+              with open(os.path.join(build, path), "rb") as file:
+                  return hashlib.sha256(file.read()).hexdigest()
+
+          with open(os.path.join(build, "flasher_args.json")) as file:
+              flasher = json.load(file)
+          # flasher_args.json names ESP-IDF's own build files; PlatformIO copies them here.
+          wanted = [("bootloader", "bootloader.bin"), ("partition-table", "partitions.bin"),
+                    ("otadata", "ota_data_initial.bin"), ("app", "firmware.bin")]
+          images = []
+          for role, name in wanted:
+              if role not in flasher:
+                  continue
+              if not os.path.exists(os.path.join(build, name)):
+                  if role == "otadata":
+                      continue
+                  raise SystemExit(f"{name} is missing in {build}")
+              images.append({"role": role, "file": name, "offset": flasher[role]["offset"],
+                             "size": os.path.getsize(os.path.join(build, name)), "sha256": sha256(name)})
+          if [i["role"] for i in images][:2] != ["bootloader", "partition-table"] or images[-1]["role"] != "app":
+              raise SystemExit(f"unexpected images: {images}")
+
+          types = {0: "app", 1: "data"}
+          partitions = []
+          with open(os.path.join(build, "partitions.bin"), "rb") as file:
+              table = file.read()
+          for start in range(0, len(table), 32):
+              entry = table[start:start + 32]
+              if entry[:2] != b"\xaa\x50":
+                  break
+              kind, subtype, offset, size = struct.unpack_from("<BBII", entry, 2)
+              label = entry[12:28].split(b"\0")[0].decode()
+              partitions.append({"label": label, "type": types.get(kind, kind), "subtype": subtype,
+                                 "offset": f"0x{offset:x}", "size": size})
+
+          app = images[-1]
+          manifest = {"version": version, "chip": flasher.get("extra_esptool_args", {}).get("chip", "esp32"),
+                      "flash_settings": flasher.get("flash_settings", {}), "images": images,
+                      "app": {"file": app["file"], "size": app["size"], "sha256": app["sha256"]},
+                      "partitions": partitions}
+          name = f"node-firmware-{version}.zip"
+          with zipfile.ZipFile(os.path.join("dist", name), "w", zipfile.ZIP_DEFLATED) as archive:
+              for image in images:
+                  archive.write(os.path.join(build, image["file"]), image["file"])
+              archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
+          with open(os.path.join("dist", name), "rb") as file:
+              digest = hashlib.sha256(file.read()).hexdigest()
+          with open(os.path.join("dist", "SHA256SUMS"), "w") as file:
+              file.write(f"{digest}  {name}\n")
+          print(json.dumps(manifest, indent=2))
+          EOF
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/node-firmware-"$VERSION".zip dist/SHA256SUMS \
+            --title "Node firmware $VERSION" \
+            --notes "Node firmware $VERSION for the wind tunnel nodes (ESP32). \
+          The Pi downloads it during apply when firmware/VERSION is $VERSION."

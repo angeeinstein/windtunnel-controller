@@ -1,0 +1,1110 @@
+#!/usr/bin/env python3
+"""Wind tunnel agent: the backend's hands for the few things that need root.
+
+Runs as root under systemd (windtunnel-agent.service) and answers on a Unix socket that
+only the group windtunnel can open (docs/spec/conventions.md, agent protocol):
+
+  request:  one JSON line   {"action": "<name>", "args": {...}}
+  response: one JSON line   {"ok": true, "result": ...}
+                         or {"ok": false, "error": "<text>", "code": "<kind>"}
+
+It offers a fixed list of actions (ACTIONS below) and nothing else. Every argument is
+checked strictly, and commands are run as argument lists, never through a shell.
+
+Long actions (update, apply, rollback, flashing a node) are jobs: each runs in its own
+transient systemd unit (windtunnel-job-<id>), so it keeps running when the agent or the
+backend restart (an update restarts both). Their records and logs are kept in
+/var/lib/windtunnel-agent/jobs/.
+
+Python standard library only.
+
+  windtunnel_agent.py serve                    the service
+  windtunnel_agent.py run-job <id>             one job (started by the agent via systemd-run)
+  windtunnel_agent.py call <action> [<json>]   send one request to the running agent
+"""
+
+import contextlib
+import datetime
+import fcntl
+import glob
+import grp
+import json
+import os
+import pwd
+import re
+import secrets
+import shutil
+import signal
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+
+VERSION = "1.0.0"
+
+# Where things are; the agent role writes these to /etc/windtunnel/agent.env.
+CHECKOUT = os.environ.get("WT_CHECKOUT", "")
+ADMIN_USER = os.environ.get("WT_ADMIN_USER", "")
+PROFILE = os.environ.get("WT_PROFILE", "tunnel")
+ESPTOOL = os.environ.get("WT_ESPTOOL", "/opt/windtunnel/agent/venv/bin/esptool")
+SOCKET = os.environ.get("WT_AGENT_SOCKET", "/run/windtunnel-agent/agent.sock")
+SOCKET_GROUP = os.environ.get("WT_AGENT_GROUP", "windtunnel")
+STATE = os.environ.get("WT_AGENT_STATE", "/var/lib/windtunnel-agent")
+DATA_DIR = os.environ.get("WT_DATA_DIR", "/var/lib/windtunnel")
+APP_USER = os.environ.get("WT_APP_USER", "windtunnel")
+USB_ROOT = os.environ.get("WT_USB_ROOT", "/run/windtunnel/usb")
+AP_SETTINGS = os.environ.get("WT_AP_SETTINGS", "/etc/windtunnel/ap.json")
+AP_PSK = os.environ.get("WT_AP_PSK", "/etc/windtunnel/secrets/ap_psk")
+AP = "wt-ap"  # the access point's NetworkManager connection (network role)
+
+# The agent's settings a job process needs (where its record is, and the checkout).
+JOB_SETTINGS = ("WT_CHECKOUT", "WT_ADMIN_USER", "WT_AGENT_STATE")
+JOBS_KEPT = 30
+AP_REVERT_SECONDS = 180
+REQUEST_MAX = 64 * 1024
+LOG_CHUNK = 256 * 1024
+JOB_ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z][a-z-]{0,30}-[0-9a-f]{4}$")
+BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+
+jobs_lock = threading.Lock()
+ap_lock = threading.Lock()
+
+
+class Refused(Exception):
+    """A request that is understood but not done. code: invalid (bad arguments), busy
+    (something else is running), not_found, unavailable (not on this machine), failed."""
+
+    def __init__(self, message, code="invalid"):
+        super().__init__(message)
+        self.code = code
+
+
+# ---- Helpers ------------------------------------------------------------------------------
+
+
+def log(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def read(path, default=None):
+    try:
+        with open(path) as file:
+            return file.read().strip()
+    except OSError:
+        return default
+
+
+def run(argv, timeout=60, env=None):
+    """Runs a command (an argument list, no shell) and returns (exit code, output)."""
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                                env={**os.environ, "LC_ALL": "C", **(env or {})})
+        return result.returncode, (result.stdout + result.stderr).strip()
+    except FileNotFoundError:
+        return 127, f"{argv[0]} is not installed"
+    except subprocess.TimeoutExpired:
+        return 124, f"{argv[0]} did not finish within {timeout} s"
+
+
+def write_file(path, text, mode=0o644, group=None):
+    """Writes a file whole (a temporary file renamed over it)."""
+    temporary = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as file:
+        file.write(text)
+    os.chmod(temporary, mode)
+    if group:
+        with contextlib.suppress(KeyError, OSError):
+            os.chown(temporary, 0, grp.getgrnam(group).gr_gid)
+    os.replace(temporary, path)
+
+
+def cli():
+    return os.path.join(CHECKOUT, "windtunnel")
+
+
+def admin_user():
+    """The account that owns the checkout (git runs as this account)."""
+    if ADMIN_USER:
+        return ADMIN_USER
+    try:
+        return pwd.getpwuid(os.stat(CHECKOUT).st_uid).pw_name
+    except (OSError, KeyError):
+        return "root"
+
+
+def config_value(key):
+    """A top-level "key: value" setting of config/local.yml (no YAML library needed)."""
+    text = read(os.path.join(CHECKOUT, "config", "local.yml"), "") or ""
+    match = re.search(rf"^{re.escape(key)}:[ \t]*(.*?)[ \t]*(?:#.*)?$", text, re.M)
+    return match.group(1).strip().strip("\"'") if match else ""
+
+
+def tracked_branch():
+    branch = config_value("wt_branch") or "main"
+    return branch if BRANCH.match(branch) and ".." not in branch else "main"
+
+
+# ---- Argument checks ----------------------------------------------------------------------
+
+
+def text_arg(args, key, pattern=None, max_length=200):
+    value = args.get(key)
+    if not isinstance(value, str) or not value or len(value) > max_length:
+        raise Refused(f"{key} must be a text of 1 to {max_length} characters")
+    if pattern and not re.fullmatch(pattern, value):
+        raise Refused(f"{key} is not valid")
+    return value
+
+
+def int_arg(args, key, low, high, default=None):
+    value = args.get(key, default)
+    if isinstance(value, str) and re.fullmatch(r"0x[0-9a-fA-F]{1,8}|[0-9]{1,10}", value):
+        value = int(value, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise Refused(f"{key} must be a number from {low} to {high}")
+    return value
+
+
+def ssid_arg(args, key="ssid"):
+    value = args.get(key)
+    controls = isinstance(value, str) and any(ord(c) < 32 or ord(c) == 127 for c in value)
+    if not isinstance(value, str) or not 1 <= len(value.encode()) <= 32 or controls:
+        raise Refused("the network name must have 1 to 32 characters (no control characters)")
+    return value
+
+
+def psk_arg(args, key="psk", required=True):
+    value = args.get(key)
+    if value in (None, "") and not required:
+        return ""
+    if not isinstance(value, str):
+        raise Refused("the passphrase must be a text")
+    if re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        return value
+    if not 8 <= len(value) <= 63 or any(not 32 <= ord(c) <= 126 for c in value):
+        raise Refused("the passphrase must have 8 to 63 characters: letters, digits, spaces and the usual signs")
+    if value != value.strip():
+        raise Refused("the passphrase must not start or end with a space")
+    return value
+
+
+def under_data_dir(path):
+    """A regular file inside /var/lib/windtunnel (also after resolving links)."""
+    if not isinstance(path, str) or not path.startswith("/") or "\0" in path or len(path) > 4096:
+        raise Refused("image paths must be absolute")
+    real = os.path.realpath(path)
+    root = os.path.realpath(DATA_DIR) + os.sep
+    if not real.startswith(root):
+        raise Refused(f"image paths must be inside {DATA_DIR}")
+    if not os.path.isfile(real):
+        raise Refused(f"{path} does not exist", "not_found")
+    if os.path.getsize(real) > 16 * 1024 * 1024:
+        raise Refused(f"{path} is larger than a node's flash")
+    return real
+
+
+# ---- Jobs ---------------------------------------------------------------------------------
+#
+# A job is <id>.json (what, when, result) and <id>.log (its output). "run-job" (this file
+# run as a separate process, in its own transient unit) executes it and records the
+# result, so the agent itself only starts and watches jobs.
+
+
+def jobs_dir():
+    return os.path.join(STATE, "jobs")
+
+
+def job_path(job_id, suffix):
+    if not isinstance(job_id, str) or not JOB_ID.match(job_id):
+        raise Refused("unknown job", "not_found")
+    return os.path.join(jobs_dir(), f"{job_id}{suffix}")
+
+
+def job_write(job):
+    write_file(job_path(job["id"], ".json"), json.dumps(job), mode=0o600)
+
+
+def job_alive(job):
+    pid = job.get("pid")
+    if not pid:
+        return False
+    cmdline = read(f"/proc/{pid}/cmdline", "") or ""
+    return "run-job" in cmdline and job["id"] in cmdline
+
+
+def job_read(job_id):
+    try:
+        with open(job_path(job_id, ".json")) as file:
+            job = json.load(file)
+    except (OSError, ValueError):
+        raise Refused("unknown job", "not_found") from None
+    if job.get("finished") is None and not job_alive(job) and time.time() - job.get("created", 0) > 30:
+        # Gone without recording a result (e.g. power cut).
+        job.update(finished=time.time(), exit=-1, error="stopped unexpectedly")
+        job_write(job)
+    return job
+
+
+def job_state(job):
+    if job.get("finished") is None:
+        return "running"
+    return "done" if job.get("exit") == 0 else "failed"
+
+
+def job_summary(job):
+    return {"job": job["id"], "kind": job["kind"], "title": job["title"], "state": job_state(job),
+            "exit": job.get("exit"), "created": job.get("created"), "finished": job.get("finished")}
+
+
+def jobs_all():
+    result = []
+    for path in sorted(glob.glob(os.path.join(jobs_dir(), "*.json")), reverse=True):
+        with contextlib.suppress(Refused):
+            result.append(job_read(os.path.basename(path)[:-5]))
+    return result
+
+
+def running_jobs(group=None):
+    return [job for job in jobs_all() if job_state(job) == "running" and group in (None, job.get("group"))]
+
+
+def cli_busy():
+    """Whether ./windtunnel holds its lock now (an update or repair started in a terminal).
+    Only looks: a lock taken here for an instant is let go at once."""
+    try:
+        fd = os.open(os.path.join(CHECKOUT, ".wt.lock"), os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return False
+
+
+def check_system_free():
+    busy = running_jobs("system")
+    if busy:
+        raise Refused(f"“{busy[0]['title']}” is still running", "busy")
+    if cli_busy():
+        raise Refused("an update or repair started in a terminal (./windtunnel) is still running", "busy")
+
+
+def systemd_available():
+    return os.path.isdir("/run/systemd/system") and shutil.which("systemd-run") is not None
+
+
+def job_start(kind, title, argv, group, env=None):
+    """Starts a job unless another job of the same group is running. Returns its id."""
+    with jobs_lock:
+        if group == "system":
+            check_system_free()
+        else:
+            busy = running_jobs(group)
+            if busy:
+                raise Refused(f"“{busy[0]['title']}” is still running", "busy")
+        os.makedirs(jobs_dir(), mode=0o700, exist_ok=True)
+        job_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}-{secrets.token_hex(2)}"
+        job = {"id": job_id, "kind": kind, "title": title, "group": group, "argv": argv, "env": env or {},
+               "created": time.time(), "started": None, "finished": None, "exit": None, "pid": None}
+        job_write(job)
+        open(job_path(job_id, ".log"), "w").close()
+        runner = [sys.executable, os.path.abspath(__file__), "run-job", job_id]
+        if systemd_available():
+            # Its own unit: survives restarts of the agent and the backend. A transient unit
+            # starts with a clean environment, so the agent's settings are passed on.
+            settings = [f"--setenv={key}={os.environ[key]}" for key in JOB_SETTINGS if key in os.environ]
+            code, output = run(["systemd-run", "--quiet", "--collect", f"--unit=windtunnel-job-{job_id}",
+                                f"--description=Wind tunnel: {title}", *settings, *runner], timeout=30)
+            if code != 0:
+                job.update(finished=time.time(), exit=-1, error=output)
+                job_write(job)
+                raise Refused(f"could not start the job: {output}", "failed")
+        else:
+            subprocess.Popen(runner, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    prune_jobs()
+    return job_id
+
+
+def prune_jobs():
+    for job in jobs_all()[JOBS_KEPT:]:
+        if job_state(job) == "running":
+            continue
+        for suffix in (".json", ".log"):
+            with contextlib.suppress(OSError):
+                os.remove(job_path(job["id"], suffix))
+
+
+def run_job(job_id):
+    """Entry point of the job process (in its transient unit)."""
+    job = job_read(job_id)
+    job.update(pid=os.getpid(), started=time.time())
+    job_write(job)
+    env = {**os.environ, "TERM": "dumb", "LANG": "C.UTF-8", "HOME": "/root",
+           "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", **job.get("env", {})}
+    cwd = CHECKOUT if CHECKOUT and os.path.isdir(CHECKOUT) else "/"
+    with open(job_path(job_id, ".log"), "ab", buffering=0) as output:
+        output.write(f"$ {' '.join(job['argv'])}\n".encode())
+        try:
+            process = subprocess.Popen(job["argv"], stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                       env=env, cwd=cwd, start_new_session=True)
+        except OSError as error:
+            output.write(f"{error}\nFailed.\n".encode())
+            job.update(finished=time.time(), exit=127)
+            job_write(job)
+            return 127
+        signal.signal(signal.SIGTERM, lambda *_: os.killpg(process.pid, signal.SIGTERM))
+        code = process.wait()
+        output.write(("\nFinished.\n" if code == 0 else f"\nFailed (exit code {code}).\n").encode())
+    job = job_read(job_id)
+    job.update(finished=time.time(), exit=code)
+    job_write(job)
+    return code
+
+
+def job_log_text(job_id, offset):
+    path = job_path(job_id, ".log")
+    try:
+        with open(path, "rb") as file:
+            file.seek(offset)
+            data = file.read(LOG_CHUNK)
+            position = file.tell()
+    except OSError:
+        raise Refused("unknown job", "not_found") from None
+    return data.decode("utf-8", "replace"), position
+
+
+def job_tail(job_id, size=4000):
+    try:
+        length = os.path.getsize(job_path(job_id, ".log"))
+    except OSError:
+        return ""
+    text, _ = job_log_text(job_id, max(0, length - size))
+    return text
+
+
+def cli_job(kind, title, command):
+    if not os.access(cli(), os.X_OK):
+        raise Refused(f"{cli()} not found", "unavailable")
+    return {"job": job_start(kind, title, [cli(), command], "system", env={"WT_AGENT": "1"})}
+
+
+# ---- Actions ------------------------------------------------------------------------------
+
+ACTIONS = {}
+
+
+def action(name, required=(), optional=()):
+    def register(function):
+        ACTIONS[name] = (function, tuple(required), tuple(optional))
+        return function
+    return register
+
+
+def handle(request):
+    """One request (already parsed JSON) → the result, or Refused."""
+    if not isinstance(request, dict):
+        raise Refused("the request must be a JSON object")
+    extra = set(request) - {"action", "args"}
+    if extra:
+        raise Refused(f"unknown field in the request: {sorted(extra)[0]}")
+    name = request.get("action")
+    if not isinstance(name, str) or name not in ACTIONS:
+        raise Refused(f"unknown action: {str(name)[:40]}", "not_found")
+    function, required, optional = ACTIONS[name]
+    args = request.get("args", {})
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise Refused("args must be a JSON object")
+    unknown = set(args) - set(required) - set(optional)
+    if unknown:
+        raise Refused(f"unknown argument for {name}: {sorted(unknown)[0]}")
+    missing = [key for key in required if key not in args]
+    if missing:
+        raise Refused(f"missing argument for {name}: {missing[0]}")
+    return function(args)
+
+
+@action("ping")
+def ping(_args):
+    return {"version": VERSION, "profile": PROFILE}
+
+
+# -- Jobs --
+
+@action("job.status", required=("job",))
+def job_status(args):
+    job = job_read(args["job"])
+    return {**job_summary(job), "log_tail": job_tail(job["id"])}
+
+
+@action("job.log", required=("job",), optional=("offset",))
+def job_log(args):
+    job = job_read(args["job"])
+    offset = int_arg(args, "offset", 0, 2**40, default=0)
+    text, position = job_log_text(job["id"], offset)
+    return {"text": text, "offset": position, "state": job_state(job)}
+
+
+@action("job.list")
+def job_list(_args):
+    return {"jobs": [job_summary(job) for job in jobs_all()[:20]]}
+
+
+# -- Updates --
+
+def git(*args, timeout=30):
+    # The checkout belongs to the administrator; git refuses to read it as root otherwise.
+    return run(["git", "-c", f"safe.directory={CHECKOUT}", "-C", CHECKOUT, *args], timeout=timeout)
+
+
+@action("update.check")
+def update_check(_args):
+    """Fetches the tracked branch and lists the commits this checkout is behind."""
+    if not os.path.isdir(os.path.join(CHECKOUT, ".git")):
+        raise Refused(f"{CHECKOUT} is not a Git checkout", "unavailable")
+    branch = tracked_branch()
+    user = admin_user()
+    fetch = ["git", "-C", CHECKOUT, "fetch", "--quiet", "origin", branch]
+    env = None
+    if user != "root" and os.geteuid() == 0:
+        # As the administrator, with their Git settings (the checkout is theirs).
+        home = pwd.getpwnam(user).pw_dir if user else "/"
+        fetch = ["runuser", "-u", user, "--", *fetch]
+        env = {"HOME": home}
+    code, output = run(fetch, timeout=90, env=env)
+    fetch_error = None if code == 0 else (output or "could not reach the repository (offline?)")
+    current = git("symbolic-ref", "--quiet", "--short", "HEAD")[1] or None
+    commit = git("rev-parse", "HEAD")[1]
+    code, log_text = git("log", "--format=%H%x1f%cI%x1f%s", f"HEAD..origin/{branch}")
+    commits = []
+    if code == 0:
+        for line in log_text.splitlines():
+            parts = line.split("\x1f", 2)
+            if len(parts) == 3:
+                commits.append({"commit": parts[0], "date": parts[1], "subject": parts[2]})
+    previous = read(os.path.join(CHECKOUT, ".wt-previous-commit")) or None
+    return {"behind": len(commits) if code == 0 else None, "commits": commits[:50], "branch": branch,
+            "commit": commit, "detached": current is None, "previous": previous, "fetch_error": fetch_error}
+
+
+@action("update.install")
+def update_install(_args):
+    return cli_job("update", "Update", "update")
+
+
+@action("apply")
+def apply_job(_args):
+    return cli_job("apply", "Repair (apply)", "apply")
+
+
+@action("rollback")
+def rollback_job(_args):
+    if not read(os.path.join(CHECKOUT, ".wt-previous-commit")):
+        raise Refused("no earlier version is remembered yet", "not_found")
+    return cli_job("rollback", "Roll back", "rollback")
+
+
+# -- NetworkManager --
+
+def nmcli(*args, timeout=30):
+    return run(["nmcli", *args], timeout=timeout)
+
+
+def nm_fields(line):
+    """Splits a line of nmcli -t output (fields separated by ':', escaped as '\\:')."""
+    return [part.replace("\\:", ":").replace("\\\\", "\\") for part in re.split(r"(?<!\\):", line)]
+
+
+def require_nm():
+    if not shutil.which("nmcli"):
+        raise Refused("NetworkManager is not installed here", "unavailable")
+
+
+def wifi_devices():
+    """Wi-Fi adapters: [(name, MAC address)]."""
+    devices = []
+    for path in sorted(glob.glob("/sys/class/net/*")):
+        if os.path.isdir(os.path.join(path, "wireless")) or os.path.isdir(os.path.join(path, "phy80211")):
+            devices.append((os.path.basename(path), (read(os.path.join(path, "address"), "") or "").upper()))
+    return devices
+
+
+def ap_device():
+    """The adapter the access point is bound to (by MAC address, see the network role)."""
+    code, mac = nmcli("-g", "802-11-wireless.mac-address", "connection", "show", AP)
+    mac = mac.strip().replace("\\:", ":").upper()
+    if code == 0 and mac:
+        for name, address in wifi_devices():
+            if address == mac:
+                return name
+    return None
+
+
+def uplink_adapters():
+    ap = ap_device()
+    return [name for name, _ in wifi_devices() if name != ap]
+
+
+def wifi_profiles():
+    """Saved Wi-Fi client networks (every Wi-Fi connection except the access point)."""
+    code, output = nmcli("-t", "-f", "NAME,UUID,TYPE,ACTIVE", "connection", "show")
+    profiles = []
+    if code != 0:
+        return profiles
+    for line in output.splitlines():
+        name, uuid, kind, active = (nm_fields(line) + ["", "", "", ""])[:4]
+        if kind != "802-11-wireless" or name == AP:
+            continue
+        code, ssid = nmcli("-g", "802-11-wireless.ssid", "connection", "show", uuid)
+        ssid = nm_fields(ssid.strip())[0] if code == 0 and ssid.strip() else name
+        profiles.append({"name": name, "uuid": uuid, "ssid": ssid, "active": active == "yes"})
+    return sorted(profiles, key=lambda p: (not p["active"], p["ssid"].lower()))
+
+
+@action("uplink.status")
+def uplink_status(_args):
+    """Which way the Pi reaches the internet: none, connected, or internet."""
+    code, output = run(["ip", "-j", "-4", "route", "show", "default"], timeout=5)
+    try:
+        routes = json.loads(output or "[]") if code == 0 else []
+    except ValueError:
+        routes = []
+    route = next((r for r in routes if isinstance(r, dict) and r.get("dev")), None)
+    if not route:
+        return {"state": "none", "device": None, "type": None, "connection": None}
+    device = route["dev"]
+    kind, connection = None, None
+    if shutil.which("nmcli"):
+        code, output = nmcli("-t", "-f", "GENERAL.TYPE,GENERAL.CONNECTION", "device", "show", device)
+        for line in output.splitlines() if code == 0 else []:
+            key, _, value = line.partition(":")
+            if key == "GENERAL.TYPE":
+                kind = value
+            elif key == "GENERAL.CONNECTION":
+                connection = value if value not in ("", "--") else None
+    internet = False
+    try:
+        with socket.create_connection(("github.com", 443), timeout=4):
+            internet = True
+    except OSError:
+        pass
+    return {"state": "internet" if internet else "connected", "device": device, "type": kind,
+            "connection": connection, "gateway": route.get("gateway")}
+
+
+@action("uplink.list", optional=("scan",))
+def uplink_list(args):
+    require_nm()
+    adapters = uplink_adapters()
+    visible = {}
+    if args.get("scan", True) is not False:
+        for adapter in adapters:
+            code, output = nmcli("-t", "-f", "SSID,SIGNAL,SECURITY,IN-USE", "device", "wifi", "list",
+                                 "ifname", adapter, "--rescan", "auto", timeout=40)
+            for line in output.splitlines() if code == 0 else []:
+                ssid, strength, security, in_use = (nm_fields(line) + ["", "", "", ""])[:4]
+                if not ssid:
+                    continue
+                entry = {"ssid": ssid, "signal": int(strength or 0), "security": security, "in_use": in_use == "*"}
+                if ssid not in visible or entry["signal"] > visible[ssid]["signal"]:
+                    visible[ssid] = entry
+    return {"adapters": adapters, "saved": [{k: p[k] for k in ("ssid", "active")} for p in wifi_profiles()],
+            "visible": sorted(visible.values(), key=lambda n: -n["signal"])}
+
+
+@action("uplink.join", required=("ssid",), optional=("psk",))
+def uplink_join(args):
+    """Saves a Wi-Fi network for the uplink adapter (e.g. the phone hotspot) and connects.
+    The UI runs on the access point, so a failed join never cuts anyone off."""
+    require_nm()
+    ssid = ssid_arg(args)
+    psk = psk_arg(args, required=False)
+    adapters = uplink_adapters()
+    if not adapters:
+        raise Refused("no second Wi-Fi adapter: plug in the USB Wi-Fi stick (the built-in one is the access point)",
+                      "unavailable")
+    ap = ap_device()
+    for profile in wifi_profiles():
+        if profile["ssid"] == ssid:
+            nmcli("connection", "delete", "uuid", profile["uuid"])
+    name = f"uplink {ssid}"
+    settings = ["connection", "add", "type", "wifi", "con-name", name, "ssid", ssid,
+                "connection.autoconnect", "yes", "ipv4.method", "auto", "ipv6.method", "auto"]
+    if ap:
+        # Never on the access point's adapter.
+        settings += ["match.interface-name", f"!{ap}"]
+    if psk:
+        settings += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", psk]
+    code, output = nmcli(*settings)
+    if code != 0:
+        raise Refused(output or "NetworkManager did not save the network", "failed")
+    code, output = nmcli("--wait", "45", "connection", "up", name, "ifname", adapters[0], timeout=60)
+    return {"saved": True, "connected": code == 0, "message": "" if code == 0 else output}
+
+
+@action("uplink.forget", required=("ssid",))
+def uplink_forget(args):
+    require_nm()
+    ssid = ssid_arg(args)
+    found = [p for p in wifi_profiles() if p["ssid"] == ssid]
+    if not found:
+        raise Refused(f"no saved network {ssid}", "not_found")
+    for profile in found:
+        code, output = nmcli("connection", "delete", "uuid", profile["uuid"])
+        if code != 0:
+            raise Refused(output or "NetworkManager did not delete it", "failed")
+    return {"forgotten": len(found)}
+
+
+# -- Access point --
+#
+# ap.set takes effect at once (devices on the access point drop and must join again with
+# the new settings) and is reverted after AP_REVERT_SECONDS unless ap.confirm arrives, so a
+# mistake cannot lock everyone out. The pending change is kept in a file, so a restart of
+# the agent in between still reverts it.
+
+ap_pending = {"timer": None}
+
+
+def ap_pending_path():
+    return os.path.join(STATE, "ap-pending.json")
+
+
+def ap_read():
+    try:
+        with open(AP_SETTINGS) as file:
+            stored = json.load(file)
+    except (OSError, ValueError):
+        stored = {}
+    stored = stored if isinstance(stored, dict) else {}
+    return {"ssid": str(stored.get("ssid") or "windtunnel"), "channel": int(stored.get("channel") or 6),
+            "psk": read(AP_PSK, "") or ""}
+
+
+def ap_put(settings):
+    """Saves the settings (the network role builds the connection from these files) and
+    gives them to NetworkManager; the access point restarts if it is on."""
+    write_file(AP_SETTINGS, json.dumps({"ssid": settings["ssid"], "channel": settings["channel"]}) + "\n")
+    write_file(AP_PSK, settings["psk"] + "\n", mode=0o640, group=SOCKET_GROUP)
+    code, output = nmcli("connection", "modify", AP, "802-11-wireless.ssid", settings["ssid"],
+                         "802-11-wireless.channel", str(settings["channel"]), "wifi-sec.psk", settings["psk"])
+    if code != 0:
+        return False, output
+    code, active = nmcli("-t", "-f", "NAME", "connection", "show", "--active")
+    if code == 0 and AP in active.splitlines():
+        code, output = nmcli("connection", "up", AP, timeout=40)
+    return code == 0, output
+
+
+def ap_revert_later(seconds):
+    def revert():
+        with ap_lock:
+            try:
+                with open(ap_pending_path()) as file:
+                    pending = json.load(file)
+            except (OSError, ValueError):
+                return
+            ok, output = ap_put(pending["old"])
+            log(f"ap.set not confirmed in time: previous access point settings back ({'ok' if ok else output})")
+            with contextlib.suppress(OSError):
+                os.remove(ap_pending_path())
+            ap_pending["timer"] = None
+
+    timer = threading.Timer(max(1.0, seconds), revert)
+    timer.daemon = True
+    ap_pending["timer"] = timer
+    timer.start()
+
+
+def ap_resume():
+    """At start: a change that was waiting for its confirmation is reverted in time."""
+    try:
+        with open(ap_pending_path()) as file:
+            pending = json.load(file)
+        ap_revert_later(float(pending["deadline"]) - time.time())
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
+def ap_configured():
+    require_nm()
+    if nmcli("-t", "connection", "show", AP)[0] != 0:
+        raise Refused("this machine has no access point (profile demo, or no Wi-Fi adapter)", "unavailable")
+
+
+@action("ap.get")
+def ap_get(_args):
+    settings = ap_read()
+    active = False
+    if shutil.which("nmcli"):
+        code, output = nmcli("-t", "-f", "NAME", "connection", "show", "--active")
+        active = code == 0 and AP in output.splitlines()
+    pending = None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError), open(ap_pending_path()) as file:
+        pending = {"revert_in": max(0, round(float(json.load(file)["deadline"]) - time.time()))}
+    return {**settings, "active": active, "interface": ap_device() if shutil.which("nmcli") else None,
+            "pending": pending}
+
+
+@action("ap.set", optional=("ssid", "psk", "channel"))
+def ap_set(args):
+    if not args:
+        raise Refused("give at least one of ssid, psk, channel")
+    ap_configured()
+    old = ap_read()
+    new = dict(old)
+    if "ssid" in args:
+        new["ssid"] = ssid_arg(args)
+    if "psk" in args:
+        new["psk"] = psk_arg(args)
+    if "channel" in args:
+        # 2.4 GHz only: the ESP32 nodes have no 5 GHz.
+        new["channel"] = int_arg(args, "channel", 1, 13)
+    with ap_lock:
+        if os.path.exists(ap_pending_path()):
+            raise Refused("an earlier change of the access point waits for its confirmation (ap.confirm)", "busy")
+        if new == old:
+            return {"changed": False}
+        write_file(ap_pending_path(), json.dumps({"old": old, "deadline": time.time() + AP_REVERT_SECONDS}), 0o600)
+        ok, output = ap_put(new)
+        if not ok:
+            ap_put(old)
+            os.remove(ap_pending_path())
+            raise Refused(output or "NetworkManager did not take the new settings", "failed")
+        ap_revert_later(AP_REVERT_SECONDS)
+    return {"changed": True, "revert_in": AP_REVERT_SECONDS}
+
+
+@action("ap.confirm")
+def ap_confirm(_args):
+    with ap_lock:
+        if not os.path.exists(ap_pending_path()):
+            raise Refused("nothing to confirm", "not_found")
+        if ap_pending["timer"]:
+            ap_pending["timer"].cancel()
+            ap_pending["timer"] = None
+        os.remove(ap_pending_path())
+    return {"confirmed": True}
+
+
+# -- USB sticks --
+
+USB_FILESYSTEMS = {"vfat": "vfat", "exfat": "exfat", "ntfs": "ntfs-3g"}
+
+
+def usb_entries():
+    """Partitions (or whole sticks without partitions) with a file system on USB disks."""
+    code, output = run(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,LABEL,FSTYPE,MOUNTPOINT,TRAN,MODEL,VENDOR"],
+                       timeout=10)
+    try:
+        disks = json.loads(output).get("blockdevices", []) if code == 0 else []
+    except (ValueError, AttributeError):
+        disks = []
+    entries = []
+    for disk in disks:
+        if disk.get("type") != "disk" or disk.get("tran") != "usb":
+            continue
+        model = " ".join(str(disk.get(k) or "").strip() for k in ("vendor", "model")).strip()
+        for part in [disk, *(disk.get("children") or [])]:
+            if not part.get("fstype"):
+                continue
+            mountpoint = part.get("mountpoint")
+            entries.append({"device": part["path"], "disk": disk["path"], "label": part.get("label") or "",
+                            "fstype": part["fstype"], "size": int(part.get("size") or 0), "model": model,
+                            "mountpoint": mountpoint if mountpoint and mountpoint.startswith(USB_ROOT + "/") else None,
+                            "mounted_elsewhere": bool(mountpoint) and not mountpoint.startswith(USB_ROOT + "/"),
+                            "supported": part["fstype"] in USB_FILESYSTEMS})
+    return entries
+
+
+def usb_find(args):
+    device = text_arg(args, "device", r"/dev/[a-z][a-z0-9]{1,15}", 30)
+    found = [e for e in usb_entries() if device in (e["device"], e["disk"])]
+    if not found:
+        raise Refused(f"{device} is not a USB stick here", "not_found")
+    return device, found
+
+
+@action("usb.list")
+def usb_list(_args):
+    return {"devices": usb_entries()}
+
+
+@action("usb.mount", required=("device",))
+def usb_mount(args):
+    device, found = usb_find(args)
+    entry = next((e for e in found if e["device"] == device), None)
+    if entry is None:
+        raise Refused("give the partition to mount (see usb.list)")
+    if entry["mountpoint"]:
+        return {"mountpoint": entry["mountpoint"]}
+    if entry["mounted_elsewhere"]:
+        raise Refused(f"{device} is already mounted elsewhere", "busy")
+    if not entry["supported"]:
+        raise Refused(f"{entry['fstype']} is not supported: use a stick formatted as FAT32, exFAT or NTFS")
+    account = pwd.getpwnam(APP_USER)
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", entry["label"]).strip("._") or os.path.basename(device)
+    os.makedirs(USB_ROOT, mode=0o755, exist_ok=True)
+    mountpoint, number = os.path.join(USB_ROOT, name), 2
+    while os.path.ismount(mountpoint) or (os.path.exists(mountpoint) and os.listdir(mountpoint)):
+        mountpoint, number = os.path.join(USB_ROOT, f"{name}-{number}"), number + 1
+    os.makedirs(mountpoint, mode=0o755, exist_ok=True)
+    options = f"nosuid,nodev,noexec,uid={account.pw_uid},gid={account.pw_gid},umask=0022"
+    if entry["fstype"] == "vfat":
+        options += ",flush,utf8,shortname=mixed"
+    code, output = run(["mount", "-t", USB_FILESYSTEMS[entry["fstype"]], "-o", options, device, mountpoint], timeout=30)
+    if code != 0:
+        with contextlib.suppress(OSError):
+            os.rmdir(mountpoint)
+        raise Refused(output or "mount failed", "failed")
+    return {"mountpoint": mountpoint}
+
+
+@action("usb.eject", required=("device",))
+def usb_eject(args):
+    _device, found = usb_find(args)
+    run(["sync"], timeout=120)
+    for entry in found:
+        if entry["mountpoint"]:
+            code, output = run(["umount", entry["mountpoint"]], timeout=60)
+            if code != 0:
+                raise Refused(f"{entry['mountpoint']} is still in use: {output}", "busy")
+            with contextlib.suppress(OSError):
+                os.rmdir(entry["mountpoint"])
+        elif entry["mounted_elsewhere"]:
+            raise Refused(f"{entry['device']} is mounted elsewhere; not ejected", "busy")
+    disk = found[0]["disk"]
+    if shutil.which("udisksctl"):
+        run(["udisksctl", "power-off", "--no-user-interaction", "-b", disk], timeout=30)
+    return {"ejected": disk}
+
+
+# -- Serial ports and flashing nodes --
+
+def serial_ports():
+    ports, seen = [], set()
+    for link in sorted(glob.glob("/dev/serial/by-id/*")):
+        real = os.path.realpath(link)
+        seen.add(real)
+        ports.append({"port": real, "by_id": link, "description": os.path.basename(link)})
+    for device in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
+        if device not in seen:
+            ports.append({"port": device, "by_id": None, "description": os.path.basename(device)})
+    for port in ports:
+        # USB vendor and product (e.g. 10c4:ea60 for the CP2102 on the DevKitC).
+        path = os.path.realpath(f"/sys/class/tty/{os.path.basename(port['port'])}/device")
+        for _ in range(6):
+            vendor = read(os.path.join(path, "idVendor"))
+            if vendor:
+                port["usb_id"] = f"{vendor}:{read(os.path.join(path, 'idProduct'), '')}"
+                break
+            path = os.path.dirname(path)
+    return ports
+
+
+@action("serial.list")
+def serial_list(_args):
+    return {"ports": serial_ports()}
+
+
+@action("serial.flash", required=("port", "images"), optional=("baud",))
+def serial_flash(args):
+    port = text_arg(args, "port", r"/dev/[A-Za-z0-9/_.:+-]+", 300)
+    known = {p["port"] for p in serial_ports()} | {p["by_id"] for p in serial_ports() if p["by_id"]}
+    if port not in known:
+        raise Refused(f"{port} is not a serial port here (see serial.list)", "not_found")
+    images = args.get("images")
+    if not isinstance(images, list) or not 1 <= len(images) <= 8:
+        raise Refused("images must be a list of 1 to 8 {offset, path}")
+    baud = int_arg(args, "baud", 9600, 921600, default=460800)
+    if baud not in (115200, 230400, 460800, 921600):
+        raise Refused("baud must be 115200, 230400, 460800 or 921600")
+    pairs = []
+    for image in images:
+        if not isinstance(image, dict) or set(image) != {"offset", "path"}:
+            raise Refused("each image is {offset, path}")
+        offset = int_arg(image, "offset", 0, 16 * 1024 * 1024 - 1)
+        if offset % 0x1000:
+            raise Refused("offsets must be multiples of 0x1000 (a flash sector)")
+        pairs += [f"0x{offset:x}", under_data_dir(image["path"])]
+    if not os.access(ESPTOOL, os.X_OK):
+        raise Refused("esptool is not installed (it comes with the tunnel profile)", "unavailable")
+    argv = [ESPTOOL, "--chip", "auto", "--port", port, "--baud", str(baud), "write-flash", *pairs]
+    return {"job": job_start("serial-flash", f"Flash the node on {os.path.basename(port)}", argv, "serial")}
+
+
+# -- Time and power --
+
+def clock_synced():
+    code, output = run(["chronyc", "-n", "tracking"], timeout=5)
+    if code == 0:
+        return bool(re.search(r"^Leap status\s*:\s*Normal", output, re.M))
+    code, output = run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=5)
+    return code == 0 and output.strip() == "yes"
+
+
+@action("time.set", required=("iso",))
+def time_set(args):
+    """Sets the clock by hand, only while it is not synchronised (RTC battery empty and no
+    internet since)."""
+    text = text_arg(args, "iso", None, 40)
+    try:
+        moment = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise Refused("iso must be a date and time like 2026-12-02T14:30:00+01:00") from None
+    if moment.tzinfo is None:
+        raise Refused("iso needs a time zone (e.g. Z or +01:00)")
+    if not 2024 <= moment.year <= 2100:
+        raise Refused("that date is not plausible")
+    if clock_synced():
+        raise Refused("the clock is synchronised over the internet; it is not set by hand", "busy")
+    epoch = moment.timestamp()
+    local = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
+    code, output = run(["timedatectl", "set-time", local], timeout=15)
+    if code != 0:
+        # timedatectl refuses while a time service is enabled (chrony): set it directly.
+        code, output = run(["date", "--utc", f"--set=@{int(epoch)}"], timeout=15)
+        if code != 0:
+            raise Refused(output or "the clock could not be set", "failed")
+        if os.path.exists("/dev/rtc0") and shutil.which("hwclock"):
+            run(["hwclock", "--systohc", "--utc"], timeout=15)
+    return {"time": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")}
+
+
+def power(verb):
+    check_system_free()
+    # A few seconds later, so the reply still reaches the backend and the UI.
+    code, output = run(["systemd-run", "--quiet", "--collect", "--on-active=3", "--timer-property=AccuracySec=100ms",
+                        "systemctl", verb], timeout=15)
+    if code != 0:
+        raise Refused(output or f"systemctl {verb} could not be scheduled", "failed")
+    return {"in_seconds": 3}
+
+
+@action("system.reboot")
+def system_reboot(_args):
+    return power("reboot")
+
+
+@action("system.shutdown")
+def system_shutdown(_args):
+    return power("poweroff")
+
+
+# ---- The socket server ----------------------------------------------------------------------
+
+
+# Read-only actions the backend polls: not logged when they succeed.
+QUIET = {"ping", "job.status", "job.log", "job.list", "ap.get", "uplink.status", "uplink.list", "usb.list",
+         "serial.list", "update.check"}
+
+
+def respond(raw):
+    """One request line → one response line (bytes)."""
+    try:
+        try:
+            request = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise Refused("the request is not valid JSON") from None
+        result = handle(request)
+        reply = {"ok": True, "result": result}
+        if request.get("action") not in QUIET:
+            log(f"{request.get('action')}: ok")
+    except Refused as error:
+        reply = {"ok": False, "error": str(error), "code": error.code}
+        log(f"refused: {error}")
+    except Exception as error:  # noqa: BLE001 - one bad request must not stop the agent
+        reply = {"ok": False, "error": f"internal error: {type(error).__name__}: {error}", "code": "failed"}
+        log(f"internal error: {error!r}")
+    return (json.dumps(reply) + "\n").encode()
+
+
+class Handler(socketserver.StreamRequestHandler):
+    timeout = 10
+
+    def handle(self):
+        try:
+            raw = self.rfile.readline(REQUEST_MAX + 1)
+        except OSError:
+            return
+        if not raw:
+            return
+        if len(raw) > REQUEST_MAX:
+            reply = (json.dumps({"ok": False, "error": "request too large", "code": "invalid"}) + "\n").encode()
+        else:
+            reply = respond(raw)
+        with contextlib.suppress(OSError):
+            self.wfile.write(reply)
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(SOCKET)
+        os.makedirs(os.path.dirname(SOCKET), exist_ok=True)
+        # Nobody but root can connect before the group and mode are set.
+        previous = os.umask(0o177)
+        try:
+            super().server_bind()
+        finally:
+            os.umask(previous)
+        try:
+            os.chown(SOCKET, 0, grp.getgrnam(SOCKET_GROUP).gr_gid)
+            os.chmod(SOCKET, 0o660)
+        except (KeyError, PermissionError) as error:
+            log(f"socket stays root-only ({error})")
+
+
+def serve():
+    os.makedirs(jobs_dir(), mode=0o700, exist_ok=True)
+    ap_resume()
+    with Server(SOCKET, Handler) as server:
+        log(f"windtunnel agent {VERSION} on {SOCKET} (checkout {CHECKOUT or 'not set'})")
+        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
+        server.serve_forever()
+
+
+def call(name, arguments=None, path=None, timeout=120):
+    """Sends one request to the running agent and returns the parsed response."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(timeout)
+        connection.connect(path or SOCKET)
+        connection.sendall((json.dumps({"action": name, "args": arguments or {}}) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return json.loads(data.decode())
+
+
+def main(argv):
+    match argv:
+        case ["serve"]:
+            serve()
+        case ["run-job", job_id]:
+            return run_job(job_id)
+        case ["call", name]:
+            print(json.dumps(call(name), indent=2))
+        case ["call", name, arguments]:
+            print(json.dumps(call(name, json.loads(arguments)), indent=2))
+        case _:
+            print(__doc__, file=sys.stderr)
+            return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -18,7 +18,7 @@
   ansible.builtin.apt:
     name: squeekboard
     state: present
-  when: wt_kiosk_keyboard
+  when: wt_kiosk_keyboard | bool
 
 - name: Check for the login manager (Raspberry Pi OS with desktop)
   ansible.builtin.stat:
@@ -105,7 +105,7 @@
     owner: "{{ wt_user }}"
     group: "{{ wt_user }}"
     mode: "0644"
-  when: wt_kiosk
+  when: wt_kiosk | bool
 
 - name: Read the desktop user's autostart
   ansible.builtin.slurp:
@@ -113,7 +113,7 @@
   register: kiosk_autostart
   failed_when: false
   check_mode: false
-  when: not wt_kiosk
+  when: not wt_kiosk | bool
 
 # Only our own file: an autostart someone wrote by hand stays.
 - name: Give the desktop back (wt_kiosk false)
@@ -121,5 +121,5 @@
     path: "{{ wt_home }}/.config/labwc/autostart"
     state: absent
   when:
-    - not wt_kiosk
+    - not wt_kiosk | bool
     - "'Managed by the wind tunnel controller' in (kiosk_autostart.content | default('') | b64decode)"

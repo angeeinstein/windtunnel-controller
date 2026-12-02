@@ -15,6 +15,7 @@
       - ca-certificates
       - curl
       - git
+      - iproute2
       # The system language and formats (a minimal Debian container has none).
       - locales
       - python3-apt
@@ -57,14 +58,14 @@
   ansible.builtin.hostname:
     name: "{{ wt_hostname }}"
     use: systemd
-  when: wt_manage_hostname
+  when: wt_manage_hostname | bool
 
 - name: Map the hostname locally
   ansible.builtin.lineinfile:
     path: /etc/hosts
     regexp: '^127\.0\.1\.1\s'
     line: "127.0.1.1\t{{ wt_hostname }}"
-  when: wt_manage_hostname
+  when: wt_manage_hostname | bool
 
 - name: Generate the system locale
   community.general.locale_gen:

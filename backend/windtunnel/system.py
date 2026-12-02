@@ -22,7 +22,11 @@ class AgentClient:
     def __init__(self, socket_path: str) -> None:
         self.path = socket_path
 
+    LONG = {"uplink.join", "update.check", "serial.list", "usb.mount", "usb.eject", "ap.set"}
+
     async def call(self, action: str, args: dict | None = None, timeout: float = 30.0) -> Any:
+        if action in self.LONG:
+            timeout = max(timeout, 120.0)
         try:
             reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(self.path), 5)
         except (TimeoutError, OSError) as e:

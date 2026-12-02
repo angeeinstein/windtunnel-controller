@@ -1,7 +1,7 @@
 [all]
 # Fan: hardware PWM0 channel 0 on GPIO12 (pin 32), to the PWM -> 0-10 V module.
 dtoverlay=pwm,pin=12,func=4
-{% if wt_rtc_rechargeable %}
+{% if wt_rtc_rechargeable | bool %}
 # Charge the RTC's rechargeable backup cell (ML-2020; never a CR2032).
 dtparam=rtc_bbat_vchg=3000000
 {% endif %}

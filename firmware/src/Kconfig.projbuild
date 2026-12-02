@@ -1,0 +1,37 @@
+menu "Windtunnel node"
+
+    config WT_BOARD_NAME
+        string "Board name reported in hello"
+        default "esp32-devkitc"
+
+    config WT_STATUS_LED_GPIO
+        int "Status LED GPIO (-1: none)"
+        range -1 39
+        default 2
+        help
+            GPIO2 is the blue LED on the ESP32 DevKitC.
+
+    config WT_STATUS_LED_ACTIVE_LOW
+        bool "Status LED is active low"
+        default n
+
+    config WT_DEV_SSID
+        string "Development only: WiFi SSID when the prov partition is empty"
+        default ""
+        help
+            For bench development without a provisioning image. Leave empty
+            for production builds; never commit real credentials.
+
+    config WT_DEV_PSK
+        string "Development only: WiFi password"
+        default ""
+
+    config WT_DEV_SERVER
+        string "Development only: server host[:port]"
+        default ""
+
+    config WT_DEV_TOKEN
+        string "Development only: node token"
+        default ""
+
+endmenu

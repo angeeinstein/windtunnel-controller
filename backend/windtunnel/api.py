@@ -499,7 +499,7 @@ class ActionBody(BaseModel):
 
 @router.post("/nodes/{device_id}/action")
 async def node_action(device_id: str, body: ActionBody, c: Core = Depends(core)) -> dict:
-    return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=20))
+    return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=45))
 
 
 class AdoptBody(BaseModel):
@@ -558,8 +558,9 @@ async def ota(body: OtaBody, request: Request, c: Core = Depends(core)) -> dict:
         for i, did in enumerate(body.ids):
             c.jobs.update(job, i / max(1, len(body.ids)), f"Updating {did} to {fw['version']}…")
             url = f"http://{host}:{c.settings.port}/firmware/{fw['version']}/{fw['app']}"
+            # The node replies only after download and verification (firmware/README.md): allow minutes.
             await c.hub.command(did, "ota.start", {"url": url, "sha256": fw["sha256"], "size": fw["size"], "version": fw["version"]},
-                                timeout=30)
+                                timeout=600)
             for _ in range(240):
                 await asyncio.sleep(1)
                 s = c.hub.sessions.get(did)
