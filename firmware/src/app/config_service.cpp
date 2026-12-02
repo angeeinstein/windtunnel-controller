@@ -5,14 +5,35 @@
 #include "canonical_json.hpp"
 #include "components.hpp"
 #include "config.hpp"
+#include "driver.hpp"
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "link.hpp"
 #include "node_status.hpp"
+#include "safe_mode.hpp"
 #include "sha256.hpp"
 #include "store.hpp"
 
 namespace wt::config_service {
 namespace {
+
+// After a crash the CPU restarts, but the LED PWM (servo pulses) and the GPIO
+// outputs keep running: esp_restart resets only a few peripherals. Every pin
+// the stored config names is released at boot, before anything else, so a
+// servo stops pulsing and an output goes off until a component takes the pin
+// again (and stays off in safe mode, or when the stored config is invalid).
+void release_config_pins(const cJSON* cfg) {
+  const cJSON* comps = cJSON_GetObjectItemCaseSensitive(cfg, "components");
+  const cJSON* c;
+  cJSON_ArrayForEach(c, comps) {
+    const cJSON* pin;
+    cJSON_ArrayForEach(pin, cJSON_GetObjectItemCaseSensitive(c, "pins")) {
+      if (!cJSON_IsNumber(pin)) continue;
+      int gpio = int(pin->valuedouble);
+      if (GPIO_IS_VALID_GPIO(gpio)) release_pin(gpio);
+    }
+  }
+}
 
 const char* TAG = "config";
 std::mutex g_mu;
@@ -34,7 +55,9 @@ ValidateOptions options() {
   return o;
 }
 
-Outcome apply(const cJSON* cfg) {
+// `retry`: config.set, where the operator may send the stored config again
+// to try it once more in safe mode.
+Outcome apply(const cJSON* cfg, bool retry) {
   Outcome out;
   ValidationResult v = validate_config(cfg, options());
   out.errors = v.errors;
@@ -49,12 +72,27 @@ Outcome apply(const cJSON* cfg) {
     return out;
   }
   out.hash = "sha256:" + sha256_hex(canon);
-  if (out.hash == hash()) return out;  // unchanged: keep running as is
+  // Unchanged: keep running as is. In safe mode nothing runs, and a
+  // config.set with the same config is the operator retrying it, so it is
+  // applied. The same config in welcome is not (the server should not send
+  // it there; if it does, it must not restart the crash loop).
+  if (out.hash == hash() && !(retry && safe_mode::active())) return out;
 
-  // Apply first, then store: a config that crashes the node is not kept.
-  components::apply(v.config);
+  // Store first, then apply: a config that crashes the node, even while it
+  // is being applied, is then the one the node boots with, so the boot-loop
+  // guard counts its crashes and stops them in safe mode, and the node
+  // reports its hash, so the server does not send it again and again.
   Status s = store::save_config(canon);
-  if (!s.ok()) ESP_LOGE(TAG, "%s", s.msg.c_str());
+  if (!s.ok()) {
+    // Not stored, not applied: a config the node would not boot with could
+    // crash it in a loop the boot-loop guard never sees (the node would boot
+    // the old config, report the old hash and get this one sent again).
+    ESP_LOGE(TAG, "%s", s.msg.c_str());
+    out.status = Status::Error(s.code, "the config could not be stored: " + s.msg);
+    return out;
+  }
+  safe_mode::config_applied();
+  components::apply(v.config);
   {
     std::lock_guard<std::mutex> l(g_mu);
     g_canonical = canon;
@@ -105,6 +143,7 @@ void boot() {
     return;
   }
   cJSON* cfg = cJSON_ParseWithLength(stored.data(), stored.size());
+  if (cfg) release_config_pins(cfg);
   ValidationResult v = validate_config(cfg, options());
   if (!cfg || !v.ok()) {
     // E.g. after a firmware update changed a driver. Report no config so
@@ -115,13 +154,23 @@ void boot() {
     return;
   }
   cJSON_Delete(cfg);
-  components::apply(v.config);
+  // In safe mode the stored config is reported (hash, config.get) as the
+  // node's config but not applied: the server then does not push the same
+  // config straight back, and the operator can fix it (README "Safe mode").
+  bool safe = safe_mode::crash_loop();
+  if (safe)
+    safe_mode::enter();
+  else
+    components::apply(v.config);
   std::lock_guard<std::mutex> l(g_mu);
   g_canonical = stored;
   g_hash = "sha256:" + sha256_hex(stored);
   g_name = v.config.name;
   g_batch_ms = v.config.batch_ms;
-  ESP_LOGI(TAG, "stored config applied: %s", g_hash.c_str());
+  if (safe)
+    ESP_LOGE(TAG, "stored config kept but not applied (safe mode): %s", g_hash.c_str());
+  else
+    ESP_LOGI(TAG, "stored config applied: %s", g_hash.c_str());
 }
 
 std::string hash() {
@@ -144,7 +193,7 @@ void set_from_command(const link::ReplyTo& re, const cJSON* config) {
     link::reply_error(re, Status::Error(err::kInvalidArgs, "args.config must be an object"));
     return;
   }
-  Outcome o = apply(config);
+  Outcome o = apply(config, true);
   if (!o.status.ok()) {
     link::reply_error(re, o.status, issues_to_json(o.errors));
   } else {
@@ -153,7 +202,7 @@ void set_from_command(const link::ReplyTo& re, const cJSON* config) {
   if (o.changed || !o.status.ok()) emit_applied(o);
 }
 
-void set_from_welcome(const cJSON* config) { emit_applied(apply(config)); }
+void set_from_welcome(const cJSON* config) { emit_applied(apply(config, false)); }
 
 cJSON* get_json() {
   cJSON* r = cJSON_CreateObject();

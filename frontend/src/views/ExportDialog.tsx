@@ -1,6 +1,6 @@
-/* Export to USB stick (mockup WT.openExport): range, channels, format, preview from the
-   backend, destination, progress of the export job. In demo mode the file is offered as a
-   download link instead. */
+/* Export (mockup WT.openExport): range, channels, layout, preview from the backend, then to the
+   USB stick (a job with progress) or as a download to the device in use (a laptop or phone on
+   the Wi-Fi; the CSV is written while it is sent, nothing is stored on the Pi). */
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { ExportPreview, ExportResult, Run, UsbDevice } from '../api/models';
@@ -16,6 +16,10 @@ export function openExport(o: { range?: [number, number] | null; run?: Run } = {
 }
 
 type Mode = 'run' | 'last' | 'range' | 'all';
+type Layout = 'frames' | 'samples';
+
+/** The touchscreen at the tunnel opens the UI on the Pi itself: a download would land on the Pi. */
+const onTouchscreen = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
 export function useUsb(): { devices: UsbDevice[]; refresh: () => void } {
   const flags = useLive((s) => s.system?.usb);
@@ -85,6 +89,7 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
   const [lastMin, setLastMin] = useState(30);
   const [raw, setRaw] = useState(false);
   const [iso, setIso] = useState(true);
+  const [layout, setLayout] = useState<Layout>('frames');
   const [prev, setPrev] = useState<ExportPreview | null>(null);
   const [prevErr, setPrevErr] = useState('');
   const [jobId, setJobId] = useState<string | null>(null);
@@ -113,8 +118,9 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
       include_raw: boolean;
       iso_time: boolean;
       decimal: '.' | ',';
+      layout: Layout;
       device?: string;
-    } = { include_raw: raw, iso_time: iso, decimal };
+    } = { include_raw: raw, iso_time: iso, decimal, layout };
     if (mode === 'run' && runId !== null) b.run_id = runId;
     else if (mode === 'last') b.last_minutes = lastMin;
     else if (mode === 'range' && range) {
@@ -125,7 +131,14 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
     return b;
   };
 
-  const key = JSON.stringify([mode, runId, lastMin, raw, iso, decimal]);
+  const key = JSON.stringify([mode, runId, lastMin, raw, iso, decimal, layout]);
+
+  /** GET /api/export/download with the same choices: the browser saves the file as it arrives. */
+  const downloadUrl = () => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(body())) if (k !== 'device' && v !== undefined) q.set(k, String(v));
+    return `/api/export/download?${q.toString()}`;
+  };
   useEffect(() => {
     if (mode === 'run' && runId === null) return;
     const tm = window.setTimeout(() => {
@@ -167,7 +180,7 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
   };
 
   const prevText = prev
-    ? `${prev.text.replace(/\n+$/, '')}\n… ${prev.rows.toLocaleString('en')} rows · ${prev.columns} columns · about ${bytes(prev.bytes)}`
+    ? `${prev.text.replace(/\n+$/, '')}\n… ${prev.more ? 'more than ' : ''}${prev.rows.toLocaleString('en')} rows · ${prev.columns} columns · about ${prev.more ? 'more than ' : ''}${bytes(prev.bytes)}`
     : prevErr || 'Loading preview…';
 
   const modes: [Mode, string][] = [
@@ -179,15 +192,25 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
 
   return (
     <Modal
-      title="Export to USB stick"
+      title="Export"
       close={close}
       footer={
         <>
           <button className="btn" onClick={close}>
             Close
           </button>
+          {onTouchscreen ? null : (
+            <a
+              className={`btn ${mode === 'run' && runId === null ? 'disabled' : ''}`}
+              href={mode === 'run' && runId === null ? undefined : downloadUrl()}
+              download={prev?.file}
+              data-testid="export-download"
+            >
+              <Icon name="export" /> Download to this device
+            </a>
+          )}
           <button className="btn pri" onClick={() => void start()} disabled={job?.state === 'running' || (mode === 'run' && runId === null)}>
-            <Icon name="export" /> Export
+            <Icon name="usb" /> Save to USB stick
           </button>
         </>
       }
@@ -243,8 +266,20 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
             </label>
           </div>
           <div>
-            <div className="label">Format</div>
-            <div style={{ marginTop: 6, fontSize: 15 }}>CSV, one column per channel (same layout as before)</div>
+            <div className="label">Layout (CSV)</div>
+            <div className="seg" role="group" aria-label="Layout" style={{ marginTop: 6 }}>
+              <button className={layout === 'frames' ? 'on' : ''} onClick={() => setLayout('frames')}>
+                Every 0.1 s
+              </button>
+              <button className={layout === 'samples' ? 'on' : ''} onClick={() => setLayout('samples')}>
+                Every sample
+              </button>
+            </div>
+            <div className="muted" style={{ marginTop: 6, fontSize: 14 }}>
+              {layout === 'frames'
+                ? 'One row per 0.1 s with the mean of each channel, one column per channel (as before).'
+                : 'Every stored sample at its full rate (up to 500 per second), one row each: time, channel, value, status. Larger files.'}
+            </div>
             <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
               <input type="checkbox" id="exp-iso" checked={iso} onChange={(e) => setIso(e.target.checked)} style={{ width: 20, height: 20 }} /> Add readable
               date/time column
@@ -261,13 +296,13 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
           {dev ? (
             <div className="note">
               Saves <b className="mono">{prev?.file ?? '…'}</b> to the USB stick <b>{dev.label}</b> ({dev.free} free).
-              {simulated ? ' Demo mode: the file is offered as a download.' : ''}
+              {onTouchscreen ? '' : ' Or download it to this device.'}
             </div>
           ) : unusable.length ? (
             <UsbProblems devices={unusable} />
           ) : (
             <div className="note warn">
-              No USB stick found. Plug one into the touchscreen&apos;s USB port.
+              No USB stick found. Plug one into the touchscreen&apos;s USB port{onTouchscreen ? '.' : ', or download the file to this device.'}
               {simulated ? (
                 <button className="btn sm" style={{ marginLeft: 8 }} onClick={insert}>
                   Simulate inserting a stick
@@ -288,14 +323,8 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
                 <span className="err-text">Export failed: {job.error}</span>
               ) : (
                 <>
-                  <b className="ok-text">Saved {result?.file}</b> ({result?.rows.toLocaleString('en')} rows).{' '}
-                  {result?.download ? (
-                    <a href={result.download} download={result.file} data-testid="export-download">
-                      Download {result.file}
-                    </a>
-                  ) : (
-                    'Eject the stick on the Data screen before removing it.'
-                  )}
+                  <b className="ok-text">Saved {result?.file}</b> ({result?.rows.toLocaleString('en')} rows). Eject the stick on the Data
+                  screen before removing it.
                 </>
               )}
             </div>

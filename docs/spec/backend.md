@@ -147,7 +147,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 
 **Volume and retention (D9, D31).**
 * Expected volume is about 300–500 samples/s while nodes stream, which is roughly **40 MB per hour**.
-* **Idle compaction:** while the fan is off, no run is open and no sequence is active, for more than 10 min, the raw node channels and the values derived from them sample by sample (airspeed, q, ρ, air temperature) are stored as **1 s means** instead of full rate (event `recorder.idle_compaction`). Full rate resumes immediately on any start. This keeps a forgotten, powered tunnel from filling the SSD, and nothing is lost while the tunnel is in use.
+* **Idle compaction:** while the fan is off, no run is open and no sequence is active, for more than 10 min, every channel (node channels, derived values, fan output, setpoint, forces, coefficients, formulas) is stored as **1 s means** instead of full rate (event `recorder.idle_compaction`). Full rate resumes immediately on any start. This keeps a forgotten, powered tunnel from filling the SSD, and nothing is lost while the tunnel is in use.
 * **Retention:** the oldest samples are deleted when free space drops below 10 %. Runs marked `keep` are deleted last.
 * The Data screen shows the disk usage.
 
@@ -193,7 +193,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 
 | Condition | Action |
 |---|---|
-| Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | Output ramps down at 10 %/s to 0, mode → `stopped`, alarm *Airspeed signal lost* |
+| Airspeed channel older than `max_age_ms` (or status ≠ ok) in `airspeed` mode | The fan holds its power for up to 5 s (a short Wi-Fi gap must not stop a run), alarm *Airspeed signal lost*. Back within 5 s: control continues and the alarm goes. Not back: mode → `stopped`, and it stays stopped when the signal returns. In `manual` (fan power) mode the airspeed sensor is optional: a missing or lost signal neither stops the fan nor raises an alarm there. |
 | Airspeed below −1.5 m/s for 1 s in `airspeed` mode (swapped pitot tubes) | Output ramps down, mode → `stopped`, alarm *airspeed reads negative*; airspeed mode cannot start while it reads negative |
 | No UI client connected for `operator_timeout` (default 60 s, 0 = off) while running | Ramp down to 0, alarm. The kiosk normally stays connected, so this catches a crashed browser or a lost laptop. |
 | Fan output above 40 % with the airspeed below 1 m/s for 10 s (a pitot tube off, or the cabinet not on external setpoint) | `airspeed` mode: stop, alarm *no airflow*. `manual` mode: alarm only. |
@@ -253,7 +253,7 @@ sample there, not over the buckets.
 | Control | `POST /api/control/start {mode}` · `POST /api/control/stop` · `PUT /api/control/target {airspeed \| fan}` · `PUT /api/control/mode {mode}` · 🔒 `GET/PUT /api/control/settings` |
 | Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/end` (ends the open run) · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
 | Data | `GET /api/history` · `GET /api/stats` · `GET /api/channels` · `GET /api/storage` |
-| Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, channels, raw, iso_time, decimal}` → job · `POST /api/export/preview` (same body as export) |
+| Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, raw, iso_time, decimal, layout, device}` → job · `POST /api/export/preview` (same body) · `GET /api/export/download` (same fields as query, streamed CSV) |
 | Constants & formulas | `GET/PATCH /api/constants` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
 | Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` (both need the fan stopped and still air; the fan cannot be started during their 2 s measurement, shown as `control.hold`) · 🔒 `POST /api/calibrations` (from captured points) · `POST /api/calibration/capture {kind}` |
 | Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
@@ -285,10 +285,13 @@ sample there, not over the buckets.
 
 ## 14. Export
 
-* **The CSV layout is the legacy one (D10):** `Timestamp`, optional readable `Time`, `Run`, `Sequence`, `Step`, then one column per channel with the unit in the header.
-* **Rows:** one per 10 Hz frame. Raw node channels at their native rate can be added as extra rows with empty cells elsewhere (option "full-rate raw").
-* **Process:** streamed from SQLite in chunks by the writer pool, with progress events. It writes to the mounted stick and then runs `sync`.
-* **USB sticks:** detection, mounting (as the `windtunnel` user) and eject go through the agent (`usb.list / mount / eject`). In demo mode the export goes to a downloadable file instead.
+* **Two layouts (D43):**
+  * *Every 0.1 s* (`layout: frames`, the default): the legacy layout (D10). `Timestamp`, optional readable `Time`, `Run`, `Sequence`, `Step`, then one column per channel with the unit in the header; one row per 100 ms frame with the mean of each channel.
+  * *Every sample* (`layout: samples`): every stored sample at its full rate, one row each: `Timestamp` (µs), optional `Time`, `Run`, `Sequence`, `Step`, `Channel` (its label), `Key` (unique, also when two channels share a label), `Unit`, `Value` (exact: the shortest number that reads back as the stored value), `Status`. Nothing is averaged; the file is larger. The preview counts its rows (up to 2 million).
+* **Process:** the channels are read in time order straight from SQLite (one cursor per channel, merged), so no temporary sort is needed.
+* **Destinations:**
+  * *USB stick* (`POST /api/export` with `device`): a job with progress events. It writes to the mounted stick and then runs `sync`. Detection, mounting (as the `windtunnel` user) and eject go through the agent (`usb.list / mount / eject`).
+  * *Download to this device* (`GET /api/export/download` with the same fields as query parameters): for a laptop or phone on the Wi-Fi. The CSV is written while it is sent, so nothing is stored on the Pi. The touchscreen itself does not offer it.
 
 ## 15. Testing
 

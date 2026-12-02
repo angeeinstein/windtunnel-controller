@@ -14,6 +14,7 @@
 #include "actuator.hpp"
 #include "batch.hpp"
 #include "board.hpp"
+#include "boot_guard.hpp"
 #include "cJSON.h"
 #include "canonical_json.hpp"
 #include "catalog.hpp"
@@ -648,6 +649,90 @@ static void test_simgen() {
   CHECK(SimGen::wave_from_name("step") == SimGen::Wave::Step);
 }
 
+static void test_boot_guard() {
+  using namespace boot_guard;
+  using K = ResetKind;
+  // RTC memory after power-on holds garbage: an invalid record counts as 0.
+  Record r;
+  std::memset(&r, 0xA5, sizeof r);
+  CHECK_EQ(crashes(r), 0u);
+  CHECK(!crash_loop(r));
+  on_boot(&r, K::Panic);  // garbage, then a crash: counts from 0
+  CHECK_EQ(crashes(r), 1u);
+
+  // Power-on and deliberate restarts start from 0.
+  std::memset(&r, 0, sizeof r);
+  on_boot(&r, K::Fresh);
+  CHECK_EQ(crashes(r), 0u);
+  CHECK_EQ(reason(r), std::string("0 crashes in a row"));
+
+  // Three crashes in a row: safe mode.
+  on_boot(&r, K::Panic);
+  CHECK_EQ(crashes(r), 1u);
+  CHECK(!crash_loop(r));
+  on_boot(&r, K::Panic);
+  CHECK(!crash_loop(r));
+  on_boot(&r, K::Panic);
+  CHECK_EQ(crashes(r), 3u);
+  CHECK(crash_loop(r));
+  CHECK_EQ(reason(r), std::string("3 crashes in a row (panic)"));
+  // A crash in safe mode keeps counting; safe mode stays.
+  on_boot(&r, K::TaskWdt);
+  CHECK_EQ(crashes(r), 4u);
+  CHECK(crash_loop(r));
+  CHECK_EQ(reason(r), std::string("4 crashes in a row (panic, task watchdog)"));
+
+  // A brownout neither counts nor clears.
+  clear(&r);
+  on_boot(&r, K::IntWdt);
+  on_boot(&r, K::Neutral);
+  on_boot(&r, K::OtherWdt);
+  CHECK_EQ(crashes(r), 2u);
+  on_boot(&r, K::Neutral);
+  CHECK(!crash_loop(r));
+  on_boot(&r, K::TaskWdt);
+  CHECK(crash_loop(r));
+  CHECK_EQ(reason(r), std::string("3 crashes in a row (task watchdog, interrupt watchdog, watchdog)"));
+
+  // node.reboot / OTA / power-on in between: counting starts again.
+  on_boot(&r, K::Fresh);
+  CHECK_EQ(crashes(r), 0u);
+  on_boot(&r, K::Panic);
+  on_boot(&r, K::Panic);
+  on_boot(&r, K::Fresh);
+  on_boot(&r, K::Panic);
+  CHECK_EQ(crashes(r), 1u);
+  CHECK_EQ(reason(r), std::string("1 crash in a row (panic)"));
+
+  // A stable run (or a new config) clears the count and the kinds.
+  on_boot(&r, K::Panic);
+  clear(&r);
+  CHECK_EQ(crashes(r), 0u);
+  on_boot(&r, K::TaskWdt);
+  CHECK_EQ(reason(r), std::string("1 crash in a row (task watchdog)"));
+
+  // A corrupted record (one bit flipped in RTC memory) counts as garbage.
+  on_boot(&r, K::Panic);
+  on_boot(&r, K::Panic);
+  r.crashes ^= 4;
+  CHECK_EQ(crashes(r), 0u);
+  CHECK(!crash_loop(r));
+
+  // The count stops at kMaxCount.
+  clear(&r);
+  for (uint32_t i = 0; i < kMaxCount + 5; ++i) on_boot(&r, K::Panic);
+  CHECK_EQ(crashes(r), kMaxCount);
+
+  // Stable: 60 s with a session of 30 s, or 10 min without a server.
+  const int64_t s = 1000000;
+  CHECK(!stable(59 * s, 59 * s));
+  CHECK(!stable(60 * s, 29 * s));
+  CHECK(stable(60 * s, 30 * s));
+  CHECK(stable(300 * s, 30 * s));
+  CHECK(!stable(599 * s, 0));
+  CHECK(stable(600 * s, 0));
+}
+
 int main(int argc, char** argv) {
   if (argc == 3 && std::strcmp(argv[1], "--hash") == 0) {
     Json j(read_file(argv[2]));
@@ -672,6 +757,7 @@ int main(int argc, char** argv) {
       {"lease", test_lease},             {"actuator_math", test_actuator_math},
       {"codecs", test_codecs},           {"simgen", test_simgen},
       {"ws_message", test_ws_message},   {"json_limits", test_json_limits},
+      {"boot_guard", test_boot_guard},
   };
   for (auto& t : tests) {
     int before = g_failures;

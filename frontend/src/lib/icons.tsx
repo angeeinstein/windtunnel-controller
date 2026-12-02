@@ -30,6 +30,8 @@ const paths = {
   flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  next: '<path d="M9 5l7 7-7 7"/>',
 } as const;
 
 export type IconName = keyof typeof paths;

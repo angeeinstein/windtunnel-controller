@@ -28,6 +28,10 @@ interface ResponseMap {
   'put /api/control/target': M.ControlState;
   'put /api/control/mode': M.ControlState;
   'get /api/control/settings': M.ControllerSettings;
+  'get /api/control/fan': M.FanInfo;
+  'put /api/control/fan': M.FanInfo;
+  'put /api/control/linearisation': M.FanInfo;
+  'post /api/control/fan/measure': M.Job;
   'put /api/control/settings': M.ControllerSettings;
   'get /api/channels': M.ChannelMeta[];
   'get /api/history': M.HistoryResponse;

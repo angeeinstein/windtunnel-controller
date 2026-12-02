@@ -1,4 +1,10 @@
-"""CSV export (spec backend §14): legacy wide layout, one row per 100 ms frame (mean of the frame)."""
+"""CSV export (spec backend §14), in two layouts (D43):
+
+* frames: the legacy wide layout, one row per 100 ms frame (the mean of the frame), one
+  column per channel;
+* samples: every stored sample at its full rate, one row per sample (time, channel, value,
+  status), for 100–500 Hz data that the frames would average away.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +15,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .channels import St
 from .clock import US
 from .db import Database
 
@@ -32,43 +39,75 @@ def header_for(col: dict) -> str:
     return f"{label} [{col['unit']}]" if col.get("unit") else label
 
 
-def file_name(t0: int, run_name: str | None) -> str:
+def file_name(t0: int, run_name: str | None, layout: str = "frames") -> str:
     stamp = datetime.fromtimestamp(t0 / US).strftime("%Y-%m-%d_%H%M")
     slug = re.sub(r"[^a-z0-9]+", "-", (run_name or "").lower()).strip("-")[:40]
-    return f"windtunnel_{stamp}{'_' + slug if slug else ''}.csv"
+    return f"windtunnel_{stamp}{'_' + slug if slug else ''}{'_samples' if layout == 'samples' else ''}.csv"
 
 
-def _fmt(v: float | None, decimal: str) -> str:
+def _fmt(v: float | None, decimal: str, exact: bool = False) -> str:
+    """6 significant digits for the frame means; `exact`: the shortest text that reads back as
+    the same number (every-sample layout: raw 24-bit counts like 6000001 must not round)."""
     if v is None:
         return ""
-    s = f"{v:.6g}"
+    if exact:
+        s = repr(float(v))
+        s = s.removesuffix(".0")
+    else:
+        s = f"{v:.6g}"
     return s.replace(".", ",") if decimal == "," else s
 
 
-class FrameWriter:
+class _Writer:
+    """What both layouts share: columns, number format, and the program (sequence) state."""
+
     def __init__(self, db: Database, columns: list[dict], iso_time: bool, decimal: str, run_name: str) -> None:
         self.db, self.columns, self.iso, self.decimal, self.run = db, columns, iso_time, decimal, run_name
         self.keys = [c["key"] for c in columns]
         self.sep = ";" if decimal == "," else ","
 
-    def header(self) -> list[str]:
-        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", *(header_for(c) for c in self.columns)]
+    def _stamp(self, t: int, digits: int) -> list[str]:
+        stamp = f"{t / US:.{digits}f}"
+        cells = [stamp.replace(".", ",") if self.decimal == "," else stamp]
+        if self.iso:
+            cells.append(datetime.fromtimestamp(t / US, UTC).isoformat(timespec="microseconds" if digits > 3 else "milliseconds"))
+        return cells
 
-    def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
+    def _sequence(self, t0: int, t1: int) -> Callable[[int], dict]:
+        """The program state at a time; called with times that never go backwards."""
         seq_events = self.db.events(t0 - 86400 * US, t1, ["sequence.step"])
         prev = self.db.last_event("sequence.step", t0)
-        seq_state = (prev or {}).get("data", {}) if prev else {}
-        ei = 0
-        while ei < len(seq_events) and seq_events[ei]["t"] <= t0:
-            seq_state = seq_events[ei]["data"]
-            ei += 1
+        state = {"s": (prev or {}).get("data", {}) if prev else {}, "i": 0}
+        while state["i"] < len(seq_events) and seq_events[state["i"]]["t"] <= t0:
+            state["s"] = seq_events[state["i"]]["data"]
+            state["i"] += 1
+
+        def at(t: int) -> dict:
+            while state["i"] < len(seq_events) and seq_events[state["i"]]["t"] <= t:
+                state["s"] = seq_events[state["i"]]["data"]
+                state["i"] += 1
+            return state["s"]
+
+        return at
+
+
+class FrameWriter(_Writer):
+    """One row per 100 ms frame, one column per channel."""
+
+    layout = "frames"
+
+    def header(self) -> list[str]:
+        names = [header_for(c) for c in self.columns]
+        # two channels with the same label and unit get their key added, so each column is still unique
+        names = [f"{n} ({c['key']})" if names.count(n) > 1 else n for n, c in zip(names, self.columns, strict=True)]
+        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", *names]
+
+    def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
+        seq_at = self._sequence(t0, t1)
+
         def state_at(frame: int) -> dict:
             """Sequence state for a frame: every step event up to the frame's start applies."""
-            nonlocal ei, seq_state
-            while ei < len(seq_events) and seq_events[ei]["t"] <= frame * FRAME_US:
-                seq_state = seq_events[ei]["data"]
-                ei += 1
-            return seq_state
+            return seq_at(frame * FRAME_US)
 
         frame = None
         acc: dict[str, list[float]] = {}
@@ -89,10 +128,7 @@ class FrameWriter:
 
     def _row(self, frame: int, acc: dict[str, list[float]], seq: dict) -> list[str]:
         t = frame * FRAME_US + FRAME_US // 2
-        stamp = f"{t / US:.2f}"
-        cells = [stamp.replace(".", ",") if self.decimal == "," else stamp]
-        if self.iso:
-            cells.append(datetime.fromtimestamp(t / US, UTC).isoformat(timespec="milliseconds"))
+        cells = self._stamp(t, 2)
         cells += [self.run, seq.get("sequence") or "", str(seq.get("step") or "")]
         for k in self.keys:
             vals = acc.get(k)
@@ -100,7 +136,44 @@ class FrameWriter:
         return cells
 
 
-def preview(fw: FrameWriter, t0: int, t1: int, n: int = 3) -> str:
+STATUS = {int(st): st.name.lower().replace("_", " ") for st in St}  # 3 → "sensor error"
+
+
+class SampleWriter(_Writer):
+    """Every stored sample at its own time, one row each: nothing is averaged."""
+
+    layout = "samples"
+
+    def header(self) -> list[str]:
+        return ["Timestamp", *(["Time"] if self.iso else []), "Run", "Sequence", "Step", "Channel", "Key", "Unit",
+                "Value", "Status"]
+
+    def rows(self, t0: int, t1: int, progress: Callable[[float], None] | None = None):
+        seq_at = self._sequence(t0, t1)
+        cols = {c["key"]: c for c in self.columns}
+        span = max(1, t1 - t0)
+        for n, (key, t, v, st) in enumerate(self.db.samples(self.keys, t0, t1), start=1):
+            seq = seq_at(t)
+            col = cols[key]
+            yield [*self._stamp(t, 6), self.run, seq.get("sequence") or "", str(seq.get("step") or ""),
+                   col.get("label") or key, key, col.get("unit") or "", _fmt(v, self.decimal, exact=True), STATUS.get(st, str(st))]
+            if progress and n % 2000 == 0:
+                progress(min(1.0, (t - t0) / span))
+
+    def count(self, t0: int, t1: int, cap: int = 2_000_000) -> tuple[int, bool]:
+        """Rows the export will have, counted up to `cap` (and whether the cap was reached)."""
+        return self.db.count_samples(self.keys, t0, t1, cap)
+
+
+Writer = FrameWriter | SampleWriter
+
+
+def make_writer(layout: str, db: Database, columns: list[dict], iso_time: bool, decimal: str, run_name: str) -> Writer:
+    cls = SampleWriter if layout == "samples" else FrameWriter
+    return cls(db, columns, iso_time, decimal, run_name)
+
+
+def preview(fw: Writer, t0: int, t1: int, n: int = 3) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=fw.sep, lineterminator="\n")
     w.writerow(fw.header())
@@ -121,7 +194,7 @@ def free_path(path: Path) -> Path:
     return candidate
 
 
-def write_csv(fw: FrameWriter, t0: int, t1: int, path: Path, progress: Callable[[float], None]) -> int:
+def write_csv(fw: Writer, t0: int, t1: int, path: Path, progress: Callable[[float], None]) -> int:
     """Write to `path`, which must not exist yet (see free_path)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = 0

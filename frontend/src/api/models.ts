@@ -121,6 +121,9 @@ export interface NodeSummary {
   ota?: { percent: number | null; state: string } | null;
   /** the node rejected its stored config (it keeps running the previous one) */
   config_error?: string | null;
+  /** the node crashed `crashes` times in a row after starting and started without its config;
+      `reason` is the last one (e.g. "panic") */
+  safe_mode?: { reason: string; crashes: number } | null;
   drops?: number;
 }
 
@@ -342,6 +345,8 @@ export interface ExportPreview {
   text: string;
   file: string;
   rows: number;
+  /** the sample count reached its cap: there are more rows than `rows` */
+  more?: boolean;
   columns: number;
   bytes: number;
 }
@@ -349,7 +354,6 @@ export interface ExportPreview {
 export interface ExportResult {
   file: string;
   rows: number;
-  download: string | null;
   device: string | null;
 }
 
@@ -383,4 +387,15 @@ export interface PinInfo {
   length: number;
   /** the PIN itself, only in a demo while it is still the demo PIN */
   demo_pin: string | null;
+}
+
+/** GET /api/control/fan: the fan curve the feedforward uses and the output linearisation. */
+export interface FanInfo {
+  /** [fan %, settled airspeed m/s] */
+  curve: [number, number][];
+  /** µs when the curve was measured on the tunnel; null: the model's curve */
+  measured: number | null;
+  /** [% of 10 V, PWM duty %]; empty: duty = fan power */
+  linearisation: [number, number][];
+  linearisation_measured: number | null;
 }

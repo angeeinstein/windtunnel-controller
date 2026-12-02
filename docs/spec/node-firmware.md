@@ -22,12 +22,14 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 
 ```
 ┌─────────────────────────────── node firmware ───────────────────────────────┐
-│ app_main: init NVS → provisioning → net → link → config → components         │
+│ app_main: init NVS → crash count → config → components → provisioning → net   │
+│           → link   (the stored config runs before the network is up)          │
 │                                                                              │
 │  net       WiFi STA, reconnect, server discovery (prov host → DHCP gw → mDNS) │
 │  timesync  SNTP against the server, sync status                               │
 │  link      WebSocket client, envelope, req/reply dispatch, encoder JSON/CBOR  │
 │  config    NVS store, hash, validation (pins, buses, params), apply/rollback  │
+│  safe_mode crashes in a row (RTC memory); after 3, boot without the config    │
 │  registry  driver catalogue + factory: driver name → class                    │
 │  drivers/  hx711 · sdp8xx · i2c_bus · servo_pwm · gpio_in · gpio_out · adc ·  │
 │            sim · (stepper later)                                              │
@@ -51,6 +53,7 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 
 * **Driver failures are contained.** A failing driver marks its samples invalid and reports `component.error`. It never blocks other tasks: every hardware wait has a timeout.
 * **Watchdog.** The task watchdog is enabled for all long-running tasks.
+* **Boot-loop guard.** The stored config is applied at boot, before the network. If it crashes the node again and again, the node would never reach the server for a new one. So the node counts crashes in a row (panic, watchdog) in RTC memory that survives a reset; power-on and deliberate restarts (OTA, `node.reboot`) reset the count, a brownout leaves it as it is, and 60 s of stable running with a session (or 10 minutes without a server) clears it. After 3 crashes in a row the node boots in **safe mode**: the stored config stays stored but is not applied, the node connects as usual and reports `state.safe_mode` with the hash of its stored config, so the server does not push the same config back. A `config.set` (also with the same config, as a retry) or a `welcome` with a different config ends safe mode; a `welcome` with the same config does not ([node-protocol → Safe mode](node-protocol.md#safe-mode)). At every boot, the pins the stored config names are released first: a crash restart leaves the LED PWM and GPIO outputs running, and in safe mode no component would take them back.
 
 ### Driver interface (sketch)
 
@@ -140,7 +143,7 @@ A fallback setup AP on the node is a possible later addition, not part of v1.
 | Slow pulse | Connected, adopted, running |
 | Solid | Not adopted (new node) |
 | Rapid flash | `node.identify` |
-| Short-long | Error (component failure or failsafe active) |
+| Short-long | Error (component failure, failsafe active, or safe mode) |
 
 ## Testing
 

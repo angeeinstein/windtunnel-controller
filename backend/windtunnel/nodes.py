@@ -245,6 +245,8 @@ class NodeHub:
             "adopted": True, "online": s is not None, "fw": (s.hello.get("fw", {}).get("version") if s else r.get("fw")),
             "ip": (s.ws.client.host if s and s.ws.client else None), "rssi": st.get("rssi"),
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
+            # the node crashed repeatedly and started without its configuration (firmware 1.0.2)
+            "safe_mode": st.get("safe_mode") if isinstance(st.get("safe_mode"), dict) else None,
             "simulated": bool(s.hello.get("simulated")) if s else False,
             "components": comps, "config": r.get("config"), "last_seen": r.get("last_seen"), "ota": s.ota if s else None,
             "config_error": s.config_error if s else None,

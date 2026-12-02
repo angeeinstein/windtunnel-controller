@@ -6,7 +6,7 @@ import { Icon, type IconName } from './lib/icons';
 import { fmt, time, vconv, vunit } from './lib/format';
 import { useAdmin, useHashRoute, useNow } from './lib/hooks';
 import { connection } from './store/connection';
-import { useLive } from './store/live';
+import { noteStop, useLive } from './store/live';
 import { lockAdmin, requireAdmin } from './ui/dialogs';
 import { Overlays } from './ui/Overlays';
 import { ErrorBoundary } from './ui/ErrorBoundary';
@@ -26,7 +26,6 @@ const NAV: NavItem[] = [
   ['data', 'Data', 'data'],
   ['sequences', 'Sequences', 'seq'],
   ['channels', 'Channels', 'chan'],
-  ['calibration', 'Calibrate', 'calib'],
   'sep',
   ['nodes', 'Nodes', 'nodes', true],
   ['system', 'System', 'system', true],
@@ -42,7 +41,14 @@ const VIEWS: Record<string, () => ReactElement> = {
   system: SystemView,
 };
 
+/** Screens opened from another screen rather than from the navigation: they show a back link
+    to it, and its navigation item stays marked. */
+const PARENT: Record<string, [route: string, label: string]> = {
+  calibration: ['system', 'System'],
+};
+
 export function stopAll(): void {
+  noteStop();
   connection.send({ t: 'stop' });
   api
     .post('/api/control/stop')
@@ -123,9 +129,9 @@ function Chips() {
       </span>
       {nodes.map((n) => (
         <span key={n.device_id} className="chip" onClick={() => go('nodes')}>
-          <i className={`dot ${!n.adopted ? 'warn' : n.online ? 'ok' : 'crit'}`} />
+          <i className={`dot ${!n.adopted ? 'warn' : n.online && !n.safe_mode ? 'ok' : 'crit'}`} />
           {n.name}
-          {!n.adopted ? ' · not adopted' : n.online ? '' : ' · offline'}
+          {!n.adopted ? ' · not adopted' : !n.online ? ' · offline' : n.safe_mode ? ' · safe mode' : ''}
         </span>
       ))}
       <span className="chip" onClick={() => go('data')} title={writerError ? `Samples are not being stored: ${writerError}` : undefined}>
@@ -134,7 +140,7 @@ function Chips() {
       </span>
       <span className="chip" onClick={() => go('system')}>
         <i className={`dot ${uplink?.state === 'internet' ? 'ok' : ''}`} />
-        {uplink?.state === 'internet' ? `Internet via ${uplinkName(uplink)}` : 'Offline'}
+        {uplink?.state === 'internet' ? `Internet via ${uplinkName(uplink)}` : 'No internet'}
       </span>
       {simulated ? (
         <span className="chip demo" onClick={() => go('system')} title="Demo mode: the tunnel and the nodes are simulated">
@@ -182,6 +188,8 @@ function Banners() {
   useEffect(() => {
     document.body.classList.toggle('conn-lost', lost);
   }, [lost]);
+  // A strip under the header (styles: .banner): it pushes the screen down rather than cover
+  // the controls below it.
   return (
     <>
       {disc ? (
@@ -210,14 +218,22 @@ export function App() {
   useLive((s) => s.display.decimal);
   const name = VIEWS[route] ? route : 'tunnel';
   const View = VIEWS[name];
+  const parent = PARENT[name];
   return (
     <>
       <div className="app" id="app">
         <Header />
-        <Nav cur={name} />
+        <Banners />
+        <Nav cur={parent?.[0] ?? name} />
         <main id="view">
           {ready ? (
             <ErrorBoundary key={name}>
+              {parent ? (
+                <a className="backlink" href={`#${parent[0]}`}>
+                  <Icon name="back" />
+                  {parent[1]}
+                </a>
+              ) : null}
               <View />
             </ErrorBoundary>
           ) : (
@@ -227,7 +243,6 @@ export function App() {
           )}
         </main>
       </div>
-      <Banners />
       <Overlays />
     </>
   );

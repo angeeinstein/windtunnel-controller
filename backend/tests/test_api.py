@@ -565,3 +565,84 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
                            "ch": {"sdp.dp": {"dt": [0, 10_000], "v": [1.0, 2.0], "st": [0, 0]}}})
     assert sess.drops == 0
     assert len(core.store.range(key, 0, now_us() + 10**7)) == 4
+
+
+def test_the_fan_cannot_start_while_an_update_runs(client):
+    """The update restarts the backend, which would stop the fan again at once."""
+    import asyncio
+    import threading
+    import time
+
+    core = client.app.state.core
+    gate = threading.Event()  # holds the (simulated) repair job until the test lets it finish
+    real_call = core.agent.call
+
+    async def slow_call(action, args=None, timeout=30.0):
+        if action == "apply":
+            await asyncio.to_thread(gate.wait, 5)
+        return await real_call(action, args, timeout)
+
+    core.agent.call = slow_call
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.post("/api/system/repair").status_code == 200
+    for _ in range(100):
+        if core.control.hold:
+            break
+        time.sleep(0.02)
+    r = client.post("/api/control/start", json={"mode": "manual"})
+    assert r.status_code == 409 and "Repair" in r.json()["error"]["message"]
+    gate.set()
+    for _ in range(200):
+        if not core.control.hold:
+            break
+        time.sleep(0.02)
+    assert core.control.hold is None
+
+
+def test_export_download_streams_frames_and_every_sample(client):
+    """Download to this device (no USB stick, nothing stored on the Pi) in both layouts (D43)."""
+    core = client.app.state.core
+    cid = core.db.define_channel("pitot.sdp.dp", "Pitot Δp", "Pa", "node")
+    t0 = 1_700_000_000_000_000
+    rows = [(cid, t0 + i * 2_000, float(i), 0) for i in range(500)]  # 500 Hz for 1 s
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)", rows)
+    q = {"t0": t0, "t1": t0 + 999_000, "include_raw": True}
+    frames = client.get("/api/export/download", params=q)
+    assert frames.status_code == 200 and "attachment" in frames.headers["content-disposition"]
+    assert len(frames.text.strip().splitlines()) == 1 + 10  # header + ten 100 ms frames
+    samples = client.get("/api/export/download", params={**q, "layout": "samples"})
+    lines = samples.text.strip().splitlines()
+    assert lines[0].split(",")[-5:] == ["Channel", "Key", "Unit", "Value", "Status"]
+    assert len(lines) == 1 + 500 and lines[1].endswith("Pitot Δp,pitot.sdp.dp,Pa,0,ok")
+    assert "_samples.csv" in samples.headers["content-disposition"]
+    prev = client.post("/api/export/preview", json={**q, "layout": "samples"}).json()
+    assert prev["rows"] == 500 and prev["more"] is False
+    # an export to the Pi's own disk is never made: POST /export needs a stick
+    assert client.post("/api/export", json=q).status_code == 400
+
+
+def test_every_sample_export_keeps_full_precision(client):
+    """Raw 24-bit counts must not be rounded to 6 digits (6000001 is not 6e+06)."""
+    core = client.app.state.core
+    cid = core.db.define_channel("wing.hx.raw", "Wing raw", "", "node")
+    t0 = 1_700_000_000_000_000
+    vals = [6000001.0, 6000002.0, 0.1, -12.345678901, 1e-7]
+    core.db.conn.executemany("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,?)",
+                             [(cid, t0 + i * 1_000, v, 0) for i, v in enumerate(vals)])
+    q = {"t0": t0, "t1": t0 + 10_000, "include_raw": True, "layout": "samples"}
+    cells = [line.split(",")[-2] for line in client.get("/api/export/download", params=q).text.strip().splitlines()[1:]]
+    assert cells == ["6000001", "6000002", "0.1", "-12.345678901", "1e-07"]
+    assert [float(c) for c in cells] == vals
+
+
+def test_zeroing_and_repair_do_not_clear_each_others_hold(client):
+    core = client.app.state.core
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    core.control.hold = "Zeroing the airspeed"
+    r = client.post("/api/system/repair")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "busy"
+    core.control.hold = None
+
+
+def test_export_range_must_not_end_before_it_starts(client):
+    assert client.get("/api/export/download", params={"t0": 2_000_000, "t1": 1_000_000}).status_code == 400

@@ -3,72 +3,33 @@
 On 2026-12-02 five reviewers with a fresh context each went through one part of the system:
 the backend core, the API and node link, the firmware, the UI, and the installer with the
 agent. Every bug they found was checked and fixed (pull request #4). This page collects what
-is **not** a plain bug: improvements, features and decisions to discuss with the owner. Nothing
-here is built yet. The proposals are a suggestion, not decided.
-
-## Decided earlier, but not built
-
-* **Full-rate export (D43).** D43 agreed one row per 10 Hz frame *with optional full-rate
-  raw rows*. The export today always averages into 100 ms frames, so 100–500 Hz pressure data
-  can never leave the Pi at its full rate. *Proposal:* a second file option "raw samples, one
-  row per sample", with channel, time, value and status columns.
+is **not** a plain bug: improvements, features and decisions to discuss with the owner. What
+the owner chose from it was built and is recorded in D47; what is left here is not built yet,
+and the proposals are a suggestion, not decided.
 
 ## Fan safety and control
 
-* **A deliberate fan start.** Start goes straight to the remembered value, for example 80 %
-  left over from a calibration. Options:
-  * set fan power back to 0 on STOP, like cruise control needing "Resume";
-  * hold Start for a second, as on industrial panels;
-  * confirm when the start target is above about 10 m/s.
-
-  Also show "Run program" with its top speed and length before it starts.
+* **What the fan measurement keeps.** Where the airspeed stops rising (the tunnel's limit near
+  20 m/s), the measured points are shown but not used by the controller. The dialog could say
+  which ones, and warn that a later change of the output voltage correction makes the measured
+  curve out of date.
 * **The fan power slider.** A tap anywhere on the slider track jumps to that value, also
   while the fan runs. *Proposal:* while running, only dragging the knob changes the value, so a
   brush with a glove cannot command 90 %.
-* **Airspeed signal lost.** Today the fan ramps down and resumes if the signal comes back
-  before it reaches 0. A flaky Wi-Fi link would make the fan surge up and down. *Question:*
-  should a lost signal always stop the fan?
-* **Overspeed guard.** Stop when the airspeed stays above the maximum plus a margin for a few
-  seconds. A fan stronger than the controller's table does overshoot (the controller now still
-  settles at the target).
-* **Fit the controller to the real fan.** The feedforward table and the PWM linearisation come
-  from a model and the old calibration data, and nothing in the UI can set them. *Proposal:* a
-  guided "measure the fan" step on the Calibrate screen. It steps the fan power and records the
-  settled airspeed (the table) and asks for the BNC voltage at a few points (the linearisation;
-  checklist item 4).
-
-* **A pitot that reads too low.** The controller's integral now removes a mismatch between
-  the fan and its table, but by the same rule a leaking pitot tube that still reads above
-  1 m/s makes it push the fan up to 100 % (the no-airflow check only catches readings near
-  0). *Proposal:* a plausibility check of airspeed against fan power from the measured fan
-  table, once that table exists.
-* **Start during an update.** Update, repair and rollback are refused while the fan runs, but
-  the fan can still be started while such a job is running; the restart then stops it.
-  *Proposal:* refuse a start while a system job runs.
 
 ## Data and storage
 
-* **Idle data volume.** While nothing runs, about 80 rows per second are still written:
-  fan output, setpoint, forces and coefficients at 10 Hz. That is about 8 MB per hour, or
-  roughly 70 GB per year. *Proposal:* compact these during idle as well, or store system
-  channels only when they change.
 * **Retention and kept runs.** Retention never deletes runs marked "keep". A disk full of
   kept runs would stop all recording. *Proposal:* raise an alarm when only kept data is left to
   delete, and show it on the Data screen.
-* **A backup before updates.** An update that changes the database layout cannot be rolled
-  back: the older version now refuses to start on it and says so. *Proposal:* the update takes
-  a copy of the database first, if the disk has room for it. This touches recorded data, so it
-  is the owner's decision.
 * **Channel history.** A channel's label and unit live in one row per key, so renaming a
   formula or a node template relabels its whole history. *Proposal:* a new channel identity for
   each definition, so old data keeps the label it was recorded with.
-* **Export details.**
-  * Fill the "Run" column for range exports too; it is empty unless one run is exported.
-  * Offer "Download to this device" next to the USB stick for laptops and phones on the Wi-Fi.
+* **Export: the "Run" column** is filled only when one run is exported; range exports could
+  name the run each row belongs to.
 * **Sample timestamps.** sdp8xx with averaging stamps each value at the end of its
   averaging window, and HX711 at the middle. Using the middle everywhere would line the
   channels up better, by up to half a sample period (1–5 ms).
-
 * **Old timestamps from a node.** Samples dated in the future are now re-timed or dropped;
   samples dated far in the past are not bounded yet (a buggy node could write over stored
   samples at the same microsecond).
@@ -78,9 +39,9 @@ here is built yet. The proposals are a suggestion, not decided.
 
 ## Nodes and firmware
 
-* **Boot-loop guard.** A stored configuration that crashes the node makes it reboot forever,
-  and the server never sends it again because the hash matches. *Proposal:* after about three
-  crash resets in a row, the node starts without its stored configuration and reports that.
+* **Brownouts and safe mode.** A crash counts towards safe mode, a brownout does not: a
+  configuration whose servo or ESC draws so much current at start-up that the node browns out
+  loops for ever. *Option:* count brownouts too once they repeat (e.g. 5 in a row).
 * **Actuators on configuration changes.** Changing `batch_ms` or any field of a servo restarts
   the servo, so it goes limp mid-run under aerodynamic load until the next setpoint arrives.
   *Proposal:* keep actuators running across such changes, and have the server resend setpoints
@@ -113,21 +74,15 @@ as "don't change this". These are therefore questions, not recommendations:
 
 ## Screens
 
-* **Phone navigation.** The 7-item bottom bar scrolls sideways and hides Calibrate, Nodes and
-  System. Material's guideline is at most 5 items plus "More".
+* **Phone navigation.** The 6-item bottom bar scrolls sideways and hides System. Material's
+  guideline is at most 5 items plus "More".
 * **Plots on phones.** They take every vertical swipe, so the page is hard to scroll.
   *Proposal:* two fingers to pan, as embedded Google Maps does.
 * **Data timeline.** It always spans the whole recording; after months, a 2-minute run is
   less than a pixel wide. *Proposal:* zoom and presets ("Today", "Last hour", a run), like
   Grafana's time picker.
-* **Small things:**
-  * the status chip "Offline" reads as if the tunnel were offline; it means "No internet";
-  * the "connection lost" message could be a full-width strip under the header rather than a
-    box over the plot controls;
-  * the program step list repeats itself ("Hold | Hold 5.0 m/s");
-  * the node configuration could show I²C addresses in hex ("0x26 (38)") as the datasheet
-    does, and flag duplicate pins and input-only pins (GPIO 34–39) as outputs right away;
-  * theme, and perhaps units, could be kept per device, with only the export settings global.
+* **Display settings per device.** Theme, and perhaps units, could be kept per device, with
+  only the export settings global.
 
 ## Spec and code differ: which is right?
 

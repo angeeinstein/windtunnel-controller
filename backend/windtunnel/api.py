@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import math
 import os
 import shutil
 import time
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
-from fastapi.responses import FileResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
-from .export import FrameWriter, export_channels, file_name, free_path, preview, write_csv
+from .control import measure_fan
+from .export import export_channels, file_name, free_path, make_writer, preview, write_csv
 from .formula import FormulaError
 from .nodes import TEMPLATES, NodeError
 from .physics import fit_polynomial
@@ -138,6 +142,59 @@ async def put_controller_settings(body: ControllerBody, c: Core = Depends(core))
     c.control.update_settings(body.model_dump(exclude_none=True))
     c.ui.event("controller.changed", c.control.settings_dict())  # every screen shows the same settings
     return c.control.settings_dict()
+
+
+# ---------------------------------------------------------------- fan curve and output voltage
+@router.get("/control/fan")
+def fan_info(c: Core = Depends(core)) -> dict:
+    return c.control.fan_info()
+
+
+@router.post("/control/fan/measure", dependencies=ADMIN)
+async def fan_measure(c: Core = Depends(core)) -> dict:
+    """Measure the fan curve (a job): the fan steps from 10 to 90 % and the settled airspeed of
+    each step is recorded. Nothing is changed until the result is saved (PUT /control/fan)."""
+    if c.control.mode != "stopped" or c.sequences.active:
+        raise fail(409, "tunnel_running", "Stop the fan first: the measurement starts from standstill.")
+    if c.control.airspeed_now() is None:
+        raise fail(409, "no_airspeed", "No current airspeed reading. Check that the Pitot node is online.")
+
+    async def run(job: Any) -> dict:
+        points = await measure_fan(c.control, lambda p, line: c.jobs.update(job, p, line))
+        return {"points": [list(p) for p in points]}
+
+    return c.jobs.start("fan_measure", "Measure the fan", run).as_dict()
+
+
+class FanCurveBody(Body):
+    points: list[tuple[float, float]] | None = Field(None, min_length=3, max_length=50)  # (fan %, m/s); None: the model's
+
+
+@router.put("/control/fan", dependencies=ADMIN)
+async def put_fan_curve(body: FanCurveBody, c: Core = Depends(core)) -> dict:
+    try:
+        if body.points is None:
+            c.control.reset_fan_curve()
+        else:
+            c.control.set_fan_curve(body.points)
+    except ValueError as e:
+        raise fail(400, "invalid_curve", str(e)) from e
+    return c.control.fan_info()
+
+
+class LinearisationBody(Body):
+    points: list[tuple[float, float]] | None = Field(None, min_length=2, max_length=20)  # (fan %, volts); None: off
+
+
+@router.put("/control/linearisation", dependencies=ADMIN)
+async def put_linearisation(body: LinearisationBody, c: Core = Depends(core)) -> dict:
+    if body.points and any(not (0 < u <= 100 and 0 <= v <= 10.5) for u, v in body.points):
+        raise fail(400, "invalid_points", "Fan power must be 1–100 % and the voltage 0–10.5 V.")
+    try:
+        c.control.set_linearisation(body.points)
+    except ValueError as e:
+        raise fail(400, "invalid_points", str(e)) from e
+    return c.control.fan_info()
 
 
 # ---------------------------------------------------------------- data
@@ -359,11 +416,14 @@ def _require_still(c: Core) -> None:
 async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
     """Hold the fan off while still-air readings are taken; the readings are the last `seconds`."""
     _require_still(c)
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
     c.control.hold = what
     try:
         await asyncio.sleep(seconds)
     finally:
-        c.control.hold = None
+        if c.control.hold == what:  # only its own hold
+            c.control.hold = None
     # Belt and braces: the hold blocks starts, but a stop/start from elsewhere must not slip through.
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "The fan was started during the measurement. Nothing was saved.")
@@ -702,10 +762,20 @@ def _agent_job(c: Core, action: str, title: str) -> dict:
         # The job restarts the backend, which stops the fan and cuts a program short.
         raise fail(409, "tunnel_running", f"Stop the fan first: {title.lower()} restarts the control software, "
                                           "which stops the fan.")
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
+    # The fan must not start meanwhile either: the job restarts the backend, which stops it. Set
+    # here, before the job is even scheduled, so no start can slip in between.
+    hold = f"{title} (the control software restarts)"
+    c.control.hold = hold
 
     async def run(job: Any) -> dict:
-        res = await c.agent.call(action)
-        code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
+        try:
+            res = await c.agent.call(action)
+            code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
+        finally:
+            if c.control.hold == hold:
+                c.control.hold = None
         if code != 0:
             raise RuntimeError(f"{title} failed (exit code {code})")
         return {"exit": code}
@@ -870,7 +940,9 @@ class ExportBody(Body):
     include_raw: bool = False
     iso_time: bool = True
     decimal: Literal[".", ","] = "."
-    device: str | None = None
+    # frames: one row per 100 ms (means), one column per channel; samples: every sample (D43)
+    layout: Literal["frames", "samples"] = "frames"
+    device: str | None = None  # the USB stick (POST /export)
 
 
 def _export_range(body: ExportBody, c: Core) -> tuple[int, int, str]:
@@ -882,42 +954,79 @@ def _export_range(body: ExportBody, c: Core) -> tuple[int, int, str]:
     if body.last_minutes:
         return now_us() - body.last_minutes * 60 * US, now_us(), ""
     if body.t0 is not None and body.t1 is not None:
+        if body.t1 < body.t0:
+            raise fail(400, "invalid_range", "The range ends before it starts.")
         return body.t0, body.t1, ""
     first, last = c.db.data_span()
     return (first or now_us()), (last or now_us()), ""
 
 
+def _writer(body: ExportBody, c: Core) -> tuple[Any, int, int, str]:
+    """The CSV writer for an export request, its range and its file name."""
+    t0, t1, name = _export_range(body, c)
+    cols = export_channels(c.db, t0, t1, body.include_raw)
+    fw = make_writer(body.layout, c.db, cols, body.iso_time, body.decimal, name)
+    return fw, t0, t1, file_name(t0, name, body.layout)
+
+
 @router.post("/export/preview")
 def export_preview(body: ExportBody, c: Core = Depends(core)) -> dict:
     c.writer.flush()  # include samples still on their way to the database (runs in the threadpool)
-    t0, t1, name = _export_range(body, c)
-    cols = export_channels(c.db, t0, t1, body.include_raw)
-    fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
-    rows_est = max(0, (t1 - t0) // 100_000)
-    return {"text": preview(fw, t0, t1), "file": file_name(t0, name), "rows": rows_est, "columns": len(fw.header()),
-            "bytes": rows_est * (len(cols) * 9 + 50)}
+    fw, t0, t1, fname = _writer(body, c)
+    if body.layout == "samples":
+        rows_est, more = fw.count(t0, t1)
+        row_bytes = 75
+    else:
+        rows_est, more, row_bytes = max(0, (t1 - t0) // 100_000), False, len(fw.columns) * 9 + 50
+    return {"text": preview(fw, t0, t1), "file": fname, "rows": rows_est, "more": more, "columns": len(fw.header()),
+            "bytes": rows_est * row_bytes}
+
+
+@router.get("/export/download")
+async def export_download(body: Annotated[ExportBody, Query()], c: Core = Depends(core)) -> StreamingResponse:
+    """The export as a download to the device that asks (a laptop or phone on the Wi-Fi). The
+    CSV is written while it is sent, so nothing is stored on the Pi."""
+    await asyncio.to_thread(c.writer.flush)
+    fw, t0, t1, fname = _writer(body, c)
+
+    def lines() -> Iterator[str]:
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter=fw.sep, lineterminator="\n")
+        w.writerow(fw.header())
+        for i, row in enumerate(fw.rows(t0, t1), start=1):
+            w.writerow(row)
+            if i % 2000 == 0:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()
+
+    async def chunks() -> AsyncIterator[str]:
+        # The rows are read in a worker thread, chunk by chunk. If the browser goes away, the
+        # generator is closed here, which closes its database read at once (Starlette would
+        # leave it open until garbage collection, holding a read snapshot).
+        gen = lines()
+        try:
+            while (chunk := await asyncio.to_thread(next, gen, None)) is not None:
+                yield chunk
+        finally:
+            await asyncio.to_thread(gen.close)
+
+    return StreamingResponse(chunks(), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
 @router.post("/export")
 async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
-    if not body.device and not c.agent.simulated:
-        # Only the demo offers the file as a download; on the tunnel an export goes to a stick
-        # (files left on the SSD would only fill it, and retention then deletes measurements).
+    if not body.device:
         raise fail(400, "no_device", "Choose the USB stick to export to.")
     # A run that just ended may still have samples queued or in the writer's open batch.
     await asyncio.to_thread(c.writer.flush)
-    t0, t1, name = _export_range(body, c)
-    cols = export_channels(c.db, t0, t1, body.include_raw)
-    fw = FrameWriter(c.db, cols, body.iso_time, body.decimal, name)
-    fname = file_name(t0, name)
+    fw, t0, t1, fname = _writer(body, c)
 
     async def run(job: Any) -> dict:
-        if not body.device:
-            target_dir = c.settings.data_dir / "exports"
-        else:
-            m = await c.agent.call("usb.mount", {"device": body.device})
-            target_dir = Path(m["mountpoint"])
-        path = free_path(target_dir / fname)
+        m = await c.agent.call("usb.mount", {"device": body.device})
+        path = free_path(Path(m["mountpoint"]) / fname)
         loop = asyncio.get_running_loop()
 
         last = [-1.0, 0.0]  # progress and time of the last update sent
@@ -932,21 +1041,9 @@ async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
         rows = await asyncio.to_thread(write_csv, fw, t0, t1, path, prog)
         await asyncio.to_thread(os.sync)
         c.jobs.update(job, 1.0, f"Saved {path.name} ({rows} rows)")
-        return {"file": path.name, "rows": rows,
-                "download": f"/api/export/download/{path.name}" if c.agent.simulated else None,
-                "device": body.device}
+        return {"file": path.name, "rows": rows, "device": body.device}
 
     return c.jobs.start("export", "Export to USB stick", run).as_dict()
-
-
-@router.get("/export/download/{name}")
-def export_download(name: str, c: Core = Depends(core)) -> FileResponse:
-    if "/" in name or not name.endswith(".csv"):
-        raise fail(400, "invalid_name", "Invalid file name")
-    p = c.settings.data_dir / "exports" / name
-    if not c.settings.simulated or not p.exists():
-        raise fail(404, "not_found", "No such export")
-    return FileResponse(p, media_type="text/csv", filename=name)
 
 
 # ---------------------------------------------------------------- auth
