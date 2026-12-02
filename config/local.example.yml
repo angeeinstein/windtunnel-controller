@@ -1,0 +1,34 @@
+---
+# Settings for this machine. ./windtunnel setup copies this file to config/local.yml
+# (not in Git) and fills in the first four from your answers. Every setting and its
+# default is described in ansible/group_vars/all/main.yml; copy a line from there to
+# change it. After editing: ./windtunnel apply
+
+# tunnel: the Raspberry Pi at the tunnel. demo: any Debian 13 machine with simulated
+# fan and nodes (no access point, no kiosk).
+wt_profile: tunnel
+# Your login account (the desktop user); filled in by setup.
+wt_user: ""
+# Wi-Fi rules (two letters) and the time zone.
+wt_wifi_country: AT
+wt_timezone: Europe/Vienna
+
+# The branch ./windtunnel update follows, e.g. a development branch to try on the tunnel.
+# wt_branch: main
+
+# The Pi 5's RTC battery is the rechargeable ML-2020: let the Pi charge it (restart
+# afterwards). Leave false for any other cell (a CR2032 must never be charged).
+# wt_rtc_rechargeable: true
+
+# Laptops on the tunnel's Wi-Fi may use the Pi's internet uplink (off by default).
+# wt_ap_share_internet: true
+
+# Name and channel of the tunnel's Wi-Fi when it is first made (later: Admin → Network).
+# wt_ap_ssid: windtunnel
+# wt_ap_channel: 6
+
+# On the tunnel Pi: run with simulated fan and nodes, e.g. before the hardware is wired.
+# wt_mode: demo
+
+# Demo profile: let the UI use the real agent (real software updates from the UI).
+# wt_demo_use_agent: true

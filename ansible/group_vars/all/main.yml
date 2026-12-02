@@ -1,0 +1,91 @@
+---
+# Defaults for every wind tunnel controller. Override them per machine in
+# config/local.yml (./windtunnel setup makes it from config/local.example.yml).
+
+# What this machine is:
+#   tunnel: the Raspberry Pi at the tunnel (all roles: base, network, kiosk, app, agent);
+#   demo:   any Debian 13 machine, e.g. a Proxmox container, with simulated fan and nodes
+#           (base, app and agent; no access point, no kiosk).
+wt_profile: tunnel
+
+# The administrator account: the desktop user made in Raspberry Pi Imager (it owns the
+# checkout and is logged in on the touchscreen). ./windtunnel setup fills it in.
+wt_user: ""
+
+# This repository on the machine. The agent runs <checkout>/windtunnel for updates.
+wt_checkout: "{{ playbook_dir | dirname }}"
+# The branch ./windtunnel update follows (WT_BRANCH=... at install time sets it here).
+wt_branch: main
+# Where the node firmware releases are published (GitHub releases, tags fw-v<version>).
+wt_github_repo: angeeinstein/windtunnel-controller
+
+# How the backend runs: hardware on the tunnel, demo elsewhere (backend spec §2). Set
+# wt_mode: demo on the tunnel Pi to try it with simulated fan and nodes.
+wt_mode: "{{ 'hardware' if wt_profile == 'tunnel' else 'demo' }}"
+
+# ---- base -------------------------------------------------------------------------
+wt_hostname: windtunnel
+# A Proxmox container gets its name from Proxmox; only the tunnel Pi is renamed.
+wt_manage_hostname: "{{ wt_profile == 'tunnel' }}"
+wt_timezone: Europe/Vienna
+# English system (D13) with day-month-year dates and a 24-hour clock.
+wt_locale: en_GB.UTF-8
+# ISO 3166 country for the Wi-Fi rules (channels, power).
+wt_wifi_country: AT
+# Internet time servers, used whenever the uplink has internet (tunnel only; a container
+# takes its time from the host).
+wt_ntp_pools:
+  - pool.ntp.org
+wt_journal_max_use: 200M
+# The Pi 5's RTC battery: true ONLY for a rechargeable cell (the official ML-2020),
+# which the Pi then charges. Never for a CR2032. Takes effect after a restart.
+wt_rtc_rechargeable: false
+
+# ---- network (tunnel only) ----------------------------------------------------------
+# The access point's name and channel when it is first made. After that they are kept in
+# /etc/windtunnel/ap.json and changed from the UI (Admin → Network); the passphrase is
+# made once at random (/etc/windtunnel/secrets/ap_psk). ./windtunnel info shows both.
+wt_ap_ssid: windtunnel
+wt_ap_channel: 6
+# Fixed address of the Pi on its own network (D27). Nodes look for the server here.
+wt_ap_address: 10.42.0.1/24
+# Its network (a /24, as the address above).
+wt_ap_network: "{{ wt_ap_address | regex_replace('\\.[0-9]+/24$', '.0/24') }}"
+wt_ap_dhcp_range: 10.42.0.10,10.42.0.250
+# The Wi-Fi adapter for the access point: empty finds the built-in one (driver brcmfmac
+# on a Raspberry Pi; otherwise the first Wi-Fi adapter).
+wt_ap_interface: ""
+# false: devices on the access point (nodes, laptops) get no internet through the Pi.
+# true: laptops on the access point can use the Pi's uplink (phone hotspot, tethering).
+wt_ap_share_internet: false
+
+# ---- kiosk (tunnel only) ------------------------------------------------------------
+# The touchscreen shows only the UI (Chromium, full screen). false: the normal desktop
+# comes back at the next login (e.g. for maintenance on the screen).
+wt_kiosk: true
+wt_kiosk_url: http://localhost/
+# An on-screen keyboard (squeekboard) that opens for text fields.
+wt_kiosk_keyboard: true
+
+# ---- app ----------------------------------------------------------------------------
+# uv, used to install the backend's locked dependencies.
+wt_uv_version: 0.11.32
+# Fan PWM (conventions: [fan] in config.toml). auto: the Pi 5's PWM0 chip (RP1,
+# 1f00098000.pwm), found after the restart that loads the overlay; 0 until then.
+wt_fan_pwm_chip: auto
+wt_fan_pwm_channel: 0
+wt_fan_frequency_hz: 2000
+# Simulated nodes started by the backend in demo and dev mode.
+wt_sim_nodes:
+  - pitot
+  - balance
+# Download the node firmware pinned in firmware/VERSION from the GitHub release.
+wt_firmware_download: true
+# In demo mode the backend simulates the agent (config.toml agent_socket = ""). true: it
+# uses the real agent, e.g. to install real software updates from the UI.
+wt_demo_use_agent: false
+
+# ---- agent --------------------------------------------------------------------------
+# esptool for flashing nodes plugged into the Pi's USB (in the agent's own venv).
+wt_esptool_version: 5.7.0
+wt_agent_esptool: "{{ wt_profile == 'tunnel' }}"

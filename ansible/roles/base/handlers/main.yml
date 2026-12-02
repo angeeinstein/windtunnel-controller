@@ -1,0 +1,19 @@
+---
+- name: Restart chrony
+  ansible.builtin.systemd_service:
+    name: chrony
+    state: restarted
+  # A dry run only reports; the service may not even be installed yet.
+  when: not ansible_check_mode
+
+- name: Restart journald
+  ansible.builtin.systemd_service:
+    name: systemd-journald
+    state: restarted
+  when: not ansible_check_mode
+
+- name: Flag restart
+  ansible.builtin.copy:
+    dest: /run/reboot-required
+    content: "windtunnel\n"
+    mode: "0644"

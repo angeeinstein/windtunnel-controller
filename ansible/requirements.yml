@@ -1,0 +1,5 @@
+---
+# Ansible collections for ./windtunnel (installed into .ansible/collections by setup).
+collections:
+  - name: community.general
+    version: 13.5.2

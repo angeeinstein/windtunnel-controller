@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# Wind tunnel controller: command-line entry point. Thin by design: Ansible does the
+# work (ansible/site.yml), this script installs the toolchain, asks the few questions,
+# and wraps ansible-playbook, git and journalctl. See docs/deployment-guide.md.
+#
+# The agent (agent/windtunnel_agent.py) runs it as root with WT_AGENT=1 for updates,
+# repairs and rollbacks started from the UI; files in the checkout are then still
+# written as the account that owns the checkout.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+VENV="$ROOT/.venv"
+CONFIG="$ROOT/config/local.yml"
+EXAMPLE="$ROOT/config/local.example.yml"
+REQUIREMENTS="$ROOT/ansible/requirements.txt"
+COLLECTIONS="$ROOT/ansible/requirements.yml"
+# The commit that was checked out before the last update (or rollback): ./windtunnel rollback.
+PREVIOUS="$ROOT/.wt-previous-commit"
+export ANSIBLE_CONFIG="$ROOT/ansible.cfg"
+
+die() { echo "windtunnel: $*" >&2; exit 1; }
+say() { echo "==> $*"; }
+
+usage() {
+  cat <<'EOF'
+Usage: ./windtunnel [command] [args]
+
+  (no command)     Menu
+  setup            Install the Ansible toolchain (.venv) and create config/local.yml
+  plan [tags]      Show what apply would change (dry run with diff)
+  apply [tags]     Bring this machine to the state described in this repository
+                   (install, repair; safe to run again at any time)
+  update           Get the newest version (git pull) and apply it
+  rollback         Go back to the version before the last update, and apply it
+  info             Addresses, Wi-Fi name and passphrase, first admin PIN, versions
+  logs [part]      Logs of backend (default), agent or kiosk
+  demo-reset       Demo profile: delete the recorded data and start fresh
+
+Tags: base, network, kiosk, app, agent (comma-separated).
+EOF
+}
+
+# ---- Who runs this ---------------------------------------------------------------------
+
+# The account that owns the checkout: the desktop user on the Pi, often root in a demo
+# container. Git and the toolchain always run as this account.
+admin_user() { stat -c %U "$ROOT"; }
+admin_home() { getent passwd "$(admin_user)" | cut -d: -f6; }
+
+as_admin() {
+  if ((EUID == 0)) && [[ "$(admin_user)" != root ]]; then
+    runuser -u "$(admin_user)" -- env HOME="$(admin_home)" "$@"
+  else
+    "$@"
+  fi
+}
+
+as_root() {
+  if ((EUID == 0)); then
+    "$@"
+  else
+    command -v sudo >/dev/null || die "sudo is not installed; run this as root, or install sudo"
+    sudo "$@"
+  fi
+}
+
+# Settings from config/local.yml (simple "key: value" lines).
+setting() { # <key>
+  [[ -f "$CONFIG" ]] || return 0
+  sed -n "s/^$1:[[:space:]]*//p" "$CONFIG" | head -n 1 |
+    sed -e 's/[[:space:]]*#.*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\\(.*\\)'\$/\\1/"
+}
+
+# Sets a top-level setting in config/local.yml; every other line stays as it is.
+set_setting() { # <key> <value>
+  local tmp
+  tmp="$(mktemp)"
+  awk -v key="$1" -v value="$2" '
+    $0 ~ "^" key ":" { print key ": " value; found = 1; next }
+    { print }
+    END { if (!found) print key ": " value }
+  ' "$CONFIG" > "$tmp"
+  # cat keeps the file (and its owner, the administrator).
+  cat "$tmp" > "$CONFIG"
+  rm -f "$tmp"
+}
+
+profile() { local p; p="$(setting wt_profile)"; echo "${p:-${WT_PROFILE:-tunnel}}"; }
+
+tracked_branch() {
+  local branch="${WT_BRANCH:-$(setting wt_branch)}"
+  branch="${branch:-main}"
+  [[ "$branch" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ && "$branch" != *..* ]] || die "invalid branch name: $branch"
+  echo "$branch"
+}
+
+# Root only where it makes sense: the agent (WT_AGENT=1), or a demo machine (a fresh
+# Debian container often has no other account). On the tunnel Pi the desktop user runs it.
+check_account() {
+  ((EUID == 0)) || return 0
+  [[ "${WT_AGENT:-}" == 1 ]] && return 0
+  [[ "$(profile)" == demo ]] && return 0
+  die "run this as your normal (desktop) user, not root; sudo is used where needed. (Only the demo profile may run as root.)"
+}
+
+# ---- One change at a time ---------------------------------------------------------------
+#
+# Updates, repairs and setup take a kernel lock (flock), from a terminal or from the UI
+# (the agent's jobs run this script too, and the agent looks at the same lock before it
+# starts one). The lock is held by a small watcher process that ends at most a second
+# after this script ends, however it ends, so it can never stay locked. Programs this
+# script starts never hold it. The same mechanism as the Outpost.
+LOCK="$ROOT/.wt.lock"
+hold_lock() {
+  [[ -z "${WT_LOCK_HELD:-}" ]] || return 0
+  command -v flock >/dev/null || return 0
+  local answer=""
+  # Waits a moment: the agent looking at the lock holds it for an instant.
+  # shellcheck disable=SC2016  # $1 is the watcher's own argument
+  coproc LOCK_WATCHER { flock -w 3 -E 75 "$LOCK" sh -c \
+    'echo held; exec >&-; while kill -0 "$1" 2>/dev/null; do sleep 1; done' sh "$$"; }
+  read -r -u "${LOCK_WATCHER[0]}" answer || true
+  [[ "$answer" == held ]] ||
+    die "an update, repair or setup is already running (from the UI or another terminal). Try again when it has finished."
+  # exec keeps the process ID, so a script started with exec (update, rollback) keeps the lock.
+  export WT_LOCK_HELD=1
+}
+
+# ---- Toolchain -----------------------------------------------------------------------------
+
+# Installs the pinned Ansible toolchain into .venv, only when the pins changed, so apply
+# also works offline. Every apply runs it: a pulled version may pin a newer toolchain.
+ensure_toolchain() {
+  local missing=() pkg
+  # python3-apt is needed by Ansible's apt module (also in dry runs), acl to run commands
+  # as another account.
+  for pkg in python3-venv python3-apt git acl; do
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed" || missing+=("$pkg")
+  done
+  if ((${#missing[@]})); then
+    say "Installing ${missing[*]}"
+    as_root apt-get update
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
+  fi
+  # system-site-packages: Ansible's apt module needs the system's python3-apt.
+  [[ -x "$VENV/bin/python" ]] || as_admin python3 -m venv --system-site-packages "$VENV"
+  local stamp="$VENV/.wt-toolchain" wanted
+  wanted="$(cat "$REQUIREMENTS" "$COLLECTIONS" | sha256sum | cut -d' ' -f1)"
+  if [[ "$(cat "$stamp" 2>/dev/null)" != "$wanted" ]]; then
+    say "Installing the Ansible toolchain into .venv"
+    as_admin "$VENV/bin/pip" install --quiet --disable-pip-version-check -r "$REQUIREMENTS"
+    as_admin "$VENV/bin/ansible-galaxy" collection install --upgrade -r "$COLLECTIONS" \
+      -p "$ROOT/.ansible/collections"
+    echo "$wanted" | as_admin tee "$stamp" >/dev/null
+  fi
+}
+
+# ---- Questions ------------------------------------------------------------------------------
+
+ask() { # <prompt> <default> -> answer on stdout
+  local answer
+  read -rp "$1 [$2]: " answer </dev/tty
+  echo "${answer:-$2}"
+}
+
+valid_country() { [[ "$1" =~ ^[A-Z]{2}$ ]]; }
+valid_timezone() { [[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$1" ]]; }
+valid_profile() { [[ "$1" == tunnel || "$1" == demo ]]; }
+
+# config/local.yml: made once from the example. The questions are asked only then, and
+# only with a terminal; without one the defaults are taken (AT, Europe/Vienna, tunnel).
+make_config() {
+  local created=false
+  if [[ ! -f "$CONFIG" ]]; then
+    as_admin cp "$EXAMPLE" "$CONFIG"
+    created=true
+  fi
+  set_setting wt_user "$(admin_user)"
+  if [[ -n "${WT_PROFILE:-}" ]]; then
+    valid_profile "$WT_PROFILE" || die "unknown profile '$WT_PROFILE' (tunnel or demo)"
+    set_setting wt_profile "$WT_PROFILE"
+  fi
+  [[ -z "${WT_BRANCH:-}" ]] || set_setting wt_branch "$(tracked_branch)"
+  [[ $created == true ]] || return 0
+
+  if [[ -t 0 ]] || { : </dev/tty; } 2>/dev/null; then
+    local country zone kind
+    echo "A few questions (asked once; change them later in config/local.yml)."
+    if [[ -z "${WT_PROFILE:-}" ]]; then
+      kind="$(ask "Profile: tunnel (the Raspberry Pi at the tunnel) or demo (simulated)" tunnel)"
+      until valid_profile "$kind"; do kind="$(ask "Please type tunnel or demo" tunnel)"; done
+      set_setting wt_profile "$kind"
+    fi
+    country="$(ask "Wi-Fi country (two letters)" AT)"
+    country="${country^^}"
+    until valid_country "$country"; do country="$(ask "Two letters, e.g. AT, DE, CH" AT)"; country="${country^^}"; done
+    zone="$(ask "Time zone" Europe/Vienna)"
+    until valid_timezone "$zone"; do zone="$(ask "Unknown time zone; e.g. Europe/Vienna, Europe/Berlin, UTC" Europe/Vienna)"; done
+    set_setting wt_wifi_country "$country"
+    set_setting wt_timezone "$zone"
+  else
+    echo "No terminal: using the defaults in config/local.yml (Wi-Fi country AT, time zone Europe/Vienna)."
+  fi
+  echo "Saved config/local.yml (profile $(profile))."
+}
+
+cmd_setup() {
+  check_account
+  hold_lock
+  ensure_toolchain
+  make_config
+}
+
+# ---- Ansible ----------------------------------------------------------------------------------
+
+playbook() { # <tags> [ansible-playbook arguments...]
+  local tags="${1:-}"
+  shift || true
+  check_account
+  hold_lock
+  [[ -f "$CONFIG" ]] || die "config/local.yml is missing; run ./windtunnel setup first"
+  ensure_toolchain
+  local args=(-e "@$CONFIG")
+  [[ -n "$tags" ]] && args+=(--tags "$tags")
+  if ((EUID != 0)); then
+    # Ask through sudo itself ("[sudo] password for ..."); Ansible then uses the cached
+    # credentials instead of its own prompt.
+    sudo -n true 2>/dev/null || sudo -v || die "sudo is needed to change system settings"
+    args+=(--become)
+  fi
+  (cd "$ROOT" && "$VENV/bin/ansible-playbook" ansible/site.yml "${args[@]}" "$@")
+}
+
+# ---- Update and rollback ---------------------------------------------------------------------
+
+git_admin() { as_admin git -C "$ROOT" "$@"; }
+
+cmd_update() {
+  check_account
+  hold_lock
+  [[ -f "$CONFIG" ]] || die "config/local.yml is missing; run ./windtunnel setup first"
+  local branch before after current
+  branch="$(tracked_branch)"
+  before="$(git_admin rev-parse HEAD)"
+  say "Getting the newest version of $branch"
+  if git_admin fetch --quiet origin "$branch"; then
+    current="$(git_admin symbolic-ref --quiet --short HEAD || true)"
+    if [[ "$current" != "$branch" ]]; then
+      # After a rollback (no branch checked out), or another branch chosen in config/local.yml.
+      if git_admin show-ref --verify --quiet "refs/heads/$branch"; then
+        git_admin checkout --quiet "$branch"
+      else
+        git_admin checkout --quiet --track -b "$branch" "origin/$branch"
+      fi
+    fi
+    git_admin merge --ff-only --quiet "origin/$branch" ||
+      die "the checkout has local changes or commits that are not on origin/$branch; see git status in $ROOT"
+  else
+    echo "Could not fetch updates (offline?). Repairing with the current version."
+  fi
+  after="$(git_admin rev-parse HEAD)"
+  if [[ "$before" != "$after" ]]; then
+    echo "$before" | as_admin tee "$PREVIOUS" >/dev/null
+    echo "New changes:"
+    git_admin log --oneline --no-decorate "$before..$after" 2>/dev/null | head -n 30 || true
+    echo "(./windtunnel rollback goes back to ${before:0:10})"
+  else
+    echo "Already up to date."
+  fi
+  # The new version's own script does the rest (same process, so the lock stays held).
+  exec "$ROOT/windtunnel" apply
+}
+
+cmd_rollback() {
+  check_account
+  hold_lock
+  [[ -s "$PREVIOUS" ]] || die "no earlier version is remembered yet (./windtunnel update remembers the one it replaces)"
+  local target current branch
+  target="$(tr -d '[:space:]' < "$PREVIOUS")"
+  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || die "$PREVIOUS does not hold a commit"
+  git_admin cat-file -e "$target^{commit}" 2>/dev/null || die "commit $target is not in this checkout"
+  current="$(git_admin rev-parse HEAD)"
+  [[ "$current" != "$target" ]] || die "already at ${target:0:10}"
+  branch="$(tracked_branch)"
+  say "Going back to $(git_admin log -1 --format='%h %cs %s' "$target")"
+  git_admin checkout --quiet --detach "$target" ||
+    die "could not check out ${target:0:10} (local changes? see git status in $ROOT)"
+  # The other way round next time: a second rollback returns to where this one started.
+  echo "$current" | as_admin tee "$PREVIOUS" >/dev/null
+  cat <<EOF
+Now at ${target:0:10}, not on a branch ("detached HEAD"): updates are paused.
+  Back to the newest version of $branch:  ./windtunnel update
+  Undo this rollback:                     ./windtunnel rollback   (returns to ${current:0:10})
+EOF
+  exec "$ROOT/windtunnel" apply
+}
+
+# ---- Information --------------------------------------------------------------------------------
+
+cmd_info() {
+  local addresses ap_ssid ap_psk pin version branch fw
+  addresses="$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" { sub(/\/.*/, "", $4); printf "%s (%s)  ", $4, $2 }')"
+  echo "Profile:    $(profile)   Host: $(hostname)"
+  echo "Addresses:  ${addresses:-none}"
+  if [[ "$(profile)" == tunnel ]]; then
+    echo "Open:       http://localhost/ on the touchscreen, http://10.42.0.1/ or http://windtunnel.local/ on its Wi-Fi"
+    if [[ -r /etc/windtunnel/ap.json ]]; then
+      ap_ssid="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ssid"])' /etc/windtunnel/ap.json 2>/dev/null || true)"
+    fi
+    ap_psk="$(as_root cat /etc/windtunnel/secrets/ap_psk 2>/dev/null || true)"
+    echo "Wi-Fi:      ${ap_ssid:-windtunnel}, passphrase ${ap_psk:-(not made yet; run ./windtunnel apply)}"
+  else
+    echo "Open:       http://<one of the addresses above>/"
+  fi
+  pin="$(as_root cat /etc/windtunnel/secrets/admin_pin 2>/dev/null || true)"
+  echo "Admin PIN:  ${pin:-(not made yet)}   (the first PIN; once changed in the UI the new one is not shown here)"
+  version="$(git_admin describe --tags --always --dirty 2>/dev/null || echo unknown)"
+  branch="$(git_admin symbolic-ref --quiet --short HEAD 2>/dev/null || echo "none: rolled back, ./windtunnel update returns")"
+  echo "Version:    $version   (branch: $branch)"
+  if [[ -x /opt/windtunnel/venv/bin/python ]]; then
+    echo "Backend:    $(/opt/windtunnel/venv/bin/python -c 'import importlib.metadata as m; print(m.version("windtunnel"))' 2>/dev/null || echo unknown)"
+  fi
+  fw="$(tr -d '[:space:]' < "$ROOT/firmware/VERSION" 2>/dev/null || true)"
+  if [[ -n "$fw" ]]; then
+    if [[ -f "/var/lib/windtunnel/firmware/$fw/manifest.json" ]]; then
+      echo "Firmware:   $fw (downloaded)"
+    else
+      echo "Firmware:   $fw (not downloaded yet; apply fetches it when online)"
+    fi
+  fi
+  local unit
+  for unit in windtunnel windtunnel-agent; do
+    printf '%-11s %s\n' "$unit:" "$(systemctl is-active "$unit" 2>/dev/null || true)"
+  done
+  [[ ! -e /run/reboot-required ]] ||
+    echo "Restart needed: a boot setting changed (e.g. the fan PWM or the RTC battery). sudo reboot"
+}
+
+cmd_logs() {
+  local which=(-u windtunnel)
+  case "${1:-backend}" in
+    backend) ;;
+    agent) which=(-u windtunnel-agent) ;;
+    kiosk) which=(-t windtunnel-kiosk) ;;
+    *) die "usage: ./windtunnel logs [backend|agent|kiosk]" ;;
+  esac
+  local follow=()
+  [[ -t 1 ]] && follow=(--follow)
+  as_root journalctl "${which[@]}" --lines 200 --no-pager "${follow[@]}"
+}
+
+cmd_demo_reset() {
+  [[ "$(profile)" == demo ]] || die "demo-reset is only for the demo profile (it deletes the recorded data)"
+  check_account
+  hold_lock
+  if [[ -t 0 ]]; then
+    local answer
+    read -rp "Delete all recorded data of this demo and start fresh? [y/N] " answer
+    [[ "${answer,,}" == y* ]] || { echo "Nothing changed."; return 0; }
+  fi
+  as_root systemctl stop windtunnel
+  as_root rm -f /var/lib/windtunnel/windtunnel.db /var/lib/windtunnel/windtunnel.db-wal /var/lib/windtunnel/windtunnel.db-shm
+  as_root systemctl start windtunnel
+  echo "Demo data deleted; the backend starts again with its example data."
+}
+
+# ---- Menu -----------------------------------------------------------------------------------------
+
+cmd_menu() {
+  if [[ ! -t 0 ]]; then
+    usage
+    return 0
+  fi
+  local options=(
+    update "Get the newest version and apply it"
+    apply "Repair: apply this version again"
+    info "Addresses, Wi-Fi passphrase, admin PIN, versions"
+    logs "Backend log"
+    plan "Dry run: show what apply would change"
+    rollback "Go back to the version before the last update"
+  )
+  [[ "$(profile)" != demo ]] || options+=(demo-reset "Delete the demo's recorded data")
+  options+=(quit "Exit")
+  local choice
+  if command -v whiptail >/dev/null; then
+    choice="$(whiptail --title "Wind tunnel" --menu "What would you like to do?" 18 70 9 \
+      "${options[@]}" 3>&1 1>&2 2>&3)" || return 0
+  else
+    local i
+    for ((i = 0; i < ${#options[@]}; i += 2)); do
+      printf '  %d) %s\n' $((i / 2 + 1)) "${options[i + 1]}"
+    done
+    read -rp "Choose [1]: " choice
+    choice="${choice:-1}"
+    if [[ "$choice" =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#options[@]} / 2)); then
+      choice="${options[(choice - 1) * 2]}"
+    else
+      choice=quit
+    fi
+  fi
+  case "$choice" in
+    update) cmd_update ;;
+    apply) playbook "" --diff ;;
+    info) cmd_info ;;
+    logs) cmd_logs backend ;;
+    plan) playbook "" --check --diff ;;
+    rollback) cmd_rollback ;;
+    demo-reset) cmd_demo_reset ;;
+    *) ;;
+  esac
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    setup) cmd_setup ;;
+    plan) playbook "${1:-}" --check --diff ;;
+    apply) playbook "${1:-}" --diff ;;
+    update) cmd_update ;;
+    rollback) cmd_rollback ;;
+    info) cmd_info ;;
+    logs) cmd_logs "$@" ;;
+    demo-reset) cmd_demo_reset ;;
+    "") cmd_menu ;;
+    -h | --help | help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+# On one line: bash has read the whole script before an update replaces it.
+main "$@"; exit $?

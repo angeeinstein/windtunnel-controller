@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+"""Downloads and verifies the node firmware release that firmware/VERSION pins.
+
+  fetch-firmware <version> <firmware dir> <release URL> [--check]
+
+The release (made by .github/workflows/firmware-release.yml on the tag fw-v<version>)
+has node-firmware-<version>.zip and SHA256SUMS. The zip is checked against SHA256SUMS,
+each image against manifest.json in the zip, and only then unpacked to
+<firmware dir>/<version>/ (with the zip beside it). Versions already there are kept, so
+an older version is still there after a rollback.
+
+Prints one line: present, missing (--check), downloaded, or "not downloaded: <why>".
+Exit code 0 also when offline: the caller decides how loud to be. 3: a file did not match
+its checksum (nothing was kept).
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")
+MEMBER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+MAX_ZIP = 64 * 1024 * 1024
+TIMEOUT = 30
+
+
+def fetch(url, limit):
+    request = urllib.request.Request(url, headers={"User-Agent": "windtunnel-controller-installer"})
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{url} is larger than {limit} bytes")
+    return data
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def main(argv):
+    check = "--check" in argv
+    args = [a for a in argv if a != "--check"]
+    if len(args) != 3 or not VERSION.match(args[0]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    version, root, release = args
+    target = os.path.join(root, version)
+    if os.path.isfile(os.path.join(target, "manifest.json")):
+        print("present")
+        return 0
+    if check:
+        print("missing")
+        return 0
+
+    name = f"node-firmware-{version}.zip"
+    try:
+        sums = fetch(f"{release}/SHA256SUMS", 1024 * 1024).decode("utf-8", "replace")
+        zip_data = fetch(f"{release}/{name}", MAX_ZIP)
+    except (OSError, ValueError) as error:
+        print(f"not downloaded: {error}")
+        return 0
+    expected = None
+    for line in sums.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name:
+            expected = parts[0].lower()
+    if not expected:
+        print(f"not downloaded: {name} is not listed in SHA256SUMS")
+        return 3
+    if sha256(zip_data) != expected:
+        print(f"not downloaded: {name} does not match its SHA-256 in SHA256SUMS")
+        return 3
+
+    os.makedirs(root, exist_ok=True)
+    partial = tempfile.mkdtemp(prefix=f".{version}.", dir=root)
+    try:
+        zip_path = os.path.join(partial, name)
+        with open(zip_path, "wb") as file:
+            file.write(zip_data)
+        with zipfile.ZipFile(zip_path) as archive:
+            members = archive.namelist()
+            # A flat archive of plain names only: nothing can land outside the folder.
+            bad = [m for m in members if not MEMBER.match(m)]
+            if bad or "manifest.json" not in members:
+                print(f"not downloaded: unexpected archive content ({bad[:1] or 'no manifest.json'})")
+                return 3
+            for member in members:
+                with archive.open(member) as source, open(os.path.join(partial, member), "wb") as out:
+                    shutil.copyfileobj(source, out)
+        with open(os.path.join(partial, "manifest.json")) as file:
+            manifest = json.load(file)
+        for image in manifest.get("images", []):
+            path = os.path.join(partial, str(image.get("file", "")))
+            if not MEMBER.match(str(image.get("file", ""))) or not os.path.isfile(path):
+                print(f"not downloaded: manifest.json lists a missing image {image.get('file')!r}")
+                return 3
+            with open(path, "rb") as file:
+                if sha256(file.read()) != str(image.get("sha256", "")).lower():
+                    print(f"not downloaded: {image['file']} does not match its SHA-256 in manifest.json")
+                    return 3
+        with open(os.path.join(partial, "SHA256SUMS"), "w") as file:
+            file.write(sums)
+        for path in [partial, *(os.path.join(partial, m) for m in os.listdir(partial))]:
+            os.chmod(path, 0o755 if os.path.isdir(path) else 0o644)
+        os.rename(partial, target)
+        partial = None
+    finally:
+        if partial:
+            shutil.rmtree(partial, ignore_errors=True)
+    print("downloaded")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

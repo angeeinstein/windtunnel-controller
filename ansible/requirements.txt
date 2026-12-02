@@ -1,0 +1,3 @@
+# The Ansible toolchain for ./windtunnel (installed into .venv by ./windtunnel setup).
+# The same pins as the Outpost project, where they are proven on Raspberry Pi OS Trixie.
+ansible-core==2.21.6

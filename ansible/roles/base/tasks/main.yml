@@ -1,0 +1,192 @@
+---
+# Offline the refresh fails; that is fine as long as nothing new must be installed.
+- name: Refresh the package index (at most daily; skipped when offline)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 86400
+  failed_when: false
+  changed_when: false
+
+- name: Install the base packages
+  ansible.builtin.apt:
+    name:
+      # Running commands as the administrator (Ansible's become, ./windtunnel).
+      - acl
+      - ca-certificates
+      - curl
+      - git
+      # The system language and formats (a minimal Debian container has none).
+      - locales
+      - python3-apt
+      - python3-venv
+      # Deploying the backend and frontend from the checkout (app role).
+      - rsync
+      - usbutils
+      - whiptail
+    state: present
+
+# chrony serves time to the nodes on the access point. A container takes its time from
+# the host and cannot set the clock, so it gets no time service of its own.
+- name: Install chrony (time from the internet, served to the nodes)
+  ansible.builtin.apt:
+    name: chrony
+    state: present
+  when: wt_profile == 'tunnel'
+
+- name: Create the group of the wind tunnel services (backend; may use the agent)
+  ansible.builtin.group:
+    name: windtunnel
+    system: true
+
+# Raspberry Pi Imager sets up the first boot with cloud-init, which would set the
+# hostname and /etc/hosts again on later boots. After that this repository manages it.
+- name: Check for cloud-init
+  ansible.builtin.stat:
+    path: /etc/cloud
+  register: base_cloud_init
+  when: wt_profile == 'tunnel'
+
+- name: Stop cloud-init from running on later boots
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud-init.disabled
+    content: "Disabled by the wind tunnel controller: Ansible manages this system after the first boot.\n"
+    mode: "0644"
+  when: wt_profile == 'tunnel' and base_cloud_init.stat.exists
+
+- name: Set the hostname
+  ansible.builtin.hostname:
+    name: "{{ wt_hostname }}"
+    use: systemd
+  when: wt_manage_hostname
+
+- name: Map the hostname locally
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1\s'
+    line: "127.0.1.1\t{{ wt_hostname }}"
+  when: wt_manage_hostname
+
+- name: Generate the system locale
+  community.general.locale_gen:
+    name: "{{ wt_locale }}"
+    state: present
+
+# systemd reads /etc/locale.conf, logins /etc/default/locale: one file, linked, so they agree.
+- name: Set the system language
+  ansible.builtin.copy:
+    dest: /etc/locale.conf
+    content: |
+      # Managed by the wind tunnel controller (wt_locale).
+      LANG={{ wt_locale }}
+    mode: "0644"
+  notify: Flag restart
+
+- name: Give logins the same language
+  ansible.builtin.file:
+    src: ../locale.conf
+    dest: /etc/default/locale
+    state: link
+    force: true
+  notify: Flag restart
+
+- name: Set the time zone
+  community.general.timezone:
+    name: "{{ wt_timezone }}"
+
+- name: Configure chrony (internet pools; time for the nodes on the access point)
+  ansible.builtin.template:
+    src: chrony.conf.j2
+    dest: /etc/chrony/conf.d/windtunnel.conf
+    mode: "0644"
+  notify: Restart chrony
+  when: wt_profile == 'tunnel'
+
+# Debian steps the clock only in chrony's first three updates. The Pi may run for hours on
+# the RTC (or a wrong clock if its battery is empty) before the uplink brings internet
+# time: step whenever it is more than a second off.
+- name: Let chrony step the clock whenever it is far off
+  ansible.builtin.lineinfile:
+    path: /etc/chrony/chrony.conf
+    regexp: '^makestep '
+    line: makestep 1 -1
+  notify: Restart chrony
+  when: wt_profile == 'tunnel' and not ansible_check_mode
+
+- name: Create the journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+
+# Kept across restarts (Raspberry Pi OS keeps the journal in memory only, to spare SD
+# cards; this Pi runs from an SSD): after a crash or a power cut, what happened before is
+# still there (journalctl -b -1).
+- name: Keep the system journal across restarts, bounded
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/windtunnel.conf
+    content: |
+      # Managed by the wind tunnel controller (ansible/roles/base).
+      [Journal]
+      Storage=persistent
+      SystemMaxUse={{ wt_journal_max_use }}
+    mode: "0644"
+  notify: Restart journald
+
+- name: Create the configuration directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/windtunnel, group: root, mode: "0755"}
+    - {path: /etc/windtunnel/secrets, group: windtunnel, mode: "0750"}
+
+# Made once, at random, and never changed by apply (conventions: secrets). The backend
+# reads them (group windtunnel); ./windtunnel info shows the passphrase and the PIN.
+- name: Make the secrets once
+  ansible.builtin.copy:
+    dest: /etc/windtunnel/secrets/{{ item.name }}
+    content: "{{ lookup('ansible.builtin.password', '/dev/null', length=item.length, chars=[item.chars]) }}\n"
+    owner: root
+    group: windtunnel
+    mode: "0640"
+    force: false
+  loop:
+    # The token nodes present when they connect: 32 hex digits.
+    - {name: node_token, length: 32, chars: "0123456789abcdef"}
+    # The first admin PIN (D37): 6 digits.
+    - {name: admin_pin, length: 6, chars: "0123456789"}
+    # The access point's passphrase: 12 characters that are easy to read and type (no
+    # 0/o, 1/l/i), so it can be typed on a phone.
+    - {name: ap_psk, length: 12, chars: "abcdefghjkmnpqrstuvwxyz23456789"}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  diff: false
+
+- name: Keep the secrets readable by the backend only
+  ansible.builtin.file:
+    path: /etc/windtunnel/secrets/{{ item }}
+    owner: root
+    group: windtunnel
+    mode: "0640"
+  loop: [node_token, admin_pin, ap_psk]
+  when: not ansible_check_mode
+
+- name: Check for the Raspberry Pi boot configuration
+  ansible.builtin.stat:
+    path: /boot/firmware/config.txt
+  register: base_config_txt
+  when: wt_pi
+
+# Hardware PWM0 on GPIO12 for the fan (D6), and charging of the RTC battery only for a
+# rechargeable cell (D29). Both take effect after a restart.
+- name: Manage the Raspberry Pi boot configuration
+  ansible.builtin.blockinfile:
+    path: /boot/firmware/config.txt
+    marker: "# {mark} WINDTUNNEL MANAGED BLOCK"
+    block: "{{ lookup('ansible.builtin.template', 'config.txt.j2') }}"
+  notify: Flag restart
+  when: wt_pi and base_config_txt.stat.exists

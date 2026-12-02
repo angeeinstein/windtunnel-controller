@@ -1,0 +1,401 @@
+#include "catalog.hpp"
+
+#include "config.hpp"
+#include "json_fmt.hpp"
+#include "sha256.hpp"
+
+namespace wt {
+namespace {
+
+using board::PinRole;
+
+ParamSpec p_int(const char* name, double min, double max, double def, const char* help = "") {
+  ParamSpec p;
+  p.name = name;
+  p.type = ParamType::Int;
+  p.min = min;
+  p.max = max;
+  p.def = def;
+  p.help = help;
+  return p;
+}
+
+ParamSpec p_float(const char* name, double min, double max, double def, const char* help = "") {
+  ParamSpec p = p_int(name, min, max, def, help);
+  p.type = ParamType::Float;
+  return p;
+}
+
+ParamSpec p_bool(const char* name, bool def, const char* help = "") {
+  ParamSpec p;
+  p.name = name;
+  p.type = ParamType::Bool;
+  p.def = def ? 1 : 0;
+  p.help = help;
+  return p;
+}
+
+ParamSpec p_enum(const char* name, std::vector<double> values, double def, const char* help = "") {
+  ParamSpec p;
+  p.name = name;
+  p.type = ParamType::Enum;
+  p.values = std::move(values);
+  p.def = def;
+  p.help = help;
+  return p;
+}
+
+ParamSpec p_senum(const char* name, std::vector<std::string> values, const char* def,
+                  const char* help = "") {
+  ParamSpec p;
+  p.name = name;
+  p.type = ParamType::Enum;
+  p.str_values = std::move(values);
+  p.str_def = def;
+  p.help = help;
+  return p;
+}
+
+// ---- driver-specific checks ------------------------------------------------
+
+void check_servo(const ComponentConfig& c, std::vector<Issue>& errors) {
+  if (c.params.integer("min_us") >= c.params.integer("max_us"))
+    errors.push_back({c.id, "params.max_us", "max_us must be greater than min_us"});
+  double lo = c.params.num("min_deg"), hi = c.params.num("max_deg");
+  if (lo >= hi) errors.push_back({c.id, "params.max_deg", "max_deg must be greater than min_deg"});
+  if (c.failsafe.action == FailsafeAction::Value && (c.failsafe.value < lo || c.failsafe.value > hi))
+    errors.push_back({c.id, "failsafe.value", "failsafe value must be within min_deg..max_deg"});
+}
+
+void check_gpio_out(const ComponentConfig& c, std::vector<Issue>& errors) {
+  if (c.failsafe.action == FailsafeAction::Value && c.failsafe.value != 0 && c.failsafe.value != 1)
+    errors.push_back({c.id, "failsafe.value", "failsafe value must be 0 or 1"});
+}
+
+void check_gpio_in(const ComponentConfig& c, std::vector<Issue>& errors) {
+  auto it = c.pins.find("pin");
+  if (it != c.pins.end() && board::gpio_input_only(it->second) && c.params.str("pull") != "none")
+    errors.push_back({c.id, "params.pull",
+                      "GPIO 34-39 have no internal pull resistors; use pull \"none\" and an "
+                      "external resistor"});
+}
+
+std::vector<DriverSpec> build() {
+  std::vector<DriverSpec> v;
+
+  {
+    DriverSpec d;
+    d.driver = "i2c_bus";
+    d.title = "I2C bus";
+    d.pins = {{"sda", PinRole::Io, true}, {"scl", PinRole::Io, true}};
+    d.params = {p_int("freq_hz", 10000, 1000000, 400000, "SCL clock frequency in Hz"),
+                p_bool("pullup", true,
+                       "Enable the ESP32's weak internal pull-ups (external 2.2-10 kOhm "
+                       "pull-ups are still recommended)")};
+    d.actions = {{"scan", {}, "List the 7-bit addresses of all devices that answer on the bus"}};
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "sdp8xx";
+    d.title = "Sensirion SDP8xx/SDP3x differential pressure sensor";
+    d.uses = {{"bus", "i2c_bus"}};
+    d.params = {p_enum("address", {37, 38}, 37, "I2C address: 37 (0x25) or 38 (0x26)"),
+                p_int("rate_hz", 1, 500, 100, "Readings per second"),
+                p_bool("averaging", true,
+                       "Continuous mode with averaging: each reading is the mean of all internal "
+                       "conversions since the previous reading")};
+    d.channels = {{"dp", false, "Pa", 100}, {"temp", false, "degC", 100}};
+    d.actions = {
+        {"zero",
+         {p_int("samples", 1, 1000, 50, "Number of readings to average")},
+         "Measure the zero-flow offset and store it on the node; dp is reported minus this "
+         "offset. Only use with no flow."},
+        {"zero_clear", {}, "Remove the stored zero offset"}};
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "hx711";
+    d.title = "HX711 load-cell ADC";
+    d.pins = {{"dout", PinRole::Input, true}, {"sck", PinRole::Output, true}};
+    d.params = {p_enum("gain", {128, 64, 32}, 128, "128 or 64: channel A, 32: channel B"),
+                p_int("avg", 1, 64, 1, "Average N conversions per sample"),
+                p_enum("rate_hz", {10, 80}, 10,
+                       "Conversion rate set by the board's RATE pin (10 or 80 per second); "
+                       "sets the data-ready timeout")};
+    d.channels = {{"raw", false, "counts", 10}};
+    d.actions = {{"tare",
+                  {p_int("samples", 1, 1000, 20, "Number of conversions to average")},
+                  "Measure and store the zero offset on the node; raw is reported minus this "
+                  "offset"},
+                 {"tare_clear", {}, "Remove the stored zero offset"}};
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "servo_pwm";
+    d.title = "Servo (50 Hz PWM)";
+    d.pins = {{"signal", PinRole::Output, true}};
+    d.params = {p_int("min_us", 500, 2500, 1000, "Pulse width in microseconds at min_deg"),
+                p_int("max_us", 500, 2500, 2000, "Pulse width in microseconds at max_deg"),
+                p_float("min_deg", -360, 360, -45, "Lowest allowed angle in degrees"),
+                p_float("max_deg", -360, 360, 45, "Highest allowed angle in degrees"),
+                p_float("max_rate_deg_s", 0, 1000, 30,
+                        "Rate limit in degrees per second (0 = no limit)")};
+    d.channels = {{"angle", true, "deg", 0}, {"angle_cmd", false, "deg", 10}};
+    d.check = check_servo;
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "gpio_in";
+    d.title = "Digital input";
+    d.pins = {{"pin", PinRole::Input, true}};
+    d.params = {p_senum("pull", {"none", "up", "down"}, "none", "Internal pull resistor"),
+                p_bool("invert", false, "Report 1 for a low level"),
+                p_int("debounce_ms", 0, 1000, 10, "A level must be stable this long to count"),
+                p_int("poll_hz", 1, 1000, 100, "How often the pin is read"),
+                p_int("report_ms", 100, 60000, 1000,
+                      "Repeat the current state at least this often; changes are sent at once")};
+    d.channels = {{"state", false, "", 1}};
+    d.check = check_gpio_in;
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "gpio_out";
+    d.title = "Digital output";
+    d.pins = {{"pin", PinRole::Output, true}};
+    d.params = {p_bool("initial", false, "Level after start, before the first setpoint"),
+                p_bool("invert", false, "Drive the pin low for state 1"),
+                p_bool("open_drain", false, "Open-drain output instead of push-pull")};
+    d.channels = {{"state", true, "", 0}, {"state_cmd", false, "", 1}};
+    d.check = check_gpio_out;
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "adc";
+    d.title = "Analog input (ADC1)";
+    d.pins = {{"pin", PinRole::Analog, true}};
+    d.params = {p_enum("atten", {0, 2.5, 6, 12}, 12,
+                       "Input attenuation in dB; full scale about 0.95 V (0), 1.25 V (2.5), "
+                       "1.75 V (6), 3.1 V (12)"),
+                p_int("rate_hz", 1, 1000, 10, "Samples per second"),
+                p_int("avg", 1, 64, 4, "Average N conversions per sample")};
+    d.channels = {{"raw", false, "counts", 10}, {"mv", false, "mV", 10}};
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "sim";
+    d.title = "Simulated signal (for tests; every sample is flagged as simulated)";
+    d.params = {p_senum("waveform", {"sine", "step", "noise"}, "sine", "Signal shape"),
+                p_int("rate_hz", 1, 1000, 10, "Samples per second"),
+                p_float("amplitude", -1e6, 1e6, 1, "Amplitude (sine, step) or standard "
+                                                   "deviation (noise)"),
+                p_float("offset", -1e6, 1e6, 0, "Constant added to the signal"),
+                p_float("period_s", 0.01, 86400, 10, "Period of sine and step in seconds"),
+                p_float("noise", 0, 1e6, 0, "Standard deviation of extra Gaussian noise")};
+    d.channels = {{"value", false, "", 10}};
+    v.push_back(d);
+  }
+  return v;
+}
+
+void append_kv_bool(std::string& out, const char* key, bool v) {
+  out += ",\"";
+  out += key;
+  out += "\":";
+  out += v ? "true" : "false";
+}
+
+std::string build_json() {
+  std::string o;
+  o.reserve(8192);
+  o += '[';
+  bool first_drv = true;
+  for (const DriverSpec& d : catalog()) {
+    if (!first_drv) o += ',';
+    first_drv = false;
+    o += "{\"driver\":";
+    json::append_string(o, d.driver);
+    o += ",\"version\":";
+    json::append_number(o, d.version);
+    o += ",\"title\":";
+    json::append_string(o, d.title);
+
+    o += ",\"pins\":[";
+    for (size_t i = 0; i < d.pins.size(); ++i) {
+      if (i) o += ',';
+      o += "{\"name\":";
+      json::append_string(o, d.pins[i].name);
+      o += ",\"role\":";
+      json::append_string(o, board::role_name(d.pins[i].role));
+      append_kv_bool(o, "required", d.pins[i].required);
+      o += '}';
+    }
+    o += ']';
+
+    if (!d.uses.empty()) {
+      o += ",\"uses\":[";
+      for (size_t i = 0; i < d.uses.size(); ++i) {
+        if (i) o += ',';
+        o += "{\"name\":";
+        json::append_string(o, d.uses[i].name);
+        o += ",\"driver\":";
+        json::append_string(o, d.uses[i].driver);
+        append_kv_bool(o, "required", true);
+        o += '}';
+      }
+      o += ']';
+    }
+
+    o += ",\"params\":[";
+    for (size_t i = 0; i < d.params.size(); ++i) {
+      if (i) o += ',';
+      append_param_json(o, d.params[i]);
+    }
+    o += ']';
+
+    o += ",\"channels\":[";
+    for (size_t i = 0; i < d.channels.size(); ++i) {
+      const ChannelSpec& c = d.channels[i];
+      if (i) o += ',';
+      o += "{\"name\":";
+      json::append_string(o, c.name);
+      o += c.out ? ",\"dir\":\"out\"" : ",\"dir\":\"in\"";
+      o += ",\"unit\":";
+      json::append_string(o, c.unit);
+      o += ",\"type\":\"float\"";
+      if (!c.out) {
+        o += ",\"nominal_rate_hz\":";
+        json::append_number(o, c.nominal_rate_hz);
+      }
+      o += '}';
+    }
+    o += ']';
+
+    o += ",\"actions\":[";
+    for (size_t i = 0; i < d.actions.size(); ++i) {
+      const ActionSpec& a = d.actions[i];
+      if (i) o += ',';
+      o += "{\"name\":";
+      json::append_string(o, a.name);
+      o += ",\"args\":[";
+      for (size_t k = 0; k < a.args.size(); ++k) {
+        if (k) o += ',';
+        append_param_json(o, a.args[k]);
+      }
+      o += ']';
+      if (!a.help.empty()) {
+        o += ",\"help\":";
+        json::append_string(o, a.help);
+      }
+      o += '}';
+    }
+    o += "]}";
+  }
+  o += ']';
+  return o;
+}
+
+}  // namespace
+
+void append_param_json(std::string& o, const ParamSpec& p) {
+  o += "{\"name\":";
+  json::append_string(o, p.name);
+  switch (p.type) {
+    case ParamType::Int:
+    case ParamType::Float:
+      o += p.type == ParamType::Int ? ",\"type\":\"int\"" : ",\"type\":\"float\"";
+      o += ",\"min\":";
+      json::append_number(o, p.min);
+      o += ",\"max\":";
+      json::append_number(o, p.max);
+      o += ",\"default\":";
+      json::append_number(o, p.def);
+      break;
+    case ParamType::Bool:
+      o += ",\"type\":\"bool\"";
+      append_kv_bool(o, "default", p.def != 0);
+      break;
+    case ParamType::Enum:
+      o += ",\"type\":\"enum\",\"values\":[";
+      if (p.is_string_enum()) {
+        for (size_t i = 0; i < p.str_values.size(); ++i) {
+          if (i) o += ',';
+          json::append_string(o, p.str_values[i]);
+        }
+        o += "],\"default\":";
+        json::append_string(o, p.str_def);
+      } else {
+        for (size_t i = 0; i < p.values.size(); ++i) {
+          if (i) o += ',';
+          json::append_number(o, p.values[i]);
+        }
+        o += "],\"default\":";
+        json::append_number(o, p.def);
+      }
+      break;
+    case ParamType::String:
+      o += ",\"type\":\"string\",\"max_len\":";
+      json::append_number(o, static_cast<double>(p.max_len));
+      o += ",\"default\":";
+      json::append_string(o, p.str_def);
+      break;
+  }
+  if (!p.help.empty()) {
+    o += ",\"help\":";
+    json::append_string(o, p.help);
+  }
+  o += '}';
+}
+
+bool DriverSpec::has_outputs() const {
+  for (const auto& c : channels)
+    if (c.out) return true;
+  return false;
+}
+
+const ParamSpec* DriverSpec::param(const std::string& name) const {
+  for (const auto& p : params)
+    if (p.name == name) return &p;
+  return nullptr;
+}
+
+const PinSpec* DriverSpec::pin(const std::string& name) const {
+  for (const auto& p : pins)
+    if (p.name == name) return &p;
+  return nullptr;
+}
+
+const ActionSpec* DriverSpec::action(const std::string& name) const {
+  for (const auto& a : actions)
+    if (a.name == name) return &a;
+  return nullptr;
+}
+
+const std::vector<DriverSpec>& catalog() {
+  static const std::vector<DriverSpec> specs = build();
+  return specs;
+}
+
+const DriverSpec* find_driver(const std::string& name) {
+  for (const auto& d : catalog())
+    if (d.driver == name) return &d;
+  return nullptr;
+}
+
+const std::string& catalog_json() {
+  static const std::string s = build_json();
+  return s;
+}
+
+const std::string& catalog_hash() {
+  static const std::string h = "sha256:" + sha256_hex(catalog_json());
+  return h;
+}
+
+}  // namespace wt

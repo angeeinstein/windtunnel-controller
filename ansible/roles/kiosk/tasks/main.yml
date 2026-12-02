@@ -1,0 +1,125 @@
+---
+# The touchscreen (D20): the desktop user logs in by itself and the labwc desktop of
+# Raspberry Pi OS starts Chromium full screen on the UI, again whenever it ends.
+- name: Install Chromium
+  block:
+    - name: Install Chromium (package chromium)
+      ansible.builtin.apt:
+        name: chromium
+        state: present
+  rescue:
+    # The name on older Raspberry Pi OS releases.
+    - name: Install Chromium (package chromium-browser)
+      ansible.builtin.apt:
+        name: chromium-browser
+        state: present
+
+- name: Install the on-screen keyboard
+  ansible.builtin.apt:
+    name: squeekboard
+    state: present
+  when: wt_kiosk_keyboard
+
+- name: Check for the login manager (Raspberry Pi OS with desktop)
+  ansible.builtin.stat:
+    path: /etc/lightdm/lightdm.conf
+  register: kiosk_lightdm
+
+- name: Note that the kiosk needs the desktop
+  ansible.builtin.debug:
+    msg: >-
+      No desktop login manager (lightdm) was found: install Raspberry Pi OS with desktop for
+      the touchscreen. The UI itself works anyway (http://10.42.0.1/ on the tunnel's Wi-Fi).
+  when: not kiosk_lightdm.stat.exists
+
+- name: Log the desktop user in by itself
+  community.general.ini_file:
+    path: /etc/lightdm/lightdm.conf
+    section: "Seat:*"
+    option: autologin-user
+    value: "{{ wt_user }}"
+    no_extra_spaces: true
+    mode: "0644"
+  when: kiosk_lightdm.stat.exists
+
+- name: Read the default boot target
+  ansible.builtin.command: systemctl get-default
+  register: kiosk_target
+  changed_when: false
+  check_mode: false
+
+- name: Start the desktop at boot
+  ansible.builtin.command: systemctl set-default graphical.target
+  when: kiosk_lightdm.stat.exists and kiosk_target.stdout | trim != 'graphical.target'
+  changed_when: true
+
+- name: Create the directory for the wind tunnel's programs
+  ansible.builtin.file:
+    path: /opt/windtunnel/bin
+    state: directory
+    mode: "0755"
+
+- name: Install the kiosk launcher
+  ansible.builtin.copy:
+    src: kiosk
+    dest: /opt/windtunnel/bin/kiosk
+    mode: "0755"
+
+- name: Create Chromium's policy directory
+  ansible.builtin.file:
+    path: /etc/chromium/policies/managed
+    state: directory
+    mode: "0755"
+
+# No translation bar, password or address prompts on a shared touchscreen.
+- name: Set Chromium's policies for the kiosk
+  ansible.builtin.copy:
+    dest: /etc/chromium/policies/managed/windtunnel.json
+    content: "{{ kiosk_policies | to_nice_json }}\n"
+    mode: "0644"
+  vars:
+    kiosk_policies:
+      TranslateEnabled: false
+      PasswordManagerEnabled: false
+      AutofillAddressEnabled: false
+      AutofillCreditCardEnabled: false
+      BrowserSignin: 0
+      SyncDisabled: true
+      DefaultBrowserSettingEnabled: false
+      MetricsReportingEnabled: false
+
+- name: Create the desktop user's labwc settings directory
+  ansible.builtin.file:
+    path: "{{ wt_home }}/.config/labwc"
+    state: directory
+    owner: "{{ wt_user }}"
+    group: "{{ wt_user }}"
+    mode: "0755"
+
+# labwc runs the user's own autostart instead of the desktop's (panel, desktop icons,
+# screen blanking): the screen shows only the UI and never goes dark.
+- name: Start the kiosk when the desktop starts
+  ansible.builtin.template:
+    src: autostart.j2
+    dest: "{{ wt_home }}/.config/labwc/autostart"
+    owner: "{{ wt_user }}"
+    group: "{{ wt_user }}"
+    mode: "0644"
+  when: wt_kiosk
+
+- name: Read the desktop user's autostart
+  ansible.builtin.slurp:
+    src: "{{ wt_home }}/.config/labwc/autostart"
+  register: kiosk_autostart
+  failed_when: false
+  check_mode: false
+  when: not wt_kiosk
+
+# Only our own file: an autostart someone wrote by hand stays.
+- name: Give the desktop back (wt_kiosk false)
+  ansible.builtin.file:
+    path: "{{ wt_home }}/.config/labwc/autostart"
+    state: absent
+  when:
+    - not wt_kiosk
+    - "'Managed by the wind tunnel controller' in (kiosk_autostart.content | default('') | b64decode)"
