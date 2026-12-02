@@ -59,6 +59,8 @@ class Core:
         self.store = ChannelStore()
         self.writer = SampleWriter(settings.db_path)
         self.ui = UiHub(self)
+        # Every screen reloads channel metadata when a channel appears or changes (e.g. a formula's unit).
+        self.store.on_channel(lambda ch: self.ui.event("channels.changed", {"key": ch.key}))
         self.jobs = Jobs(self.ui.event)
         self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": []}
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock

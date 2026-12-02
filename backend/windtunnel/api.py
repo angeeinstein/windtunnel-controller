@@ -293,6 +293,7 @@ async def put_formula(key: str, body: FormulaBody, c: Core = Depends(core)) -> d
 @router.delete("/formulas/{key}", dependencies=ADMIN)
 async def delete_formula(key: str, c: Core = Depends(core)) -> dict:
     c.deriver.delete_formula(key)
+    c.ui.event("channels.changed", {"key": key})
     return formulas(c)
 
 

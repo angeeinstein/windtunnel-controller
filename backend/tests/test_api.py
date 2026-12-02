@@ -247,3 +247,20 @@ def test_exports_never_overwrite_each_other(tmp_path):
     free_path(p).write_text("second")
     assert free_path(p).name == "windtunnel_2027-01-15_0800_3.csv"
     assert p.read_text() == "first"
+
+
+def test_formula_changes_reach_other_screens(client):
+    """Every screen reloads channel metadata when a formula is saved or deleted (Codex P2)."""
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    with client.websocket_connect("/api/ui/ws") as ws:
+        assert json.loads(ws.receive_text())["t"] == "snapshot"
+        client.put("/api/formulas/custom", json={"label": "Force", "unit": "mN", "expression": "2", "digits": 1})
+        client.delete("/api/formulas/custom")
+        keys = []
+        for _ in range(300):
+            m = json.loads(ws.receive_text())
+            if m["t"] == "event" and m["kind"] == "channels.changed":
+                keys.append(m["data"]["key"])
+                if len(keys) >= 2:
+                    break
+    assert keys == ["custom", "custom"]

@@ -222,7 +222,7 @@ immediately, so it never shows stale state.
 | `snapshot` | On connect | Everything the UI needs: control state, channels (metadata, latest value, 5 s statistics), nodes, active run, sequence, alarms, system flags (uplink, update available, demo mode), admin-unlock remaining, display settings |
 | `state` | 10 Hz | Changes since the last frame: control (mode, target, effective setpoint, output, controller state), latest values + statistics of all channels, node status deltas |
 | `samples` | ≤ 20 Hz | New samples of the channels this client subscribed to for live plots (batched per channel) |
-| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed` (the snapshot carries their state at connect) |
+| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed`, `channels.changed` (a channel appeared, changed or was removed: reload `/api/channels`), `clock.changed` (the snapshot carries their state at connect) |
 
 | Message (client → server) | Purpose |
 |---|---|

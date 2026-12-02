@@ -196,3 +196,16 @@ def test_edited_formula_unit_reaches_the_export_header(tmp_path: Path):
     core.deriver.save_formula("custom", "Force", "mN", "2000", 1)
     row = core.db.query("SELECT label, unit FROM channels WHERE key='custom'")[0]
     assert (row["label"], row["unit"]) == ("Force", "mN")
+
+
+def test_last_export_frame_gets_its_own_sequence_step(tmp_path: Path):
+    """A step event at the start of the final frame applies to that frame (Codex P2)."""
+    db = Database(tmp_path / "wt.db")
+    cid = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
+    t0 = 1_800_000_000 * US
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,1,0),(?,?,2,0)", (cid, t0 + 10, cid, t0 + 100_010))
+    db.event("sequence.step", {"sequence": "S", "step": 1}, t=t0)
+    db.event("sequence.step", {"sequence": "S", "step": 2}, t=t0 + 100_000)
+    fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=".", run_name="")
+    steps = [row[3] for row in fw.rows(t0, t0 + US)]
+    assert steps == ["1", "2"]

@@ -62,6 +62,14 @@ class FrameWriter:
         while ei < len(seq_events) and seq_events[ei]["t"] <= t0:
             seq_state = seq_events[ei]["data"]
             ei += 1
+        def state_at(frame: int) -> dict:
+            """Sequence state for a frame: every step event up to the frame's start applies."""
+            nonlocal ei, seq_state
+            while ei < len(seq_events) and seq_events[ei]["t"] <= frame * FRAME_US:
+                seq_state = seq_events[ei]["data"]
+                ei += 1
+            return seq_state
+
         frame = None
         acc: dict[str, list[float]] = {}
         span = max(1, t1 - t0)
@@ -70,17 +78,14 @@ class FrameWriter:
             if frame is None:
                 frame = f
             if f != frame:
-                while ei < len(seq_events) and seq_events[ei]["t"] <= frame * FRAME_US:
-                    seq_state = seq_events[ei]["data"]
-                    ei += 1
-                yield self._row(frame, acc, seq_state)
+                yield self._row(frame, acc, state_at(frame))
                 if progress:
                     progress(min(1.0, (t - t0) / span))
                 frame, acc = f, {}
             if v is not None and st in (0, 1):
                 acc.setdefault(key, []).append(v)
         if frame is not None:
-            yield self._row(frame, acc, seq_state)
+            yield self._row(frame, acc, state_at(frame))
 
     def _row(self, frame: int, acc: dict[str, list[float]], seq: dict) -> list[str]:
         t = frame * FRAME_US + FRAME_US // 2

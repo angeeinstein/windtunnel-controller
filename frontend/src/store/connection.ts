@@ -15,7 +15,7 @@ class Connection {
   private pingTimer: number | undefined;
   private subs: string[] = [];
   private started = false;
-  private channelFetch = 0;
+  private channelTimer = 0;
 
   start(): void {
     if (this.started) return;
@@ -129,12 +129,6 @@ class Connection {
           patch.adminUntil = msg.admin_remaining > 0 ? Date.now() + msg.admin_remaining * 1000 : 0;
         }
         setLive(patch);
-        // New channel (formula saved, node adopted): reload the metadata.
-        const known = live().channels;
-        if (Object.keys(msg.values).some((k) => !known[k]) && Date.now() - this.channelFetch > 5000) {
-          this.channelFetch = Date.now();
-          void api.get('/api/channels').then(setChannels).catch(() => undefined);
-        }
         break;
       }
       case 'samples':
@@ -154,6 +148,11 @@ class Connection {
       setLive((s) => ({ jobs: { ...s.jobs, [job.id]: job } }));
     } else if (kind === 'display.changed') {
       setLive({ display: data as never });
+    } else if (kind === 'channels.changed') {
+      // A channel appeared, changed (e.g. a formula's unit) or was removed: reload the metadata,
+      // once for a burst of changes (a node defines several channels at a time).
+      window.clearTimeout(this.channelTimer);
+      this.channelTimer = window.setTimeout(() => void api.get('/api/channels').then(setChannels).catch(() => undefined), 200);
     } else if (kind === 'clock.changed') {
       seriesStore.clockChanged();
     } else if (kind === 'constants.changed') {
