@@ -84,6 +84,16 @@ the UI streams them live and reconnects when the backend comes back.
 * **Frontend:** built **on the Pi during apply**, and only when the frontend sources or lockfile changed. It uses Node.js from Debian and `npm ci && npm run build`; Vite builds take well under a minute on a Pi 5. The last build is kept, so a repair works offline.
 * **Node firmware:** the ESP-IDF toolchain is too heavy for the Pi. **CI builds the firmware** and publishes the images as GitHub release assets on tags `fw-v*`. The file `firmware/VERSION` in the repo pins the version the backend expects. Apply downloads and verifies (SHA-256) that version into `/var/lib/windtunnel/firmware/` once, keeping previous versions for rollback. The UI then offers to update the nodes ([node-protocol](node-protocol.md#ota-update)).
 
+### Releasing a firmware version
+
+1. Set the new version in `firmware/VERSION` and merge that to `main`.
+2. Create the tag `fw-v<version>` on `main`. Any one of these works; the first two need no copy of the repository:
+   * On GitHub, **Releases → Draft a new release**, choose a new tag `fw-v1.2.0` with target `main`, write notes if you like, and **Publish**.
+   * With the GitHub CLI: `gh release create fw-v1.2.0 --repo angeeinstein/windtunnel-controller --target main --title "Node firmware 1.2.0"`.
+   * In a checkout: `git tag fw-v1.2.0 origin/main && git push origin fw-v1.2.0`.
+3. The workflow *Node firmware release* builds the firmware (a few minutes) and attaches `node-firmware-<version>.zip` and `SHA256SUMS` to the release, creating the release if it does not exist yet. A release made on the page or with `gh` keeps its title and notes. If the tag does not match `firmware/VERSION`, the build stops with an error and nothing is attached: delete that release and tag and try again.
+4. The Pi downloads the new version at its next update (apply).
+
 ## Update flow (from the UI)
 
 1. Admin → System → Update shows the uplink state (none, connected, internet reachable), the current version and branch.

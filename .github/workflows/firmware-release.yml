@@ -3,9 +3,14 @@ name: Node firmware release
 # A tag fw-v<version> (equal to firmware/VERSION) builds the node firmware and publishes
 # it as a GitHub release. The Pi's apply downloads it from there (ansible/roles/app),
 # checks node-firmware-<version>.zip against SHA256SUMS and each image against the
-# manifest.json inside it:
+# manifest.json inside it.
 #
-#   git tag fw-v1.0.0 && git push origin fw-v1.0.0
+# Any way of creating the tag works; no local checkout is needed for the first two:
+#   * GitHub's Releases page: "Draft a new release", new tag fw-v1.0.0 on main, Publish.
+#   * gh release create fw-v1.0.0 --repo angeeinstein/windtunnel-controller --target main
+#   * git tag fw-v1.0.0 origin/main && git push origin fw-v1.0.0
+# If the release already exists (the first two create it together with the tag), the
+# build attaches its files to it and keeps its title and notes; otherwise it creates it.
 on:
   push:
     tags: ["fw-v*"]
@@ -120,8 +125,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/node-firmware-"$VERSION".zip dist/SHA256SUMS \
-            --title "Node firmware $VERSION" \
-            --notes "Node firmware $VERSION for the wind tunnel nodes (ESP32). \
+          notes="Node firmware $VERSION for the wind tunnel nodes (ESP32). \
           The Pi downloads it during apply when firmware/VERSION is $VERSION."
+          files=(dist/node-firmware-"$VERSION".zip dist/SHA256SUMS)
+          if body="$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)"; then
+            # Created on the Releases page or with gh release create: attach the files
+            # (replacing them on a re-run) and keep what was written there.
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+            if [ -z "${body//[[:space:]]/}" ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes "$notes"
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+              --title "Node firmware $VERSION" --notes "$notes"
+          fi
