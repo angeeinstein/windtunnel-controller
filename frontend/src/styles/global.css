@@ -320,7 +320,7 @@ a{color:var(--accent)}
 /* Touch screens (the tunnel screen too): the small buttons get a fingertip's height (~40 px). */
 @media (pointer:coarse){
   .btn.sm{min-height:40px}
-  .seg.sm button{min-height:40px}
+  .seg.sm button{min-height:40px;min-width:40px}
   .iconbtn{width:42px;height:42px}
   /* the LIVE badge keeps its look; its tap area reaches to the height of the buttons beside it */
   .live-badge{position:relative}
