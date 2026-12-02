@@ -382,6 +382,12 @@ Unknown `op` → `unsupported`. While an OTA update runs, `config.set`,
 `node.factory_reset` answer `busy`. Commands are handled one at a time in
 arrival order.
 
+A reply goes back only on the connection its command came on, because the
+server numbers commands per connection (from 1 again after a reconnect). A
+command still waiting when its connection closes is dropped unhandled, and a
+reply whose connection has closed (for example `ota.start` finishing after a
+reconnect) is not sent.
+
 ### OTA
 
 1. `ota.start {url, sha256, size, version}`. `url` may be absolute

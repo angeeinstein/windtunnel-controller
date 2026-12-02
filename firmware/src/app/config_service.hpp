@@ -9,6 +9,7 @@
 #include <string>
 
 #include "cJSON.h"
+#include "link.hpp"
 
 namespace wt::config_service {
 
@@ -17,7 +18,7 @@ std::string hash();  // "" when the node has no config
 uint32_t batch_ms();
 std::string name();
 
-void set_from_command(double cmd_id, const cJSON* config);  // config.set (replies)
+void set_from_command(const link::ReplyTo& re, const cJSON* config);  // config.set (replies)
 void set_from_welcome(const cJSON* config);                  // emits config.applied
 cJSON* get_json();                                           // config.get result
 void clear();                                                // factory reset

@@ -47,7 +47,17 @@ constexpr int kBackoffS[] = {1, 2, 5, 10};
 EventGroupHandle_t g_events;
 SemaphoreHandle_t g_mu;  // guards g_client and sending
 esp_websocket_client_handle_t g_client = nullptr;
-QueueHandle_t g_worker_q;  // cJSON* messages for the worker
+// Number of the current connection (guarded by g_mu), 0 while there is none.
+// Each connection gets a new one; a reply goes out only on the connection its
+// command came from, since the server numbers commands per connection.
+uint32_t g_conn = 0;
+uint32_t g_conn_count = 0;  // link task only
+
+struct Inbound {
+  cJSON* msg;
+  uint32_t conn;  // connection it arrived on
+};
+QueueHandle_t g_worker_q;  // Inbound messages for the worker
 QueueHandle_t g_event_q;   // std::string* events for link_tx
 
 Provisioning g_prov;
@@ -61,7 +71,7 @@ MessageAssembler g_rx(kMaxRx);              // WebSocket task only
 
 // ---- receive ----------------------------------------------------------------
 
-void dispatch(const std::string& text) {
+void dispatch(const std::string& text, uint32_t conn) {
   // Checked before parsing: cJSON recurses once per nesting level on this
   // task's stack and allocates every value on the heap.
   json::Shape shape = json::shape(text.data(), text.size());
@@ -82,13 +92,15 @@ void dispatch(const std::string& text) {
     cJSON_Delete(msg);
     return;
   }
-  if (xQueueSend(g_worker_q, &msg, 0) != pdTRUE) {
+  Inbound in{msg, conn};
+  if (xQueueSend(g_worker_q, &in, 0) != pdTRUE) {
     ESP_LOGW(TAG, "command queue full, dropping a message");
     cJSON_Delete(msg);
   }
 }
 
-void on_ws_event(void*, esp_event_base_t, int32_t id, void* event_data) {
+// `arg` is the number of the connection whose client posts the event.
+void on_ws_event(void* arg, esp_event_base_t, int32_t id, void* event_data) {
   auto* d = static_cast<esp_websocket_event_data_t*>(event_data);
   switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
@@ -107,7 +119,7 @@ void on_ws_event(void*, esp_event_base_t, int32_t id, void* event_data) {
       switch (g_rx.feed(d->op_code, d->data_ptr, size_t(d->data_len), size_t(d->payload_offset),
                         size_t(d->payload_len), d->fin)) {
         case MessageAssembler::Result::Complete:
-          dispatch(g_rx.message());
+          dispatch(g_rx.message(), uint32_t(reinterpret_cast<uintptr_t>(arg)));
           break;
         case MessageAssembler::Result::TooLarge:
           ESP_LOGW(TAG, "message larger than %u bytes, dropped", unsigned(kMaxRx));
@@ -122,13 +134,23 @@ void on_ws_event(void*, esp_event_base_t, int32_t id, void* event_data) {
   }
 }
 
+bool is_current(uint32_t conn) {
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  bool cur = conn != 0 && conn == g_conn;
+  xSemaphoreGive(g_mu);
+  return cur;
+}
+
 void worker_task(void*) {
   for (;;) {
-    cJSON* msg = nullptr;
-    if (xQueueReceive(g_worker_q, &msg, portMAX_DELAY) == pdTRUE) {
-      commands::handle(msg);
-      cJSON_Delete(msg);
+    Inbound in{};
+    if (xQueueReceive(g_worker_q, &in, portMAX_DELAY) != pdTRUE) continue;
+    if (is_current(in.conn)) {
+      commands::handle(in.msg, in.conn);
+    } else {  // the server has given up on it with that connection
+      ESP_LOGW(TAG, "dropping a message that arrived on a connection that has closed since");
     }
+    cJSON_Delete(in.msg);
   }
 }
 
@@ -208,6 +230,7 @@ void destroy_client() {
   xSemaphoreTake(g_mu, portMAX_DELAY);
   esp_websocket_client_handle_t c = g_client;
   g_client = nullptr;
+  g_conn = 0;
   g_server.clear();
   xSemaphoreGive(g_mu);
   if (c) {
@@ -245,9 +268,12 @@ bool run_connection(const Server& srv) {
   xEventGroupClearBits(g_events, kConnected | kDisconnected | kWelcomed);
   esp_websocket_client_handle_t c = esp_websocket_client_init(&cfg);
   if (!c) return false;
-  esp_websocket_register_events(c, WEBSOCKET_EVENT_ANY, on_ws_event, nullptr);
+  if (++g_conn_count == 0) ++g_conn_count;  // 0 means "no connection"
+  uint32_t conn = g_conn_count;
+  esp_websocket_register_events(c, WEBSOCKET_EVENT_ANY, on_ws_event, reinterpret_cast<void*>(uintptr_t(conn)));
   xSemaphoreTake(g_mu, portMAX_DELAY);
   g_client = c;
+  g_conn = conn;
   xSemaphoreGive(g_mu);
   if (esp_websocket_client_start(c) != ESP_OK) {
     destroy_client();
@@ -296,8 +322,10 @@ bool run_connection(const Server& srv) {
       break;
     }
   }
-  end_session(why);
+  // Connection first: a `welcome` the worker is still handling then either
+  // began its session before (and end_session ends it) or finds it closed.
   destroy_client();
+  end_session(why);
   return true;
 }
 
@@ -367,9 +395,28 @@ std::string print(cJSON* o) {
 }
 
 std::string id_json(double id) {
+  if (std::isnan(id)) return "null";
   std::string s;
   json::append_number(s, id);
   return s;
+}
+
+// Sends on connection `conn`, or on the current one if `conn` is 0.
+bool send_on(uint32_t conn, const std::string& msg) {
+  if (xSemaphoreTake(g_mu, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
+  bool ok = false;
+  if (g_client && (conn == 0 || conn == g_conn) && esp_websocket_client_is_connected(g_client)) {
+    int n = esp_websocket_client_send_text(g_client, msg.data(), int(msg.size()), pdMS_TO_TICKS(2000));
+    ok = n == int(msg.size());
+  }
+  xSemaphoreGive(g_mu);
+  if (!ok) ESP_LOGD(TAG, "send failed (%u bytes)", unsigned(msg.size()));
+  return ok;
+}
+
+void send_reply(const ReplyTo& re, const std::string& msg) {
+  if (re.conn != 0 && send_on(re.conn, msg)) return;
+  if (!is_current(re.conn)) ESP_LOGW(TAG, "reply dropped: the connection its command came on has closed");
 }
 
 }  // namespace
@@ -377,7 +424,7 @@ std::string id_json(double id) {
 void init() {
   g_events = xEventGroupCreate();
   g_mu = xSemaphoreCreateMutex();
-  g_worker_q = xQueueCreate(8, sizeof(cJSON*));
+  g_worker_q = xQueueCreate(8, sizeof(Inbound));
   g_event_q = xQueueCreate(24, sizeof(std::string*));
 }
 
@@ -413,33 +460,33 @@ std::string server() {
   return s;
 }
 
-void begin_session(bool is_adopted) {
-  g_adopted = is_adopted;
-  g_session = true;
+bool begin_session(bool is_adopted, uint32_t conn) {
+  // Under g_mu, so that it cannot interleave with closing the connection:
+  // either the session begins before destroy_client() (and end_session()
+  // ends it after), or the connection is found closed here.
+  xSemaphoreTake(g_mu, portMAX_DELAY);
+  bool current = conn != 0 && conn == g_conn;
+  if (current) {
+    g_adopted = is_adopted;
+    g_session = true;
+    actuate::link_changed(true);
+    xEventGroupSetBits(g_events, kWelcomed);
+  }
+  xSemaphoreGive(g_mu);
+  if (!current) return false;
   if (g_staged_deadline != 0) {
     g_staged_deadline = 0;
     prov::commit_staged();
   }
-  xEventGroupSetBits(g_events, kWelcomed);
-  actuate::link_changed(true);
   status::mark_dirty();
+  return true;
 }
 
 void set_adopted(bool a) {
   if (g_adopted.exchange(a) != a) status::mark_dirty();
 }
 
-bool send(const std::string& msg) {
-  if (xSemaphoreTake(g_mu, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
-  bool ok = false;
-  if (g_client && esp_websocket_client_is_connected(g_client)) {
-    int n = esp_websocket_client_send_text(g_client, msg.data(), int(msg.size()), pdMS_TO_TICKS(2000));
-    ok = n == int(msg.size());
-  }
-  xSemaphoreGive(g_mu);
-  if (!ok) ESP_LOGD(TAG, "send failed (%u bytes)", unsigned(msg.size()));
-  return ok;
-}
+bool send(const std::string& msg) { return send_on(0, msg); }
 
 void post_event(const char* kind, cJSON* data) {
   std::string d = data ? print(data) : "{}";
@@ -460,25 +507,24 @@ void flush_events() {
   }
 }
 
-void reply_ok(double id, cJSON* result) {
+void reply_ok(const ReplyTo& re, cJSON* result) {
   std::string r = result ? print(result) : "{}";
   cJSON_Delete(result);
-  reply_ok_raw(id, r);
+  reply_ok_raw(re, r);
 }
 
-void reply_ok_raw(double id, const std::string& result_json) {
-  send("{\"t\":\"reply\",\"re\":" + id_json(id) + ",\"ok\":true,\"result\":" + result_json + "}");
+void reply_ok_raw(const ReplyTo& re, const std::string& result_json) {
+  send_reply(re, "{\"t\":\"reply\",\"re\":" + id_json(re.id) + ",\"ok\":true,\"result\":" + result_json + "}");
 }
 
-void reply_error(double id, const Status& s, cJSON* details) {
+void reply_error(const ReplyTo& re, const Status& s, cJSON* details) {
   cJSON* e = cJSON_CreateObject();
   cJSON_AddStringToObject(e, "code", s.code ? s.code : err::kHwError);
   cJSON_AddStringToObject(e, "msg", s.msg.c_str());
   cJSON_AddItemToObject(e, "details", details ? details : cJSON_CreateArray());
-  std::string out = "{\"t\":\"reply\",\"re\":" + (std::isnan(id) ? std::string("null") : id_json(id)) +
-                    ",\"ok\":false,\"error\":" + print(e) + "}";
+  std::string out = "{\"t\":\"reply\",\"re\":" + id_json(re.id) + ",\"ok\":false,\"error\":" + print(e) + "}";
   cJSON_Delete(e);
-  send(out);
+  send_reply(re, out);
 }
 
 void use_staged_provisioning() {

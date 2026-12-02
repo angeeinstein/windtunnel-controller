@@ -68,9 +68,9 @@ void reboot_after(uint32_t ms) {
   esp_timer_start_once(t, int64_t(ms < 100 ? 100 : ms) * 1000);
 }
 
-bool reject_if_busy(double id) {
+bool reject_if_busy(const link::ReplyTo& re) {
   if (!ota::busy()) return false;
-  link::reply_error(id, Status::Error(err::kBusy, "a firmware update is running"));
+  link::reply_error(re, Status::Error(err::kBusy, "a firmware update is running"));
   return true;
 }
 
@@ -119,124 +119,124 @@ cJSON* node_info() {
   return r;
 }
 
-void op_reboot(double id, const cJSON* args) {
+void op_reboot(const link::ReplyTo& re, const cJSON* args) {
   double delay;
   std::string e;
-  if (!arg_num(args, "delay_ms", 500, 0, 60000, &delay, &e)) return link::reply_error(id, invalid(e));
-  if (reject_if_busy(id)) return;
-  link::reply_ok(id, nullptr);
+  if (!arg_num(args, "delay_ms", 500, 0, 60000, &delay, &e)) return link::reply_error(re, invalid(e));
+  if (reject_if_busy(re)) return;
+  link::reply_ok(re, nullptr);
   ESP_LOGW(TAG, "reboot requested by the server");
   reboot_after(uint32_t(delay));
 }
 
-void op_identify(double id, const cJSON* args) {
+void op_identify(const link::ReplyTo& re, const cJSON* args) {
   double s;
   std::string e;
-  if (!arg_num(args, "seconds", 10, 0, 600, &s, &e)) return link::reply_error(id, invalid(e));
+  if (!arg_num(args, "seconds", 10, 0, 600, &s, &e)) return link::reply_error(re, invalid(e));
   status::identify(int(s));
-  link::reply_ok(id, nullptr);
+  link::reply_ok(re, nullptr);
 }
 
-void op_factory_reset(double id, const cJSON* args) {
+void op_factory_reset(const link::ReplyTo& re, const cJSON* args) {
   const cJSON* keep = cJSON_GetObjectItemCaseSensitive(args, "keep_provisioning");
-  if (keep && !cJSON_IsBool(keep)) return link::reply_error(id, invalid("keep_provisioning must be true or false"));
-  if (reject_if_busy(id)) return;
+  if (keep && !cJSON_IsBool(keep)) return link::reply_error(re, invalid("keep_provisioning must be true or false"));
+  if (reject_if_busy(re)) return;
   bool keep_prov = !keep || cJSON_IsTrue(keep);
   config_service::clear();
   store::erase_all();
   if (!keep_prov) {
     Status s = prov::erase();
-    if (!s.ok()) return link::reply_error(id, s);
+    if (!s.ok()) return link::reply_error(re, s);
   }
   cJSON* r = cJSON_CreateObject();
   cJSON_AddBoolToObject(r, "kept_provisioning", keep_prov);
   cJSON_AddBoolToObject(r, "rebooting", true);
-  link::reply_ok(id, r);
+  link::reply_ok(re, r);
   ESP_LOGW(TAG, "factory reset (%s provisioning), rebooting", keep_prov ? "keeping" : "erasing");
   reboot_after(500);
 }
 
-void op_catalog_get(double id) {
+void op_catalog_get(const link::ReplyTo& re) {
   std::string r = "{\"catalog_hash\":\"" + catalog_hash() + "\",\"drivers\":" + catalog_json() + "}";
-  link::reply_ok_raw(id, r);
+  link::reply_ok_raw(re, r);
 }
 
-void op_component_action(double id, const cJSON* args) {
+void op_component_action(const link::ReplyTo& re, const cJSON* args) {
   const char* comp = arg_str(args, "component");
   const char* action = arg_str(args, "action");
-  if (!comp || !action) return link::reply_error(id, invalid("component and action are required"));
-  if (reject_if_busy(id)) return;
+  if (!comp || !action) return link::reply_error(re, invalid("component and action are required"));
+  if (reject_if_busy(re)) return;
   const cJSON* a = cJSON_GetObjectItemCaseSensitive(args, "args");
   cJSON* result = cJSON_CreateObject();
   Status s = components::action(comp, action, a, result);
   if (!s.ok()) {
     cJSON_Delete(result);
-    return link::reply_error(id, s);
+    return link::reply_error(re, s);
   }
   ESP_LOGI(TAG, "action %s.%s done", comp, action);
   status::mark_dirty();
-  link::reply_ok(id, result);
+  link::reply_ok(re, result);
 }
 
-void op_wifi_set(double id, const cJSON* args) {
+void op_wifi_set(const link::ReplyTo& re, const cJSON* args) {
   const char* ssid = arg_str(args, "ssid");
   const char* psk = arg_str(args, "psk");
   const char* server = arg_str(args, "server");
-  if (!ssid || !*ssid || std::strlen(ssid) > 32) return link::reply_error(id, invalid("ssid must be 1-32 characters"));
+  if (!ssid || !*ssid || std::strlen(ssid) > 32) return link::reply_error(re, invalid("ssid must be 1-32 characters"));
   if (!psk) psk = "";
   if (*psk && (std::strlen(psk) < 8 || std::strlen(psk) > 63))
-    return link::reply_error(id, invalid("psk must be empty (open network) or 8-63 characters"));
-  if (server && std::strlen(server) > 64) return link::reply_error(id, invalid("server is too long"));
-  if (reject_if_busy(id)) return;
+    return link::reply_error(re, invalid("psk must be empty (open network) or 8-63 characters"));
+  if (server && std::strlen(server) > 64) return link::reply_error(re, invalid("server is too long"));
+  if (reject_if_busy(re)) return;
   Provisioning cur = link::provisioning();
   Status s = prov::stage(ssid, psk, server && *server ? server : cur.server);
-  if (!s.ok()) return link::reply_error(id, s);
+  if (!s.ok()) return link::reply_error(re, s);
   cJSON* r = cJSON_CreateObject();
   cJSON_AddNumberToObject(r, "revert_after_s", 60);
-  link::reply_ok(id, r);
+  link::reply_ok(re, r);
   ESP_LOGW(TAG, "switching to WiFi '%s'; reverting if the server is not reached within 60 s", ssid);
   link::use_staged_provisioning();
 }
 
-void op_log_level(double id, const cJSON* args) {
+void op_log_level(const link::ReplyTo& re, const cJSON* args) {
   const char* level = arg_str(args, "level");
   if (!level || !logfwd::set_level(level))
-    return link::reply_error(id, invalid("level must be one of: none, error, warn, info, debug, verbose"));
+    return link::reply_error(re, invalid("level must be one of: none, error, warn, info, debug, verbose"));
   cJSON* r = cJSON_CreateObject();
   cJSON_AddStringToObject(r, "level", logfwd::level());
-  link::reply_ok(id, r);
+  link::reply_ok(re, r);
 }
 
-void handle_cmd(const cJSON* msg) {
+void handle_cmd(const cJSON* msg, uint32_t conn) {
   const cJSON* idj = cJSON_GetObjectItemCaseSensitive(msg, "id");
   const cJSON* opj = cJSON_GetObjectItemCaseSensitive(msg, "op");
   const cJSON* args = cJSON_GetObjectItemCaseSensitive(msg, "args");
-  if (!cJSON_IsNumber(idj)) return link::reply_error(NAN, invalid("cmd needs a numeric id"));
-  double id = idj->valuedouble;
-  if (!cJSON_IsString(opj)) return link::reply_error(id, invalid("cmd needs an op"));
-  if (args && !cJSON_IsObject(args) && !cJSON_IsNull(args)) return link::reply_error(id, invalid("args must be an object"));
+  if (!cJSON_IsNumber(idj)) return link::reply_error({NAN, conn}, invalid("cmd needs a numeric id"));
+  const link::ReplyTo re{idj->valuedouble, conn};
+  if (!cJSON_IsString(opj)) return link::reply_error(re, invalid("cmd needs an op"));
+  if (args && !cJSON_IsObject(args) && !cJSON_IsNull(args)) return link::reply_error(re, invalid("args must be an object"));
   const std::string op = opj->valuestring;
-  ESP_LOGD(TAG, "cmd %g %s", id, op.c_str());
+  ESP_LOGD(TAG, "cmd %g %s", re.id, op.c_str());
 
-  if (op == "node.info") return link::reply_ok(id, node_info());
-  if (op == "node.reboot") return op_reboot(id, args);
-  if (op == "node.identify") return op_identify(id, args);
-  if (op == "node.factory_reset") return op_factory_reset(id, args);
-  if (op == "config.get") return link::reply_ok(id, config_service::get_json());
+  if (op == "node.info") return link::reply_ok(re, node_info());
+  if (op == "node.reboot") return op_reboot(re, args);
+  if (op == "node.identify") return op_identify(re, args);
+  if (op == "node.factory_reset") return op_factory_reset(re, args);
+  if (op == "config.get") return link::reply_ok(re, config_service::get_json());
   if (op == "config.set") {
-    if (reject_if_busy(id)) return;
+    if (reject_if_busy(re)) return;
     link::set_adopted(true);  // only adopted nodes get configs
-    return config_service::set_from_command(id, cJSON_GetObjectItemCaseSensitive(args, "config"));
+    return config_service::set_from_command(re, cJSON_GetObjectItemCaseSensitive(args, "config"));
   }
-  if (op == "catalog.get") return op_catalog_get(id);
-  if (op == "component.action") return op_component_action(id, args);
-  if (op == "ota.start") return ota::start(id, args);
-  if (op == "wifi.set") return op_wifi_set(id, args);
-  if (op == "log.level") return op_log_level(id, args);
-  link::reply_error(id, Status::Error(err::kUnsupported, "unknown op '" + op + "'"));
+  if (op == "catalog.get") return op_catalog_get(re);
+  if (op == "component.action") return op_component_action(re, args);
+  if (op == "ota.start") return ota::start(re, args);
+  if (op == "wifi.set") return op_wifi_set(re, args);
+  if (op == "log.level") return op_log_level(re, args);
+  link::reply_error(re, Status::Error(err::kUnsupported, "unknown op '" + op + "'"));
 }
 
-void handle_welcome(const cJSON* msg) {
+void handle_welcome(const cJSON* msg, uint32_t conn) {
   const cJSON* proto = cJSON_GetObjectItemCaseSensitive(msg, "proto");
   if (cJSON_IsNumber(proto) && proto->valueint != 1)
     ESP_LOGW(TAG, "server speaks protocol %d, this node 1", proto->valueint);
@@ -253,7 +253,7 @@ void handle_welcome(const cJSON* msg) {
   // Reset seq and drop older samples before the session is marked active, so
   // link_tx cannot send them meanwhile (begin_session may write to flash).
   sampler::session_start();
-  link::begin_session(adopted);
+  if (!link::begin_session(adopted, conn)) return;  // that connection has closed meanwhile
   ota::on_welcome();
   if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg, "need_catalog")))
     link::post_event_raw("catalog", "{\"catalog_hash\":\"" + catalog_hash() + "\",\"drivers\":" + catalog_json() + "}");
@@ -264,13 +264,13 @@ void handle_welcome(const cJSON* msg) {
 
 }  // namespace
 
-void handle(const cJSON* msg) {
+void handle(const cJSON* msg, uint32_t conn) {
   const cJSON* t = cJSON_GetObjectItemCaseSensitive(msg, "t");
   const char* type = cJSON_IsString(t) ? t->valuestring : "";
-  if (!std::strcmp(type, "cmd")) return handle_cmd(msg);
-  if (!std::strcmp(type, "welcome")) return handle_welcome(msg);
+  if (!std::strcmp(type, "cmd")) return handle_cmd(msg, conn);
+  if (!std::strcmp(type, "welcome")) return handle_welcome(msg, conn);
   const cJSON* id = cJSON_GetObjectItemCaseSensitive(msg, "id");
-  link::reply_error(cJSON_IsNumber(id) ? id->valuedouble : NAN,
+  link::reply_error({cJSON_IsNumber(id) ? id->valuedouble : NAN, conn},
                     Status::Error(err::kUnsupported, std::string("unknown message type '") + type + "'"));
 }
 
