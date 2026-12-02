@@ -429,6 +429,25 @@ class AccessPointTest(AgentTest):
             with self.subTest(args=args):
                 self.assertFalse(self.request("ap.set", args)["ok"])
 
+    def test_late_revert_leaves_a_newer_change_alone(self):
+        """A revert timer that was already waiting when ap.confirm cancelled it must not revert
+        the next change, which has its own timer."""
+        self.assertTrue(self.request("ap.set", {"ssid": "first"})["ok"])
+        first_timer = agent.ap_pending["timer"]
+        self.assertTrue(self.request("ap.confirm")["ok"])
+        self.assertTrue(self.request("ap.set", {"ssid": "second"})["ok"])
+        second_timer = agent.ap_pending["timer"]
+        try:
+            first_timer.function()  # it fires late
+            self.assertEqual(agent.ap_read()["ssid"], "second")
+            self.assertIsNotNone(self.request("ap.get")["result"]["pending"])
+            self.assertIs(agent.ap_pending["timer"], second_timer)
+            second_timer.function()  # the second change's own timer does revert it
+            self.assertEqual(agent.ap_read()["ssid"], "first")
+            self.assertIsNone(self.request("ap.get")["result"]["pending"])
+        finally:
+            second_timer.cancel()
+
 
 if __name__ == "__main__":
     unittest.main()

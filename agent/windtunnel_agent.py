@@ -787,19 +787,29 @@ def ap_put(settings):
     return code == 0, output
 
 
-def ap_revert_later(seconds):
+def ap_pending_read():
+    try:
+        with open(ap_pending_path()) as file:
+            pending = json.load(file)
+    except (OSError, ValueError):
+        return None
+    return pending if isinstance(pending, dict) else None
+
+
+def ap_revert_later(seconds, token):
+    """Reverts the change with this token. A timer that fires late (it was already waiting
+    for the lock when ap.confirm cancelled it) finds another token or none, and does nothing."""
     def revert():
         with ap_lock:
-            try:
-                with open(ap_pending_path()) as file:
-                    pending = json.load(file)
-            except (OSError, ValueError):
+            pending = ap_pending_read()
+            if not pending or pending.get("token") != token:
                 return
             ok, output = ap_put(pending["old"])
             log(f"ap.set not confirmed in time: previous access point settings back ({'ok' if ok else output})")
             with contextlib.suppress(OSError):
                 os.remove(ap_pending_path())
-            ap_pending["timer"] = None
+            if ap_pending["timer"] is timer:
+                ap_pending["timer"] = None
 
     timer = threading.Timer(max(1.0, seconds), revert)
     timer.daemon = True
@@ -809,12 +819,9 @@ def ap_revert_later(seconds):
 
 def ap_resume():
     """At start: a change that was waiting for its confirmation is reverted in time."""
-    try:
-        with open(ap_pending_path()) as file:
-            pending = json.load(file)
-        ap_revert_later(float(pending["deadline"]) - time.time())
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    pending = ap_pending_read()
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        ap_revert_later(float(pending["deadline"]) - time.time(), pending["token"])
 
 
 def ap_configured():
@@ -856,13 +863,15 @@ def ap_set(args):
             raise Refused("an earlier change of the access point waits for its confirmation (ap.confirm)", "busy")
         if new == old:
             return {"changed": False}
-        write_file(ap_pending_path(), json.dumps({"old": old, "deadline": time.time() + AP_REVERT_SECONDS}), 0o600)
+        token = secrets.token_hex(8)
+        write_file(ap_pending_path(), json.dumps({"old": old, "deadline": time.time() + AP_REVERT_SECONDS,
+                                                  "token": token}), 0o600)
         ok, output = ap_put(new)
         if not ok:
             ap_put(old)
             os.remove(ap_pending_path())
             raise Refused(output or "NetworkManager did not take the new settings", "failed")
-        ap_revert_later(AP_REVERT_SECONDS)
+        ap_revert_later(AP_REVERT_SECONDS, token)
     return {"changed": True, "revert_in": AP_REVERT_SECONDS}
 
 
