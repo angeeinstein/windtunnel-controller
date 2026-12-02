@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -174,6 +175,16 @@ class Database:
         return total
 
 
+@dataclass
+class _Window:
+    """Accumulates one second of a compacted channel."""
+
+    total: float = 0.0
+    n: int = 0
+    simulated: bool = False
+    bad: int | None = None  # status of the last invalid sample
+
+
 class SampleWriter(threading.Thread):
     """Writes queued samples in batches (every 0.5 s) on its own connection.
 
@@ -189,7 +200,7 @@ class SampleWriter(threading.Thread):
         self.compact: set[int] = set()
         self.min_free = min_free
         self.dropped = 0
-        self._acc: dict[int, list[float]] = {}
+        self._acc: dict[int, _Window] = {}
         self._acc_sec: dict[int, int] = {}
         self.last_retention = 0.0
 
@@ -197,14 +208,30 @@ class SampleWriter(threading.Thread):
         if self.idle and cid in self.compact:
             sec = t // US
             prev = self._acc_sec.get(cid)
-            if prev is not None and prev != sec and self._acc.get(cid):
-                vals = self._acc.pop(cid)
-                self._enqueue((cid, prev * US + US // 2, sum(vals) / len(vals), st))
+            if prev is not None and prev != sec:
+                self._emit_window(cid, prev)
             self._acc_sec[cid] = sec
-            if v is not None:
-                self._acc.setdefault(cid, []).append(v)
+            w = self._acc.setdefault(cid, _Window())
+            if v is not None and st in (0, 1):  # ok or simulated: part of the mean
+                w.total += v
+                w.n += 1
+                w.simulated |= st == 1
+            else:
+                w.bad = st
             return
         self._enqueue((cid, t, v, st))
+
+    def _emit_window(self, cid: int, sec: int) -> None:
+        """One second of a compacted channel: the mean of its valid samples, with their status
+        (simulated if any was); without a valid sample, no value with the window's own status."""
+        w = self._acc.pop(cid, None)
+        if w is None:
+            return
+        t = sec * US + US // 2
+        if w.n:
+            self._enqueue((cid, t, w.total / w.n, 1 if w.simulated else 0))
+        elif w.bad is not None:
+            self._enqueue((cid, t, None, w.bad))
 
     def _enqueue(self, item: tuple[int, int, float | None, int]) -> None:
         try:

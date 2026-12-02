@@ -75,3 +75,18 @@ def test_writer_stops_and_joins(tmp_path: Path):
     w.stop()
     w.join(timeout=5)
     assert not w.is_alive()
+
+
+def test_idle_compaction_keeps_each_seconds_own_status(tmp_path: Path):
+    """A timeout at the start of the next second must not mark the previous mean as TIMEOUT (Codex P2)."""
+    path = tmp_path / "wt.db"
+    Database(path)
+    w = SampleWriter(path)
+    w.idle, w.compact = True, {1}
+    w.put(1, 10 * US, 42.0, 0)
+    w.put(1, 10 * US + 500_000, 44.0, 1)  # one simulated sample: the mean is simulated
+    w.put(1, 11 * US, None, 2)            # timeout in the next second
+    w.put(1, 12 * US, 7.0, 0)
+    assert w.q.get_nowait() == (1, 10 * US + US // 2, 43.0, 1)
+    assert w.q.get_nowait() == (1, 11 * US + US // 2, None, 2)
+    assert w.q.empty()

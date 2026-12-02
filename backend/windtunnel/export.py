@@ -105,10 +105,21 @@ def preview(fw: FrameWriter, t0: int, t1: int, n: int = 3) -> str:
     return buf.getvalue()
 
 
+def free_path(path: Path) -> Path:
+    """`path`, or with _2, _3 … before the extension if that file exists: an export never
+    replaces an earlier one (two ranges can start in the same minute)."""
+    candidate, n = path, 1
+    while candidate.exists():
+        n += 1
+        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
+    return candidate
+
+
 def write_csv(fw: FrameWriter, t0: int, t1: int, path: Path, progress: Callable[[float], None]) -> int:
+    """Write to `path`, which must not exist yet (see free_path)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = 0
-    with open(path, "w", newline="", encoding="utf-8") as fh:
+    with open(path, "x", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, delimiter=fw.sep, lineterminator="\n")
         w.writerow(fw.header())
         for row in fw.rows(t0, t1, progress):

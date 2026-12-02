@@ -235,3 +235,15 @@ def test_balance_calibration_rejects_a_flat_cell(client):
     r = client.post("/api/calibrations", json={"kind": "balance", "cell": "lift_front",
                                                "points": [[0, 0], [98066.5, 1000]]})
     assert r.status_code == 200 and abs(r.json()["k"] - 10000) < 1e-6
+
+
+def test_exports_never_overwrite_each_other(tmp_path):
+    from windtunnel.export import free_path
+
+    p = tmp_path / "windtunnel_2027-01-15_0800.csv"
+    assert free_path(p) == p
+    p.write_text("first")
+    assert free_path(p).name == "windtunnel_2027-01-15_0800_2.csv"
+    free_path(p).write_text("second")
+    assert free_path(p).name == "windtunnel_2027-01-15_0800_3.csv"
+    assert p.read_text() == "first"

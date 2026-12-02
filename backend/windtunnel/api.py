@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .clock import US, now_us
 from .config import AP_ADDRESS
-from .export import FrameWriter, export_channels, file_name, preview, write_csv
+from .export import FrameWriter, export_channels, file_name, free_path, preview, write_csv
 from .formula import FormulaError
 from .nodes import TEMPLATES, NodeError
 from .physics import fit_polynomial
@@ -870,7 +870,7 @@ async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
         else:
             m = await c.agent.call("usb.mount", {"device": body.device})
             target_dir = Path(m["mountpoint"])
-        path = target_dir / fname
+        path = free_path(target_dir / fname)
         loop = asyncio.get_running_loop()
 
         def prog(p: float) -> None:
@@ -878,8 +878,9 @@ async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
 
         rows = await asyncio.to_thread(write_csv, fw, t0, t1, path, prog)
         await asyncio.to_thread(os.sync)
-        c.jobs.update(job, 1.0, f"Saved {fname} ({rows} rows)")
-        return {"file": fname, "rows": rows, "download": f"/api/export/download/{fname}" if c.agent.simulated else None,
+        c.jobs.update(job, 1.0, f"Saved {path.name} ({rows} rows)")
+        return {"file": path.name, "rows": rows,
+                "download": f"/api/export/download/{path.name}" if c.agent.simulated else None,
                 "device": body.device}
 
     return c.jobs.start("export", "Export to USB stick", run).as_dict()
