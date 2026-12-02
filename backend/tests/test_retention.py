@@ -18,7 +18,7 @@ def db_bytes(path: Path) -> int:
 
 def test_retention_deletes_only_what_is_needed(tmp_path: Path, monkeypatch):
     path = tmp_path / "wt.db"
-    Database(path)  # creates the schema
+    Database(path).define_channel("pitot.sdp.dp", "dp", "Pa", "node")  # schema and channel 1
     conn = connect(path)
     rnd = random.Random(1)
     day0 = 1_800_000_000 * US
@@ -47,7 +47,7 @@ def test_retention_deletes_only_what_is_needed(tmp_path: Path, monkeypatch):
 def test_retention_skips_protected_oldest_window(tmp_path: Path, monkeypatch):
     """A kept run on the oldest day must not stop retention of newer unprotected days (Codex P2)."""
     path = tmp_path / "wt.db"
-    Database(path)
+    Database(path).define_channel("pitot.sdp.dp", "dp", "Pa", "node")
     conn = connect(path)
     day0 = 1_800_000_000 * US
     conn.execute("INSERT INTO runs(name,t0,t1,keep) VALUES('kept', ?, ?, 1)", (day0, day0 + 3600 * US))
@@ -90,3 +90,15 @@ def test_idle_compaction_keeps_each_seconds_own_status(tmp_path: Path):
     assert w.q.get_nowait() == (1, 10 * US + US // 2, 43.0, 1)
     assert w.q.get_nowait() == (1, 11 * US + US // 2, None, 2)
     assert w.q.empty()
+
+
+def test_data_span_uses_index_seeks(tmp_path: Path):
+    """The storage bounds must not scan the samples table (Codex P2)."""
+    db = Database(tmp_path / "wt.db")
+    a, b = db.define_channel("a", "A", "", "node"), db.define_channel("b", "B", "", "derived")
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,5,1,0),(?,9,1,0),(?,3,1,0),(?,7,1,0)", (a, a, b, b))
+    assert db.data_span() == (3, 9)
+    plan = " ".join(r[-1] for r in db.query(
+        "EXPLAIN QUERY PLAN SELECT (SELECT MIN(t) FROM samples WHERE channel_id=c.id),"
+        " (SELECT MAX(t) FROM samples WHERE channel_id=c.id) FROM channels c"))
+    assert "SCAN samples" not in plan

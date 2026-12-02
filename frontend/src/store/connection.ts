@@ -42,6 +42,9 @@ class Connection {
     if (old) {
       old.onclose = null;
       old.close();
+      // As on any lost connection: close the live blocks, so samples missed while reconnecting
+      // count as uncovered and are fetched from history.
+      seriesStore.connectionLost();
     }
     this.attempt = 0;
     this.connect();

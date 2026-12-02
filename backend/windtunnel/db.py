@@ -163,8 +163,13 @@ class Database:
             conn.close()
 
     def data_span(self) -> tuple[int | None, int | None]:
-        rows = self.query("SELECT MIN(t), MAX(t) FROM samples")
-        return (rows[0][0], rows[0][1]) if rows else (None, None)
+        """First and last sample time. Per channel, so each end is an index seek on (channel_id, t):
+        MIN/MAX over the whole table would scan it while holding the lock."""
+        rows = self.query("SELECT (SELECT MIN(t) FROM samples WHERE channel_id=c.id),"
+                          " (SELECT MAX(t) FROM samples WHERE channel_id=c.id) FROM channels c")
+        firsts = [r[0] for r in rows if r[0] is not None]
+        lasts = [r[1] for r in rows if r[1] is not None]
+        return (min(firsts) if firsts else None, max(lasts) if lasts else None)
 
     def size_bytes(self) -> int:
         total = 0
@@ -297,7 +302,9 @@ class SampleWriter(threading.Thread):
             not_kept = "".join(" AND NOT (t BETWEEN ? AND ?)" for _ in protected)
             kept_args = [x for p in protected for x in p]
             # The oldest sample that may be deleted: protected runs never block retention.
-            row = conn.execute("SELECT MIN(t) FROM samples WHERE 1=1" + not_kept, kept_args).fetchone()
+            # Oldest unprotected sample, per channel (index seeks, not a scan of the table).
+            row = conn.execute("SELECT MIN(f) FROM (SELECT (SELECT t FROM samples WHERE channel_id=c.id" + not_kept
+                               + " ORDER BY t LIMIT 1) AS f FROM channels c)", kept_args).fetchone()
             if not row or row[0] is None:
                 break
             cutoff = row[0] + 86400 * US
