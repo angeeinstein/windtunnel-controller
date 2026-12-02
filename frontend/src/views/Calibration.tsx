@@ -186,6 +186,7 @@ export function CalibrationView() {
               </dl>
             </div>
           </section>
+          <FanPanel />
           <section className="panel">
             <div className="ph">
               <h2>Airspeed controller</h2>
@@ -231,6 +232,264 @@ export function CalibrationView() {
         </div>
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- fan curve and output voltage
+/** The fan as the controller knows it: the curve its feedforward uses (fan % → airspeed) and the
+    correction that makes "x %" give x % of 10 V at the drive's setpoint input. Both are measured
+    once on the tunnel; until then the curve comes from a model. */
+function FanPanel() {
+  const [fan, reload] = useLoad(() => api.get('/api/control/fan'));
+  const curveText = (c: [number, number][]) => c.map(([u, v]) => `${fmt(u, 0)} % → ${fmt(vconv(v), 1)}`).join(' · ');
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Fan</h2>
+      </div>
+      <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {fan ? (
+          <dl className="kv">
+            <dt>Fan curve</dt>
+            <dd>
+              {fan.measured ? `measured ${dateTime(fan.measured / 1e6)}` : 'from the model, not measured on this tunnel yet'}
+              <div className="muted num" style={{ fontSize: 13 }}>
+                {curveText(fan.curve)} {vunit()}
+              </div>
+            </dd>
+            <dt>Output voltage</dt>
+            <dd>
+              {fan.linearisation.length
+                ? `corrected (measured ${fan.linearisation_measured ? dateTime(fan.linearisation_measured / 1e6) : ''}): x % fan power gives x % of 10 V`
+                : 'not corrected: x % fan power is x % PWM duty'}
+            </dd>
+          </dl>
+        ) : (
+          <span className="muted">Loading…</span>
+        )}
+        <div className="muted" style={{ fontSize: 14 }}>
+          Done once on the tunnel, and again after a change to the fan or the drive. The airspeed controller uses the fan curve to know roughly
+          which power gives which speed; measure the output voltage first, if at all.
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            className="btn"
+            onClick={() =>
+              requireAdmin(() => openOverlay((close) => <VoltageWizard close={close} onSaved={reload} />), 'Measuring the output voltage needs the admin PIN.')
+            }
+          >
+            <Icon name="lock" />
+            Measure output voltage
+          </button>
+          <button
+            className="btn"
+            onClick={() => requireAdmin(() => openOverlay((close) => <MeasureFanDialog close={close} onSaved={reload} />), 'Measuring the fan needs the admin PIN.')}
+          >
+            <Icon name="lock" />
+            Measure the fan curve
+          </button>
+          {fan?.measured ? (
+            <button
+              className="btn"
+              onClick={() =>
+                confirmDialog('Use the model’s fan curve?', 'The measured fan curve is replaced by the curve from the model.', 'Use the model’s curve', () =>
+                  adminAction(async () => {
+                    await api.put('/api/control/fan', { body: { points: null } });
+                    reload();
+                    toast('The fan curve is the model’s again');
+                  }, 'Changing the fan curve needs the admin PIN.'),
+                )
+              }
+            >
+              Back to the model’s curve
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Measures the fan curve as a job on the tunnel computer: the fan steps from 10 to 90 % and the
+    settled airspeed of each step is recorded. Nothing changes until "Use this curve". */
+function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => void }) {
+  const jobs = useLive((s) => s.jobs);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const job = jobId ? jobs[jobId] : null;
+  const points = job?.state === 'done' ? ((job.result as { points: [number, number][] }).points ?? []) : [];
+  const start = () =>
+    adminAction(async () => {
+      const j = await api.post('/api/control/fan/measure');
+      useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
+      setJobId(j.id);
+    }, 'Measuring the fan needs the admin PIN.');
+  const use = () =>
+    adminAction(async () => {
+      await api.put('/api/control/fan', { body: { points } });
+      setSaved(true);
+      close();
+      onSaved();
+      toast('The airspeed controller now uses the measured fan curve');
+    }, 'Changing the fan curve needs the admin PIN.');
+  const dismiss = useDismiss(close);
+  return (
+    <Modal
+      title="Measure the fan curve"
+      close={close}
+      unsaved={points.length && !saved ? 'Discard the measured fan curve?' : null}
+      footer={
+        <>
+          <button className="btn" onClick={dismiss}>
+            {points.length ? 'Discard' : 'Close'}
+          </button>
+          {points.length ? (
+            <button className="btn pri" onClick={use}>
+              Use this curve
+            </button>
+          ) : (
+            <button className="btn pri" onClick={start} disabled={job?.state === 'running'}>
+              <Icon name="play" />
+              {job ? 'Measure again' : 'Start'}
+            </button>
+          )}
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <p style={{ margin: 0 }}>
+          The fan runs at 10, 20 … 90 % in turn. At each step the tunnel computer waits until the airspeed has settled and averages it for 3 s. This takes
+          about 2–4 minutes. The test section must be empty or hold a model that may see full speed; STOP ends the measurement at any time.
+        </p>
+        {job ? (
+          <div>
+            <div className={`bar ${job.state === 'running' && !job.progress ? 'ind' : ''}`}>
+              <i style={{ width: `${Math.round((job.progress ?? 0) * 100)}%` }} />
+            </div>
+            <div className="muted" style={{ fontSize: 14, marginTop: 6 }} role="status">
+              {job.state === 'failed' ? <span className="err-text">{job.error}</span> : (job.log[job.log.length - 1] ?? 'Starting…')}
+            </div>
+          </div>
+        ) : null}
+        {points.length ? (
+          <table className="t">
+            <thead>
+              <tr>
+                <th className="r">Fan power</th>
+                <th className="r">Airspeed</th>
+              </tr>
+            </thead>
+            <tbody>
+              {points.map(([u, v]) => (
+                <tr key={u}>
+                  <td className="r num">{fmt(u, 0)} %</td>
+                  <td className="r num">{speed(v, 2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+/** The output voltage at the drive's setpoint input (the BNC socket), measured with a multimeter
+    at a few fan powers: from it the PWM is corrected so that x % gives x % of 10 V. */
+function VoltageWizard({ close, onSaved }: { close: Close; onSaved: () => void }) {
+  const [pts, setPts] = useState<[number, number][]>([]);
+  const output = useLive((s) => s.control?.output ?? 0);
+  const mode = useLive((s) => s.control?.mode ?? 'stopped');
+  const program = useLive((s) => s.sequence?.name ?? null);
+  const save = (points: [number, number][] | null) =>
+    adminAction(async () => {
+      await api.put('/api/control/linearisation', { body: { points } });
+      fanAt(0);
+      close();
+      onSaved();
+      toast(points ? 'Output voltage corrected' : 'Output voltage correction removed');
+    }, 'Changing the output voltage needs the admin PIN.');
+  const dismiss = useDismiss(close);
+  const add = (u: number) =>
+    keypad({
+      title: `Voltage at ${fmt(u, 0)} % fan power`,
+      unit: 'V',
+      value: null,
+      min: 0,
+      max: 10.5,
+      dig: 2,
+      hint: 'Read the multimeter at the setpoint input (BNC) of the drive cabinet.',
+      onOk: (v) => setPts((p) => [...p.filter(([x]) => x !== u), [u, v] as [number, number]].sort((a, b) => a[0] - b[0])),
+    });
+  return (
+    <Modal
+      title="Measure the output voltage"
+      close={close}
+      unsaved={discardPoints(pts.length)}
+      footer={
+        <>
+          <button className="btn" onClick={dismiss}>
+            Cancel
+          </button>
+          <button className="btn" onClick={() => confirmDialog('Remove the correction?', 'Fan power then drives the PWM duty directly again.', 'Remove', () => save(null))}>
+            Remove correction
+          </button>
+          <button className="btn pri" disabled={pts.length < 2} onClick={() => save(pts)}>
+            Save correction
+          </button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <p style={{ margin: 0 }}>
+          Connect a multimeter to the setpoint input (BNC) of the drive cabinet. Set a fan power with the buttons, read the voltage and enter it. Two
+          points are enough; four over the range are better. The fan runs while you measure.
+        </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {[20, 40, 60, 80].map((u) => (
+            <button key={u} className={`btn sm ${mode === 'manual' && Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => fanAt(u)}>
+              Fan {u} %
+            </button>
+          ))}
+          <button className="btn sm" onClick={() => fanAt(0)}>
+            Stop
+          </button>
+          <span className="muted num" style={{ fontSize: 14 }}>
+            now {fmt(output, 0)} %
+          </span>
+        </div>
+        <button className="btn pri" disabled={mode !== 'manual' || output < 1} onClick={() => add(Math.round(output))}>
+          <Icon name="plus" />
+          Enter the voltage at {fmt(output, 0)} %
+        </button>
+        {pts.length ? (
+          <table className="t">
+            <thead>
+              <tr>
+                <th className="r">Fan power</th>
+                <th className="r">Voltage</th>
+                <th className="r">Should be</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {pts.map(([u, v]) => (
+                <tr key={u}>
+                  <td className="r num">{fmt(u, 0)} %</td>
+                  <td className="r num">{fmt(v, 2)} V</td>
+                  <td className="r num">{fmt(u / 10, 2)} V</td>
+                  <td className="r">
+                    <button className="btn sm" aria-label={`Remove ${u} %`} onClick={() => setPts((p) => p.filter(([x]) => x !== u))}>
+                      <Icon name="trash" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+      </div>
+    </Modal>
   );
 }
 

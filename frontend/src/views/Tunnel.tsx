@@ -100,12 +100,25 @@ function FanControl() {
     else sendTimer.current = window.setTimeout(go, wait);
   };
   /** Stored target (REST also saves it as the last value). */
+  // A value dragged on the slider is stored 0.4 s later: Start sends one still waiting first, so
+  // the fan always goes to the value shown.
+  const pendingSave = useRef<(() => Promise<unknown>) | null>(null);
   const save = (si: number, delay = 0) => {
     window.clearTimeout(saveTimer.current);
-    const put = () =>
-      void api.put('/api/control/target', { body: air ? { airspeed: si } : { fan: si } }).then((c) => setLive({ control: c }), fail);
-    if (delay) saveTimer.current = window.setTimeout(put, delay);
-    else put();
+    const put = () => {
+      pendingSave.current = null;
+      return api.put('/api/control/target', { body: air ? { airspeed: si } : { fan: si } }).then((c) => setLive({ control: c }), fail);
+    };
+    if (delay) {
+      pendingSave.current = put;
+      saveTimer.current = window.setTimeout(() => void put(), delay);
+    } else void put();
+  };
+  const flushSave = async () => {
+    const put = pendingSave.current;
+    if (!put) return;
+    window.clearTimeout(saveTimer.current);
+    await put();
   };
   /** m/s (or %) within the limits, from m/s (or %). */
   const clampSi = (si: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, si)) * 100) / 100 : Math.round(Math.min(100, Math.max(0, si))));
@@ -238,10 +251,12 @@ function FanControl() {
             disabled={running || !!control.hold || !online}
             title={control.hold ? `${control.hold}…` : undefined}
             onClick={() =>
-              void api.post('/api/control/start', { body: { mode } }).then((c) => {
-                setLive({ control: c });
-                toast(air ? 'Airspeed control started' : 'Fan started (manual power)');
-              }, fail)
+              void flushSave()
+                .then(() => api.post('/api/control/start', { body: { mode } }))
+                .then((c) => {
+                  setLive({ control: c });
+                  toast(air ? 'Airspeed control started' : 'Fan started (manual power)');
+                }, fail)
             }
           >
             <Icon name="play" />

@@ -107,6 +107,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/control/fan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fan Info */
+        get: operations["fan_info_api_control_fan_get"];
+        /** Put Fan Curve */
+        put: operations["put_fan_curve_api_control_fan_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/control/fan/measure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fan Measure
+         * @description Measure the fan curve (a job): the fan steps from 10 to 90 % and the settled airspeed of
+         *     each step is recorded. Nothing is changed until the result is saved (PUT /control/fan).
+         */
+        post: operations["fan_measure_api_control_fan_measure_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/control/linearisation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Linearisation */
+        put: operations["put_linearisation_api_control_linearisation_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/channels": {
         parameters: {
             query?: never;
@@ -963,6 +1019,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/export/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Download
+         * @description The export as a download to the device that asks (a laptop or phone on the Wi-Fi). The
+         *     CSV is written while it is sent, so nothing is stored on the Pi.
+         */
+        get: operations["export_download_api_export_download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/export": {
         parameters: {
             query?: never;
@@ -974,23 +1051,6 @@ export interface paths {
         put?: never;
         /** Export */
         post: operations["export_api_export_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/export/download/{name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Export Download */
-        get: operations["export_download_api_export_download__name__get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1277,8 +1337,22 @@ export interface components {
              * @enum {string}
              */
             decimal?: "." | ",";
+            /**
+             * Layout
+             * @default frames
+             * @enum {string}
+             */
+            layout?: "frames" | "samples";
             /** Device */
             device?: string | null;
+        };
+        /** FanCurveBody */
+        FanCurveBody: {
+            /** Points */
+            points?: [
+                number,
+                number
+            ][] | null;
         };
         /** FlashBody */
         FlashBody: {
@@ -1329,6 +1403,14 @@ export interface components {
              * @default 10
              */
             seconds?: number;
+        };
+        /** LinearisationBody */
+        LinearisationBody: {
+            /** Points */
+            points?: [
+                number,
+                number
+            ][] | null;
         };
         /** ModeBody */
         ModeBody: {
@@ -1637,6 +1719,120 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ControllerBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fan_info_api_control_fan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    put_fan_curve_api_control_fan_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FanCurveBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fan_measure_api_control_fan_measure_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    put_linearisation_api_control_linearisation_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinearisationBody"];
             };
         };
         responses: {
@@ -3394,6 +3590,46 @@ export interface operations {
             };
         };
     };
+    export_download_api_export_download_get: {
+        parameters: {
+            query?: {
+                run_id?: number | null;
+                t0?: number | null;
+                t1?: number | null;
+                last_minutes?: number | null;
+                everything?: boolean;
+                include_raw?: boolean;
+                iso_time?: boolean;
+                decimal?: "." | ",";
+                layout?: "frames" | "samples";
+                device?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_api_export_post: {
         parameters: {
             query?: never;
@@ -3416,37 +3652,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_download_api_export_download__name__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

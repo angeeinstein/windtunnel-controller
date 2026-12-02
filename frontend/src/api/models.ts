@@ -385,3 +385,14 @@ export interface PinInfo {
   /** the PIN itself, only in a demo while it is still the demo PIN */
   demo_pin: string | null;
 }
+
+/** GET /api/control/fan: the fan curve the feedforward uses and the output linearisation. */
+export interface FanInfo {
+  /** [fan %, settled airspeed m/s] */
+  curve: [number, number][];
+  /** µs when the curve was measured on the tunnel; null: the model's curve */
+  measured: number | null;
+  /** [% of 10 V, PWM duty %]; empty: duty = fan power */
+  linearisation: [number, number][];
+  linearisation_measured: number | null;
+}
