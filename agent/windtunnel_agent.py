@@ -461,6 +461,11 @@ def job_log_text(job_id, offset):
             file.seek(offset)
             data = file.read(LOG_CHUNK)
             position = file.tell()
+            # A full chunk ends at its last line break, so no line (and no UTF-8 character) is
+            # cut in two; the rest comes with the next read.
+            if len(data) == LOG_CHUNK and b"\n" in data:
+                cut = data.rindex(b"\n") + 1
+                data, position = data[:cut], offset + cut
     except OSError:
         raise Refused("unknown job", "not_found") from None
     return data.decode("utf-8", "replace"), position

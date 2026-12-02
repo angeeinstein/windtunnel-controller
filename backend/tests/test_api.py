@@ -737,6 +737,28 @@ def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
     asyncio.run(main())
 
 
+def test_a_finished_job_s_long_log_is_read_to_its_end():
+    """The agent sends a log in chunks; a job already over is read to the last line, where the
+    error usually is."""
+    import asyncio
+
+    from windtunnel.system import follow_agent_job
+
+    text = "".join(f"line {i}\n" for i in range(100)) + "Error: the last line\n"
+
+    class Agent:
+        async def call(self, action: str, args: dict) -> dict:
+            if action == "job.log":
+                start = args["offset"]
+                chunk = text[start:start + 64]  # small chunks, as LOG_CHUNK is for big logs
+                return {"text": chunk, "offset": start + len(chunk)}
+            return {"state": "failed", "exit": 2}
+
+    lines: list[str] = []
+    code = asyncio.run(follow_agent_job(Agent(), "j", lines.append, poll=0))
+    assert code == 2 and lines[-1] == "Error: the last line" and len(lines) == 101
+
+
 def test_the_fan_waits_at_startup_until_a_running_update_is_known(tmp_path):
     """The agent may answer late after a restart: the fan cannot start before the backend knows
     whether an update still runs (else it could start in the middle of one)."""
