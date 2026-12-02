@@ -1,17 +1,23 @@
 # 7. Status of the rewrite and on-site checklist
 
-State: first complete version of every part (backend, frontend, firmware, deployment). Everything
-that can be tested without the tunnel hardware has been tested. **Nothing has run on the Pi,
-on a real ESP32 or on the tunnel yet.**
+State: first complete version of every part (backend, frontend, firmware, deployment), merged
+into `main` (pull request #1) after about 35 Codex review rounds and one review by separate
+reviewers per area. Everything that can be tested without the tunnel hardware has been tested.
+**Nothing has run on the Pi, on a real ESP32 or on the tunnel yet.**
+
+* Node firmware **1.0.0 is released** (GitHub release `fw-v1.0.0`, made on the Releases page);
+  the Pi's download script fetched and verified it.
+* The first real install, the **demo profile in a Proxmox container**, is being tried
+  (2026-12-02). Before that the installer had only run as dry runs.
 
 ## What is tested
 
 | Part | How |
 |---|---|
-| Backend | 26 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, and a full end-to-end run in demo mode with simulated nodes. ruff clean. |
+| Backend | 84 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, and a full end-to-end run in demo mode with simulated nodes. ruff clean. |
 | Frontend | eslint + `tsc` + Vite build clean. Every screen and the main flows were clicked through in headless Chromium against the demo backend at 1920×1080 and 400×860: airspeed/fan control, slider live update, keypad, STOP, plots (pan/zoom/readout), runs, USB export (simulated), PIN, node configure/adopt/flash/OTA (simulated), sequences, formulas, calibration, theme/units. 1 h of 100 Hz data in two plots draws at about 20 ms per frame with 4× CPU slowdown. |
-| Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (57 % of an OTA slot). 1332 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
-| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 24 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
+| Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (57 % of an OTA slot). 1353 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
+| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 25 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
 
 ## On-site checklist (first install)
 
@@ -32,3 +38,7 @@ on a real ESP32 or on the tunnel yet.**
 * Statistics for older history ranges come from stored bucket means (marked "≈" in the UI).
 * CBOR and the `stepper` / `uart_lines` drivers are not implemented in the firmware yet.
 * Test matrix (airspeed × AoA) is a placeholder, as agreed.
+* Outputs on a node (`gpio_out`, e.g. a relay for a light) work in the firmware, and the
+  backend can send them a value, but nothing in the UI or the API switches them yet. Idea
+  for later: a switch per output on the Nodes or Tunnel screen. For a light, the output's
+  failsafe should be "hold", not "off".
