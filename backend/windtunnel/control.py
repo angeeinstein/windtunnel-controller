@@ -243,6 +243,7 @@ class ControlService:
         self.reversed_for = 0.0  # how long the airspeed has read clearly negative in airspeed mode
         self.hold: str | None = None  # e.g. "Zeroing": the fan must not start while still air is measured
         self.on_stop: list[Any] = []
+        self.on_start: list[Any] = []  # called before the fan starts (the recorder leaves idle compaction)
         self.sd = SdNotify()
         self.fan.safe_off()
         store.define(Channel("fan.output", "Fan output", "%", 1, "system", "Control", color="--fan", max_age_ms=500,
@@ -279,6 +280,8 @@ class ControlService:
         if mode == "airspeed" and (self.airspeed_now() or 0.0) < REVERSED_MS:
             raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
         self.reversed_for = 0.0
+        for fn in self.on_start:
+            fn()
         prev = self.mode
         self.mode = mode
         self.alarm = None

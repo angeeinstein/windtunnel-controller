@@ -32,6 +32,9 @@ class Recorder:
         self.active_since = monotonic()
         store.subscribe(self._on)
         store.on_channel(self._on_channel)
+        # Full rate from the first sample of a run or a fan start, not from the next check.
+        control.on_start.append(self.wake)
+        runs.on_start.append(self.wake)
         for ch in store.channels.values():
             self._on_channel(ch)
 
@@ -44,6 +47,12 @@ class Recorder:
         cid = self.db.channel_id(ch.key, ch.label, ch.unit, ch.kind, ch.meta())
         for t, v, st in samples:
             self.writer.put(cid, t, v, st)
+
+    def wake(self) -> None:
+        self.active_since = monotonic()
+        if self.writer.idle:
+            self.writer.idle = False
+            self.db.event("recorder.idle_compaction", {"on": False})
 
     def update_idle(self) -> None:
         busy = self.control.mode != "stopped" or self.runs.open_run() is not None or self.sequences.active is not None
@@ -65,6 +74,7 @@ class RunService:
     def __init__(self, db: Database, constants: Callable[[], dict]) -> None:
         self.db = db
         self.constants = constants
+        self.on_start: list[Callable[[], None]] = []  # called before a run starts
 
     @staticmethod
     def _row(r: Any) -> dict:
@@ -86,6 +96,8 @@ class RunService:
 
     def start(self, name: str, notes: str = "", meta: dict | None = None) -> dict:
         self.end()
+        for fn in self.on_start:
+            fn()
         meta = {"constants": self.constants(), **(meta or {})}
         cur = self.db.execute("INSERT INTO runs(name,notes,t0,meta) VALUES(?,?,?,?)", (name, notes, now_us(), json.dumps(meta)))
         self.db.event("run.started", {"id": cur.lastrowid, "name": name})

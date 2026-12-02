@@ -200,3 +200,19 @@ def test_open_window_is_written_when_recording_becomes_active(tmp_path: Path):
     w.idle = True
     w.put(1, 20 * US, 1.0, 0)
     assert w.q.empty()  # nothing old left over to emit
+
+
+def test_starting_a_run_or_the_fan_ends_compaction_at_once(tmp_path: Path):
+    """The first second of a run is recorded at full rate (Codex P2)."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    core.writer.idle = True
+    core.runs.start("r")
+    assert core.writer.idle is False
+    core.runs.end()
+    core.writer.idle = True
+    core.control.start("manual")
+    assert core.writer.idle is False
+    core.control.stop()
