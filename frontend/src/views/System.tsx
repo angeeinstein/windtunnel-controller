@@ -7,7 +7,7 @@ import { uplinkName } from '../ui/uplink';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { setLive, useLive } from '../store/live';
-import { adminAction, confirmDialog, keypad, lockAdmin, requireAdmin } from '../ui/dialogs';
+import { adminAction, changePin, confirmDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, type Close } from '../ui/overlay-store';
 
@@ -625,35 +625,7 @@ function AdminPanel() {
             Unlock admin
           </button>
         )}
-        <button
-          className="btn"
-          onClick={() =>
-            requireAdmin(
-              () =>
-                keypad({
-                  title: 'New admin PIN',
-                  unit: '',
-                  value: null,
-                  min: 0,
-                  max: 99999999,
-                  dig: 0,
-                  hint: '4 to 8 digits. Write it down for the person responsible for the tunnel.',
-                  onOk: (v) => {
-                    const pin = String(Math.round(v));
-                    if (pin.length < 4) {
-                      toast('The PIN needs at least 4 digits (leading zeros are not kept)', 'err');
-                      return;
-                    }
-                    adminAction(async () => {
-                      await api.put('/api/auth/pin', { body: { pin } });
-                      toast('PIN changed');
-                    }, 'Changing the PIN needs the admin PIN.');
-                  },
-                }),
-              'Changing the PIN needs the admin PIN.',
-            )
-          }
-        >
+        <button className="btn" onClick={changePin}>
           <Icon name="lock" />
           Change PIN
         </button>
