@@ -10,7 +10,6 @@
 #include "node_status.hpp"
 #include "registry.hpp"
 #include "sampler.hpp"
-#include "store.hpp"
 #include "tasks.hpp"
 
 namespace wt::components {
@@ -141,10 +140,7 @@ void apply(const NodeConfig& cfg) {
     Status s = c->drv->start();
     if (!s.ok()) ESP_LOGW(TAG, "%s: start: %s", c->cfg.id.c_str(), s.msg.c_str());
   }
-  std::vector<std::string> ids;
-  for (const auto& cc : cfg.components) ids.push_back(cc.id);
   xSemaphoreGive(g_lock);
-  store::keep_offsets_of(ids);
   ESP_LOGI(TAG, "%u component(s) running", unsigned(cfg.components.size()));
   status::mark_dirty();
 }

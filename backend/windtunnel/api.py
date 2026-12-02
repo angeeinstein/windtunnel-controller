@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import math
 import os
 import shutil
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -321,21 +319,14 @@ def _require_still(c: Core) -> None:
         raise fail(409, "flow", "There is still flow in the tunnel. Wait until the air is still.")
 
 
-@contextlib.asynccontextmanager
-async def _still_air(c: Core, what: str) -> AsyncIterator[None]:
-    """Check for still air and keep the fan from starting until the block is done."""
+async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
+    """Hold the fan off while still-air readings are taken; the readings are the last `seconds`."""
     _require_still(c)
     c.control.hold = what
     try:
-        yield
+        await asyncio.sleep(seconds)
     finally:
         c.control.hold = None
-
-
-async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
-    """Hold the fan off while still-air readings are taken; the readings are the last `seconds`."""
-    async with _still_air(c, what):
-        await asyncio.sleep(seconds)
     # Belt and braces: the hold blocks starts, but a stop/start from elsewhere must not slip through.
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "The fan was started during the measurement. Nothing was saved.")
@@ -536,12 +527,7 @@ class ActionBody(BaseModel):
 
 @router.post("/nodes/{device_id}/action")
 async def node_action(device_id: str, body: ActionBody, c: Core = Depends(core)) -> dict:
-    spec = c.hub.action_spec(device_id, body.component, body.action) or {}
-    if not spec.get("still_air"):  # e.g. an I2C scan
-        return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=45))
-    # Zero/tare on the node: the same interlock as the calibration screen (driver flag still_air).
-    async with _still_air(c, f"{body.action.replace('_', ' ').capitalize()} on {body.component}"):
-        return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=45))
+    return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=45))
 
 
 class AdoptBody(BaseModel):

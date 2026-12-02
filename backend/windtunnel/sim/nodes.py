@@ -46,7 +46,6 @@ class SimNode:
         self.adopted = False
         self.fw = FW_VERSION
         self.boot = time.time()
-        self.offsets: dict[str, float] = {}
         self.servo = {"angle": None, "target": None, "lease": 0.0}
         self.stop = asyncio.Event()
         self.reboot = asyncio.Event()
@@ -139,14 +138,9 @@ class SimNode:
         elif op == "catalog.get":
             await reply(result={"hash": CATALOG_HASH, "drivers": CATALOG})
         elif op == "component.action":
-            comp, action = args.get("component"), args.get("action")
-            if action == "zero":
-                s, _ = self.plant.sdp_reading()
-                self.offsets[comp] = s
-                await reply(result={"offset": s})
-            elif action == "tare":
-                await reply(result={"offset": self.plant.cell_raw().get(comp)})
-                self.offsets[comp] = self.plant.cell_raw().get(comp, 0.0)
+            action = args.get("action")
+            if action == "scan":  # i2c_bus: the SDP811 answers at 0x26
+                await reply(result={"addresses": [38]})
             else:
                 await reply(False, code="unsupported", text=f"action {action}")
         elif op == "node.identify":
@@ -226,12 +220,12 @@ class SimNode:
         out: list[tuple[str, float | None]] = []
         for c in self.components("sdp8xx"):
             s, t = self.plant.sdp_reading()
-            out += [(f"{c['id']}.dp", s - self.offsets.get(c["id"], 0.0)), (f"{c['id']}.temp", t)]
+            out += [(f"{c['id']}.dp", s), (f"{c['id']}.temp", t)]
         raw = self.plant.cell_raw() if self.components("hx711") else {}
         for c in self.components("hx711"):
             key = c["id"]
             val = raw.get(key)
-            out.append((f"{key}.raw", None if val is None else val - self.offsets.get(key, 0.0)))
+            out.append((f"{key}.raw", val))
         for c in self.components("servo_pwm"):
             self.step_servo(c)
             out.append((f"{c['id']}.angle_cmd", self.servo["angle"]))

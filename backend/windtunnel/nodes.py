@@ -312,18 +312,6 @@ class NodeHub:
                 samples.append((t0 + int(dt), None if v is None else float(v), int(st)))
             self.store.add(key, samples)
 
-    def action_spec(self, device_id: str, component: str, action: str) -> dict | None:
-        """The catalogue entry of a component's action (its args, help, still_air flag)."""
-        row = self.node_rows().get(device_id)
-        if not row:
-            return None
-        comp = next((c for c in (row.get("config") or {}).get("components", []) if c.get("id") == component), None)
-        if not comp:
-            return None
-        drv = next((d for d in self.catalog_cache.get(row.get("catalog_hash") or "", [])
-                    if d.get("driver") == comp.get("driver")), None)
-        return next((a for a in (drv or {}).get("actions", []) if a.get("name") == action), None)
-
     def _define_channels(self, device_id: str) -> None:
         row = self.node_rows().get(device_id)
         if not row:

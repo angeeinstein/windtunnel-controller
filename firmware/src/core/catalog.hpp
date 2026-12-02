@@ -46,9 +46,6 @@ struct ActionSpec {
   std::string name;
   std::vector<ParamSpec> args;
   std::string help;
-  // Changes the measurement's zero (zero, tare): the server only runs it with the fan stopped
-  // and still air, and keeps the fan from starting meanwhile.
-  bool still_air = false;
 };
 
 struct UsesSpec {

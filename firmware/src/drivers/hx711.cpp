@@ -14,7 +14,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "store.hpp"
 #include "tasks.hpp"
 
 namespace wt {
@@ -34,7 +33,6 @@ class Hx711 : public Driver {
     avg_ = cfg.params.integer("avg");
     rate_hz_ = cfg.params.integer("rate_hz");
     timeout_ms_ = std::max(100, 3000 / rate_hz_);
-    offset_ = store::offset(id_, "tare", 0.0f);
 
     gpio_config_t out = {};
     out.pin_bit_mask = 1ULL << sck_;
@@ -97,28 +95,6 @@ class Hx711 : public Driver {
     report_stopped();
   }
 
-  Status action(const std::string& name, const Params& args, cJSON* result) override {
-    if (name == "tare_clear") {
-      offset_ = 0;
-      store::set_offset(id_, "tare", NAN);
-      cJSON_AddNumberToObject(result, "offset", 0);
-      return Status::Ok();
-    }
-    if (name != "tare") return Driver::action(name, args, result);
-    int n = args.integer("samples");
-    double mean = 0;
-    if (!tare_.collect(n, static_cast<uint32_t>(n * 2000 / rate_hz_ + 1000), &mean))
-      return Status::Error(err::kHwError, "not enough conversions from the HX711 for a tare");
-    offset_ = static_cast<float>(std::round(mean));
-    Status s = store::set_offset(id_, "tare", offset_);
-    if (!s.ok()) return s;
-    cJSON_AddNumberToObject(result, "offset", offset_);
-    cJSON_AddStringToObject(result, "unit", "counts");
-    return Status::Ok();
-  }
-
-  void add_status(cJSON* o) const override { cJSON_AddNumberToObject(o, "tare_offset", offset_); }
-
  private:
   static void IRAM_ATTR isr(void* arg) {
     auto* self = static_cast<Hx711*>(arg);
@@ -166,12 +142,12 @@ class Hx711 : public Driver {
       return;
     }
     report_ok();
-    tare_.feed(raw);
     sum_ += raw;
     ts_sum_ += double(ts);
     saturated_ = saturated_ || hx711_saturated(raw);
     if (++count_ < avg_) return;
-    float v = static_cast<float>(sum_ / count_ - offset_);
+    // Raw counts: tare and scale are calibration data on the server (one place, versioned).
+    float v = static_cast<float>(sum_ / count_);
     push(raw_, {static_cast<int64_t>(ts_sum_ / count_), v, saturated_ ? uint8_t(kStSaturated) : uint8_t(kStOk)});
     reset_avg();
   }
@@ -214,14 +190,12 @@ class Hx711 : public Driver {
 
   gpio_num_t dout_ = GPIO_NUM_NC, sck_ = GPIO_NUM_NC;
   int gain_pulses_ = 1, avg_ = 1, rate_hz_ = 10, timeout_ms_ = 300;
-  float offset_ = 0;
   SampleRing* raw_ = nullptr;
   bool isr_added_ = false;
   volatile bool stop_ = false;
   TaskHandle_t task_ = nullptr;
   SemaphoreHandle_t exited_ = nullptr;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
-  SampleCollector tare_;
   // acquisition-task state
   bool discard_ = true, saturated_ = false;
   int count_ = 0;

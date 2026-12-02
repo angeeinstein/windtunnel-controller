@@ -56,7 +56,7 @@ ESP-IDF package that `pio run` installs; set `CJSON_DIR` to use another copy.
 
 | Partition | Type | Offset | Size | Content |
 |---|---|---|---|---|
-| `nvs` | data/nvs | 0x9000 | 24 KiB | Config, tare/zero offsets |
+| `nvs` | data/nvs | 0x9000 | 24 KiB | Config |
 | `otadata` | data/ota | 0xF000 | 8 KiB | Active slot |
 | `phy_init` | data/phy | 0x11000 | 4 KiB | RF calibration |
 | `ota_0` | app | 0x20000 | 1.75 MiB | Firmware slot A |
@@ -231,9 +231,9 @@ Sent every 5 s and within 250 ms of a change, during a session:
  "rssi":-55,"time_synced":true,"time_source":"sntp","time_offset_us":-1200,
  "config_hash":"sha256:…","adopted":true,"ota":"valid","problem":false,
  "components":{
-   "drag":{"driver":"hx711","state":"ok","rates":{"raw":0.625},"tare_offset":81234},
+   "drag":{"driver":"hx711","state":"ok","rates":{"raw":0.625}},
    "aoa":{"driver":"servo_pwm","state":"failsafe","lease":"failsafe","driving":true,"angle":7.5,"target":7.5},
-   "pitot":{"driver":"sdp8xx","state":"error","error":"no valid reading from the sensor at 0x26 (ESP_FAIL)","zero_offset":0}}}
+   "pitot":{"driver":"sdp8xx","state":"error","error":"no valid reading from the sensor at 0x26 (ESP_FAIL)"}}}
 ```
 
 Component `state`: `ok`, `error` (with `error`), `stopped`, `failsafe`
@@ -302,9 +302,7 @@ Shape as in the spec, plus:
   strings), `string` (with `max_len`); `int`/`float` always have `min`, `max`;
 * output channels (`dir: "out"`) have no `nominal_rate_hz`; for inputs it is
   the rate with default params;
-* `actions[].args` use the param shape; actions without args have `"args": []`;
-  `"still_air": true` marks an action that changes the measurement's zero (the server
-  runs it only with the fan stopped and still air);
+* `actions[].args` use the param shape; actions without args have `"args": []`.
 * `catalog_hash` = `"sha256:"` + SHA-256 of the exact `drivers` array bytes as
   sent; treat it as an opaque cache key.
 
@@ -354,11 +352,11 @@ Shape as in the spec, plus:
 | `node.info` | – | `hello` fields (without `t`, `token`) + `uptime_s`, `heap_free`, `heap_min`, `rssi`, `ip`, `ssid`, `server`, `adopted`, `name` (from welcome), `log_level`, `time{source,last_offset_us,last_sync_us,now_us}`, `partitions{running,boot,next_update,ota_state,slot_size}` |
 | `node.reboot` | `{delay_ms=500}` (0–60000) | `{}`, then reboot |
 | `node.identify` | `{seconds=10}` (0–600; 0 stops) | `{}` |
-| `node.factory_reset` | `{keep_provisioning=true}` | `{"kept_provisioning", "rebooting": true}`; erases config and tare/zero offsets (and `prov` if false), then reboots |
+| `node.factory_reset` | `{keep_provisioning=true}` | `{"kept_provisioning", "rebooting": true}`; erases the config (and `prov` if false), then reboots |
 | `config.get` | – | `{"config": {…} \| null, "config_hash": "sha256:…" \| null}` |
 | `config.set` | `{config}` | `{"config_hash", "changed", "warnings": [issues], "components": {status}}`; errors: `invalid_config` with `details` |
 | `catalog.get` | – | `{"catalog_hash", "drivers": […]}` |
-| `component.action` | `{component, action, args}` | driver-specific, e.g. tare `{"offset": 81234, "unit": "counts"}`, scan `{"addresses": [38]}`; unknown component `invalid_args`, unknown action `unsupported` |
+| `component.action` | `{component, action, args}` | driver-specific, e.g. scan `{"addresses": [38]}`; unknown component `invalid_args`, unknown action `unsupported` |
 | `ota.start` | `{url, sha256, size, version}` | see OTA |
 | `wifi.set` | `{ssid, psk, server?}` | `{"revert_after_s": 60}` |
 | `log.level` | `{level}`: `none\|error\|warn\|info\|debug\|verbose` (default `warn`) | `{"level"}` |
@@ -366,9 +364,7 @@ Shape as in the spec, plus:
 Unknown `op` → `unsupported`. While an OTA update runs, `config.set`,
 `component.action`, `ota.start`, `wifi.set`, `node.reboot` and
 `node.factory_reset` answer `busy`. Commands are handled one at a time in
-arrival order; `component.action` with `tare`/`zero` takes as long as the
-samples take (20 HX711 conversions at 10 Hz ≈ 2 s), so give it a timeout of a
-few seconds plus 2× samples/rate.
+arrival order.
 
 ### OTA
 
@@ -419,8 +415,8 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 | Driver | Pins | Params (default) | Channels | Actions |
 |---|---|---|---|---|
 | `i2c_bus` | `sda`, `scl` (io) | `freq_hz` 10k–1M (400000), `pullup` (true) | – | `scan` |
-| `sdp8xx` | – (`uses.bus`) | `address` 37/38 = 0x25/0x26 (37), `rate_hz` 1–500 (100), `averaging` (true) | `dp` Pa, `temp` degC | `zero {samples=50}`, `zero_clear` |
-| `hx711` | `dout` (input), `sck` (output) | `gain` 128/64/32 (128), `avg` 1–64 (1), `rate_hz` 10/80 (10) | `raw` counts | `tare {samples=20}`, `tare_clear` |
+| `sdp8xx` | – (`uses.bus`) | `address` 37/38 = 0x25/0x26 (37), `rate_hz` 1–500 (100), `averaging` (true) | `dp` Pa, `temp` degC | – |
+| `hx711` | `dout` (input), `sck` (output) | `gain` 128/64/32 (128), `avg` 1–64 (1), `rate_hz` 10/80 (10) | `raw` counts | – |
 | `servo_pwm` | `signal` (output) | `min_us`/`max_us` 500–2500 (1000/2000), `min_deg`/`max_deg` ±360 (−45/45), `max_rate_deg_s` 0–1000, 0 = none (30) | out `angle` deg, in `angle_cmd` deg | – |
 | `gpio_in` | `pin` (input) | `pull` none/up/down (none), `invert`, `debounce_ms` 0–1000 (10), `poll_hz` 1–1000 (100), `report_ms` 100–60000 (1000) | `state` 0/1 | – |
 | `gpio_out` | `pin` (output) | `initial` (false), `invert`, `open_drain` | out `state`, in `state_cmd` | – |
@@ -430,21 +426,20 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 Driver behaviour:
 
 * **sdp8xx**: continuous differential-pressure mode (0x3615 with averaging,
-  0x361E without), read every 1/`rate_hz`; `dp` = raw / scale factor − zero
-  offset, `temp` = raw / 200. Read errors give `null` with `st` 2 (timeout) or
+  0x361E without), read every 1/`rate_hz`; `dp` = raw / scale factor, `temp` = raw / 200. Read errors give `null` with `st` 2 (timeout) or
   3 (NACK/CRC); after 10 bad reads the component reports an error and
   restarts the measurement once per second.
 * **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
   module reads as timeout, not 0), 24 bits clocked out with short critical
   sections, gain pulses per `gain`. No data-ready within max(100 ms, 3
   periods) gives `null` with `st` 2 and a component error (after a 1 s
-  start-up grace). `raw` = counts − tare offset; 0x7FFFFF/0x800000 are sent
+  start-up grace). `raw` = counts (the mean of `avg` conversions); 0x7FFFFF/0x800000 are sent
   with `st` 5 (saturated). The first conversion after start is discarded.
 * **adc**: ADC1 oneshot, 12 bit, line-fitting calibration (`default_vref`
   1100 mV when the eFuse has none); a raw value of 4095 is sent with `st` 5.
-* Tare/zero offsets are stored per component id in NVS `nvs`/`wt`/`offsets`
-  and reported in `state`; offsets of components no longer in the config are
-  removed when a config is applied.
+* Nodes report raw values only. Zero, tare and every other calibration are data
+  on the server (versioned, with their measurement points), so there is one
+  place that defines what a raw value means.
 
 ## Not tested here
 

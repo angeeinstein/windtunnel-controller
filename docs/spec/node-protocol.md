@@ -154,14 +154,12 @@ can render forms and buttons generically:
                 "help": "Average N conversions per sample" } ],
   "channels": [ { "name": "raw", "dir": "in", "unit": "counts", "type": "float",
                   "nominal_rate_hz": 10 } ],
-  "actions": [ { "name": "tare", "args": [ { "name": "samples", "type": "int", "default": 20 } ],
-                 "help": "Measure and store the zero offset on the node", "still_air": true } ]
+  "actions": []
 }
 ```
 
-An action with `"still_air": true` changes the measurement's zero (zero, tare, and clearing them).
-The server runs it only with the fan stopped and still air, and keeps the fan from starting until
-the node has answered, as for the zero and tare on the Calibrate screen.
+Actions are maintenance helpers such as the I²C bus `scan`. Nodes never change what their raw
+values mean: zero, tare and every other calibration are data on the server (D30, point 4).
 
 ## Data
 

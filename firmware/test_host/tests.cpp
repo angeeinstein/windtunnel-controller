@@ -188,11 +188,12 @@ static void test_catalog() {
   CHECK_EQ(std::string(cJSON_GetObjectItem(raw, "unit")->valuestring), std::string("counts"));
   CHECK_EQ(std::string(cJSON_GetObjectItem(raw, "type")->valuestring), std::string("float"));
   CHECK_EQ(cJSON_GetObjectItem(raw, "nominal_rate_hz")->valueint, 10);
-  const cJSON* tare = find_by(cJSON_GetObjectItem(hx, "actions"), "name", "tare");
-  const cJSON* samples = find_by(cJSON_GetObjectItem(tare, "args"), "name", "samples");
-  CHECK_EQ(std::string(cJSON_GetObjectItem(samples, "type")->valuestring), std::string("int"));
-  CHECK_EQ(cJSON_GetObjectItem(samples, "default")->valueint, 20);
-  CHECK(cJSON_IsString(cJSON_GetObjectItem(tare, "help")));
+  // Tare and zero are calibration data on the server: the load cell has no actions.
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(hx, "actions")), 0);
+  const cJSON* i2c = find_by(j.p, "driver", "i2c_bus");
+  const cJSON* scan = find_by(cJSON_GetObjectItem(i2c, "actions"), "name", "scan");
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(scan, "args")), 0);
+  CHECK(cJSON_IsString(cJSON_GetObjectItem(scan, "help")));
 
   // servo: output channel has no nominal rate; sdp8xx declares its bus
   const cJSON* servo = find_by(j.p, "driver", "servo_pwm");
@@ -328,17 +329,25 @@ static void test_config_errors() {
 }
 
 static void test_action_args() {
-  const ActionSpec* tare = find_driver("hx711")->action("tare");
+  ParamSpec samples;
+  samples.name = "samples";
+  samples.type = ParamType::Int;
+  samples.min = 1;
+  samples.max = 1000;
+  samples.def = 20;
+  const std::vector<ParamSpec> args = {samples};  // an action with one argument
   Params p;
   std::string err, name;
-  CHECK(parse_params(tare->args, nullptr, &p, &err, &name));
+  CHECK(parse_params(args, nullptr, &p, &err, &name));
   CHECK_EQ(p.integer("samples"), 20);
   Json a(R"({"samples":5})");
-  CHECK(parse_params(tare->args, a.p, &p, &err, &name));
+  CHECK(parse_params(args, a.p, &p, &err, &name));
   CHECK_EQ(p.integer("samples"), 5);
   Json b(R"({"samples":0})");
-  CHECK(!parse_params(tare->args, b.p, &p, &err, &name));
+  CHECK(!parse_params(args, b.p, &p, &err, &name));
   CHECK_EQ(name, std::string("samples"));
+  CHECK(find_driver("i2c_bus")->action("scan") != nullptr);
+  CHECK(find_driver("hx711")->action("tare") == nullptr);
 }
 
 // ---------------------------------------------------------------------------

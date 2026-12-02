@@ -76,8 +76,8 @@ entry is static data, and it is what the node reports to the server.
 | Driver | Channels | Notes |
 |---|---|---|
 | `i2c_bus` | – | `i2c_master` bus: SDA/SCL, frequency. Other components reference it. |
-| `sdp8xx` | `dp` (Pa), `temp` (°C) | Sensirion SDP8xx/3x, continuous mode with averaging. Address 0x25/0x26. Raw Δp only; the pitot calibration is applied on the Pi. Action `zero` stores a zero-flow offset. |
-| `hx711` | `raw` (counts) | Data-ready interrupt, gain 128/64/32, optional averaging. A missing DOUT edge gives a timeout status, not a hang. Action `tare` stores an offset in NVS; the Pi may also tare. |
+| `sdp8xx` | `dp` (Pa), `temp` (°C) | Sensirion SDP8xx/3x, continuous mode with averaging. Address 0x25/0x26. Raw Δp only; zero offset and pitot calibration are applied on the Pi. |
+| `hx711` | `raw` (counts) | Data-ready interrupt, gain 128/64/32, optional averaging. A missing DOUT edge gives a timeout status, not a hang. Raw counts; tare and scale are applied on the Pi. |
 | `servo_pwm` | out `angle`, in `angle_cmd` | LEDC 50 Hz, µs↔deg mapping, limits, rate limit, failsafe |
 | `gpio_in` / `gpio_out` | `state` | Pull-ups, debounce; outputs with failsafe |
 | `adc` | `raw`, `mv` | Oneshot ADC with calibration (`adc_cali`) |
@@ -106,7 +106,7 @@ the legacy firmware.
 
 | Partition | Type | Offset | Size | Purpose |
 |---|---|---|---|---|
-| `nvs` | data/nvs | 0x9000 | 24 KiB | Config, tare offsets, runtime state |
+| `nvs` | data/nvs | 0x9000 | 24 KiB | Config, runtime state |
 | `otadata` | data/ota | 0xF000 | 8 KiB | Active slot selection |
 | `phy_init` | data/phy | 0x11000 | 4 KiB | RF calibration |
 | `ota_0` | app | 0x20000 | 1.75 MiB | Firmware slot A |

@@ -90,19 +90,4 @@ class Driver {
   std::string err_;
 };
 
-// Waits for N samples from an acquisition task (tare / zero actions).
-class SampleCollector {
- public:
-  SampleCollector();
-  ~SampleCollector();
-  // Called by the action handler: collect n samples, wait up to timeout_ms.
-  bool collect(int n, uint32_t timeout_ms, double* mean);
-  // Called by the acquisition task for every valid raw value.
-  void feed(double v);
-
- private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
-};
-
 }  // namespace wt

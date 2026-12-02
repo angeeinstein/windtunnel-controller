@@ -7,7 +7,6 @@
 #include "drivers.hpp"
 #include "esp_rom_sys.h"
 #include "i2c_bus.hpp"
-#include "store.hpp"
 
 namespace wt {
 namespace {
@@ -39,7 +38,6 @@ class Sdp8xx : public Driver {
       dev_ = nullptr;
       return Status::Error(err::kHwError, std::string("cannot add I2C device: ") + esp_err_to_name(e));
     }
-    offset_ = store::offset(id_, "zero", 0.0f);
     double rate = cfg.params.integer("rate_hz");
     dp_ = ctx.add_input("dp", rate);
     temp_ = ctx.add_input("temp", rate);
@@ -87,8 +85,7 @@ class Sdp8xx : public Driver {
     if (st == kStOk) {
       errors_ = 0;
       report_ok();
-      zero_.feed(dp);
-      push(dp_, {now_us, dp - offset_, kStOk});
+      push(dp_, {now_us, dp, kStOk});  // the zero offset is calibration data on the server
       push(temp_, {now_us, t, kStOk});
       return;
     }
@@ -103,29 +100,6 @@ class Sdp8xx : public Driver {
       }
     }
   }
-
-  Status action(const std::string& name, const Params& args, cJSON* result) override {
-    if (name == "zero_clear") {
-      offset_ = 0;
-      store::set_offset(id_, "zero", NAN);
-      cJSON_AddNumberToObject(result, "offset", 0);
-      return Status::Ok();
-    }
-    if (name != "zero") return Driver::action(name, args, result);
-    int n = args.integer("samples");
-    double mean = 0;
-    uint32_t timeout_ms = static_cast<uint32_t>(n * period_us_ / 1000 * 2 + 1000);
-    if (!zero_.collect(n, timeout_ms, &mean))
-      return Status::Error(err::kHwError, "not enough valid readings for the zero offset");
-    offset_ = static_cast<float>(mean);
-    Status s = store::set_offset(id_, "zero", offset_);
-    if (!s.ok()) return s;
-    cJSON_AddNumberToObject(result, "offset", offset_);
-    cJSON_AddStringToObject(result, "unit", "Pa");
-    return Status::Ok();
-  }
-
-  void add_status(cJSON* o) const override { cJSON_AddNumberToObject(o, "zero_offset", offset_); }
 
  private:
   uint16_t addr() const { return address_; }
@@ -148,8 +122,6 @@ class Sdp8xx : public Driver {
   int64_t ready_at_ = 0;
   int64_t last_restart_ = 0;
   int errors_ = 0;
-  float offset_ = 0;
-  SampleCollector zero_;
 };
 
 }  // namespace
