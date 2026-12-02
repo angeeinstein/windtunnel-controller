@@ -76,6 +76,7 @@ class Database:
         self.conn = connect(path)
         migrate(self.conn)
         self.lock = threading.Lock()
+        self._readers = threading.local()  # per-thread read connections, see read()
         self._channel_ids: dict[str, int] = {r["key"]: r["id"] for r in self.conn.execute("SELECT id,key FROM channels")}
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
@@ -85,6 +86,14 @@ class Database:
     def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
         with self.lock:
             return self.conn.execute(sql, tuple(params)).fetchall()
+
+    def read(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+        """A read on this thread's own connection, without the shared lock: for reads that can take
+        long (history over a long range). In WAL mode readers never block the writers."""
+        conn = getattr(self._readers, "conn", None)
+        if conn is None:
+            conn = self._readers.conn = connect(self.path)
+        return conn.execute(sql, tuple(params)).fetchall()
 
     # --- settings -----------------------------------------------------------
     def get_setting(self, key: str, default: Any = None) -> Any:
@@ -121,7 +130,7 @@ class Database:
 
     def channels_with_data(self, t0: int, t1: int) -> list[dict]:
         """Stored channels that have samples between t0 and t1 (one index seek per channel)."""
-        rows = self.query("SELECT key,label,unit,kind FROM channels c WHERE EXISTS"
+        rows = self.read("SELECT key,label,unit,kind FROM channels c WHERE EXISTS"
                           " (SELECT 1 FROM samples s WHERE s.channel_id=c.id AND s.t BETWEEN ? AND ?)", (t0, t1))
         return [dict(r) for r in rows]
 
@@ -145,7 +154,7 @@ class Database:
         if cid is None or t1 <= t0:
             return []
         bucket = max(1, (t1 - t0) // max(1, points))
-        rows = self.query(
+        rows = self.read(
             "SELECT (t / ?) * ? AS b, MIN(v), AVG(v), MAX(v) FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? "
             "AND st IN (0,1) GROUP BY b ORDER BY b", (bucket, bucket, cid, t0, t1))
         return [(r[0] + bucket // 2, r[1], r[2], r[3]) for r in rows]
@@ -168,7 +177,7 @@ class Database:
     def data_span(self) -> tuple[int | None, int | None]:
         """First and last sample time. Per channel, so each end is an index seek on (channel_id, t):
         MIN/MAX over the whole table would scan it while holding the lock."""
-        rows = self.query("SELECT (SELECT MIN(t) FROM samples WHERE channel_id=c.id),"
+        rows = self.read("SELECT (SELECT MIN(t) FROM samples WHERE channel_id=c.id),"
                           " (SELECT MAX(t) FROM samples WHERE channel_id=c.id) FROM channels c")
         firsts = [r[0] for r in rows if r[0] is not None]
         lasts = [r[1] for r in rows if r[1] is not None]

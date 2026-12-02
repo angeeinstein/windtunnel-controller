@@ -216,3 +216,18 @@ def test_starting_a_run_or_the_fan_ends_compaction_at_once(tmp_path: Path):
     core.control.start("manual")
     assert core.writer.idle is False
     core.control.stop()
+
+
+def test_history_does_not_take_the_shared_lock(tmp_path: Path):
+    """Long history reads must not block the event loop's database use (Codex P2)."""
+    import threading
+
+    db = Database(tmp_path / "wt.db")
+    cid = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,1,0)", (cid, 5))
+    result: list = []
+    with db.lock:  # as if the event loop were using the shared connection right now
+        th = threading.Thread(target=lambda: result.append((db.history("airspeed", 0, 10, 10), db.data_span())))
+        th.start()
+        th.join(timeout=5)
+    assert result and result[0][0][0][2] == 1.0 and result[0][1] == (5, 5)
