@@ -163,8 +163,10 @@ class UiHub:
             since = c.sent_t.get(k, now)
             if since > now:  # the clock stepped back: continue from the new "now"
                 since = c.sent_t[k] = now
-            rows = self.core.store.range(k, since + 1, now)
+            # Oldest first, at most 400 per frame: the watermark only moves past what was sent,
+            # so a burst (e.g. 500 Hz with 1 s node batches) continues in the next frame.
+            rows = self.core.store.range(k, since + 1, now)[:400]
             if rows:
                 c.sent_t[k] = rows[-1][0]
-                out[k] = [[t, None if v is None else round(v, 6), st] for t, v, st in rows[-400:]]
+                out[k] = [[t, None if v is None else round(v, 6), st] for t, v, st in rows]
         return out

@@ -209,3 +209,21 @@ def test_last_export_frame_gets_its_own_sequence_step(tmp_path: Path):
     fw = FrameWriter(db, export_channels(db, t0, t0 + US, False), iso_time=False, decimal=".", run_name="")
     steps = [row[3] for row in fw.rows(t0, t0 + US)]
     assert steps == ["1", "2"]
+
+
+def test_live_stream_sends_bursts_completely(tmp_path: Path):
+    """500 samples between two frames: 400 now, the other 100 in the next frame (Codex P2)."""
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+    from windtunnel.ui_hub import Client
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    c = Client(ws=None, token=None)  # type: ignore[arg-type]
+    c.subs = {"airspeed"}
+    t0 = now_us() - 2 * US
+    c.sent_t["airspeed"] = t0
+    core.store.add("airspeed", [(t0 + 1 + i * 1000, float(i), 0) for i in range(500)])
+    first = core.ui._new_samples(c)["airspeed"]
+    second = core.ui._new_samples(c)["airspeed"]
+    assert [r[1] for r in first + second] == [float(i) for i in range(500)]
+    assert core.ui._new_samples(c) == {}
