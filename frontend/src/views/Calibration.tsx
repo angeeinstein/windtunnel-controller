@@ -331,24 +331,28 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
   const job = jobId ? jobs[jobId] : null;
   const running = job?.state === 'running';
   const points = job?.state === 'done' ? ((job.result as { points: [number, number][] }).points ?? []) : [];
-  const runningRef = useRef(running);
-  runningRef.current = running;
-  // Closing the dialog while the fan is being stepped stops the measurement (and the fan).
+  // Closing the dialog while the fan is being stepped stops the measurement (and the fan). The
+  // job is looked up in the store, not in the last render: a start that has just answered may
+  // not be rendered yet.
   const jobRef = useRef(jobId);
-  jobRef.current = jobId;
+  if (jobId) jobRef.current = jobId;
   const pointsRef = useRef(points.length);
   pointsRef.current = points.length;
-  // A start still on its way when the dialog closes is stopped as soon as its job exists.
-  const startingRef = useRef(false);
+  const startingRef = useRef(false); // a start still on its way: stopped as soon as its job exists
   const closedRef = useRef(false);
   const stopMeasurement = () => void api.post('/api/control/stop').then((c) => setLive({ control: c }), () => undefined);
   useEffect(() => {
     closedRef.current = false;
     return () => {
       closedRef.current = true;
-      if (runningRef.current || startingRef.current) stopMeasurement();
-      // a finished result closed with Discard (or after Use) is not offered again
-      else if (jobRef.current && pointsRef.current) settledMeasurements.add(jobRef.current);
+      // StrictMode (development) unmounts and mounts again at once: only act on a real close
+      queueMicrotask(() => {
+        if (!closedRef.current) return;
+        const id = jobRef.current;
+        if (startingRef.current || (id && useLive.getState().jobs[id]?.state === 'running')) stopMeasurement();
+        // a finished result closed with Discard (or after Use) is not offered again
+        else if (id && pointsRef.current) settledMeasurements.add(id);
+      });
     };
   }, []);
   const start = () =>
@@ -357,6 +361,7 @@ function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => voi
       try {
         const j = await api.post('/api/control/fan/measure');
         useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
+        jobRef.current = j.id; // before the render, so a close right now finds it
         if (closedRef.current) {
           settledMeasurements.add(j.id); // closed meanwhile: stop it, and don't offer it again
           stopMeasurement();
@@ -460,7 +465,8 @@ function VoltageWizard({ close, onSaved, corrected }: { close: Close; onSaved: (
   useEffect(
     () => () => {
       // also when a start is still on its way: fanAt(0) counts as a STOP, which that start checks
-      if (startedFan.current) fanAt(0);
+      // A program started from elsewhere meanwhile is not the wizard's to stop.
+      if (startedFan.current && !useLive.getState().sequence) fanAt(0);
     },
     [],
   );
