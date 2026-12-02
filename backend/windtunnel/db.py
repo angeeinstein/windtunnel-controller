@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import heapq
 import json
 import logging
 import math
@@ -206,14 +207,21 @@ class Database:
         ids = {self._channel_ids[k]: k for k in keys if k in self._channel_ids}
         if not ids:
             return []
-        # A dedicated read connection so long exports never hold the shared lock.
+        # A dedicated read connection so long exports never hold the shared lock. One cursor per
+        # channel reads in primary-key order (channel_id, t), and the streams are merged by time:
+        # ORDER BY t over several channels would first sort the whole range in a temporary table
+        # (for "everything", about the size of the database).
         conn = connect(self.path)
         try:
-            marks = ",".join("?" * len(ids))
-            cur = conn.execute(f"SELECT channel_id,t,v,st FROM samples WHERE channel_id IN ({marks}) "
-                               f"AND t BETWEEN ? AND ? ORDER BY t", (*ids.keys(), t0, t1))
-            for cid, t, v, st in cur:
-                yield ids[cid], t, v, st
+            streams = [conn.execute("SELECT t,v,st FROM samples WHERE channel_id=? AND t BETWEEN ? AND ? ORDER BY t",
+                                    (cid, t0, t1)) for cid in ids]
+            def tagged(i: int, cur: sqlite3.Cursor) -> Iterable[tuple[int, int, float | None, int]]:
+                for t, v, st in cur:
+                    yield t, i, v, st
+
+            keys = list(ids.values())
+            for t, i, v, st in heapq.merge(*(tagged(i, cur) for i, cur in enumerate(streams))):
+                yield keys[i], t, v, st
         finally:
             conn.close()
 

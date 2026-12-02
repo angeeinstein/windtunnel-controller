@@ -272,3 +272,17 @@ def test_older_code_refuses_a_newer_database(tmp_path):
     conn.close()
     with pytest.raises(SchemaTooNew, match="newer version"):
         Database(tmp_path / "w.db")
+
+
+def test_samples_of_several_channels_come_merged_by_time(tmp_path):
+    from windtunnel.db import Database
+
+    db = Database(tmp_path / "w.db")
+    a = db.define_channel("a", "A", "", "node")
+    b = db.define_channel("b", "B", "", "node")
+    db.conn.executemany("INSERT INTO samples VALUES(?,?,?,0)",
+                        [(a, t, 1.0) for t in range(0, 100, 3)] + [(b, t, 2.0) for t in range(0, 100, 5)])
+    rows = list(db.samples(["a", "b"], 10, 60))
+    assert len(rows) == 17 + 11
+    assert all(x[1] <= y[1] for x, y in zip(rows, rows[1:], strict=False))
+    assert all((key == "a") == (v == 1.0) for key, _t, v, _st in rows)
