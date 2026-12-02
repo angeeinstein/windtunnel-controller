@@ -27,17 +27,16 @@ their reasons, so they don't get re-litigated later. Newest entries come last.
 | D13 | **UI language: English** only. Number formatting stays configurable. | Simpler, and the master's study group works in English. |
 | D14 | **Nothing from the old runtime state is migrated** (settings, sequences, old DB), **except the airspeed calibration**. That is now documented and versioned in [hardware/airspeed-calibration.md](hardware/airspeed-calibration.md), with the raw data in CSV. | The old settings are easy to recreate. The calibration needs a reference instrument and a tunnel session. |
 | D15 | **Airspeed calibration is configurable data on the Pi**: coefficients, measurement points, date and tubing setup. The default is `Δp = 19.516·s − 0.14052·s²`. Nodes send raw values. A UI wizard redoes the calibration. | There is one source of truth, and recalibrating needs no reflash. |
-| D16 | **Updates: keep the phone-hotspot workflow.** The Pi's built-in WiFi joins the phone hotspot (saved network) for internet. The sensor-node link must therefore not depend on the built-in WiFi. | There is no wired network or reliable signal in the basement. The hotspot workflow has proven convenient. A €10 USB WiFi stick is acceptable if needed. |
+| D16 | **Updates: keep the phone-hotspot workflow** (or USB tethering): the Pi gets internet from the phone only while updating. *The network layout is superseded by D18.* | There is no wired network or reliable signal in the basement. The hotspot workflow has proven convenient. A €10 USB WiFi stick is acceptable if needed. |
 | D17 | **Repository:** keep this repo. The old code moves to `legacy/`, the rewrite is developed on a branch and merged to `main` when it is ready and tested on the tunnel. | The tunnel Pi is offline and only updated on site, so `main` changes don't affect it in the meantime. |
 
-**Proposed for D16 (to confirm):** connect the Pi to the existing tunnel router by
-**Ethernet** (on its own subnet with a fixed IP) for the sensor nodes, and keep
-the built-in WiFi free for the phone hotspot.
+## 2026-12-02 (3): Network, control assumptions, UI targets
 
-* This needs no new hardware, and the update workflow stays the same.
-* The nodes and the hotspot work at the same time, so nodes are no longer disconnected during updates.
-* One detail: the Ethernet profile must be set to `ipv4.never-default` so that the internet route goes through the hotspot and not through the internet-less router.
-* The alternative is the Pi as access point on its built-in WiFi, plus a USB WiFi stick for the hotspot. That removes the router but adds a USB stick.
+| # | Decision | Reason / notes |
+|---|---|---|
+| D18 | **The Pi is the WiFi access point for the tunnel network. The external router is removed.** The built-in WiFi runs the AP, and the Pi has a fixed address on it, so nodes always know where the Pi is. **Internet for updates** comes through a **second interface**: a USB WiFi stick that joins the phone hotspot (a saved network), or USB tethering from the phone. Both are to be supported. This supersedes the network part of D16 and the Ethernet proposal. | One less device, no router admin login to remember, no changing IP addresses. The AP and the internet uplink stay independent, so nodes stay connected during updates. Running AP and client at the same time on the single built-in radio is not reliable, hence the second interface. |
+| D19 | **The airspeed controller must not depend on the drive cabinet's mode or on a tacho signal.** The cabinet is most likely in armature-voltage mode, and the tacho is probably not connected; neither is certain. Design a robust PI(D) with anti-windup and output saturation awareness. Gains and any feedforward are identified on site. | The cabinet's configuration is uncertain. Controller details are a small part of the project and can be tuned at the tunnel. |
+| D20 | **The touchscreen is the primary UI**: 15.6" at 1920×1080, mounted on the tunnel, used like the control cabinet. The UI should be **responsive enough to be usable on a phone or laptop** connected to the Pi's AP, but not optimised for that. | There is no other network in the basement. Remote use is a nice-to-have, which the Pi AP now makes possible. |
 
 ## Facts established
 
@@ -51,14 +50,12 @@ the built-in WiFi free for the phone hotspot.
 
   See [hardware/bill-of-materials.md](hardware/bill-of-materials.md).
 * **Load cells:** cheap generic HX711 boards and load cells from Amazon, in a balance built by another student. It may be replaced in future, so the force path must not hard-code this balance. Generic HX711 boards usually run at **10 SPS** (RATE pin to GND). 80 SPS needs a board modification.
-* **The tunnel saturates at about 85 % fan power, at about 20 m/s** (from the calibration data). The cause is not yet known: current limit, armature voltage, or the 0–10 V module reaching 10 V early.
+* **The tunnel saturates at about 85 % fan power, at about 20 m/s** (from the calibration data). The cause is not yet known: current limit, armature voltage, or the 0–10 V module reaching 10 V early. The fan-power axis went through the uncalibrated PWM→0‑10 V module, so treat power-related numbers as rough.
+* **Calibration reference:** a separate handheld PCE-PDA instrument (in Pa) with its own Prandtl tube, placed next to the tunnel's Prandtl tube. It did not share the same tube.
 
 ## Open (still to decide or find out)
 
 | Topic | Options / what is needed |
 |---|---|
-| Node link | Confirm the proposal for D16: Ethernet to the router (recommended), or Pi AP plus a USB WiFi stick. ESP-NOW through a gateway stays possible behind the backend's transport interface. |
-| Drive mode | Is the cabinet run in tacho mode or armature-voltage mode, and is a tacho fitted? |
-| Calibration units | Confirm that the PCE-PDA reference values are Pa, and that both instruments measured the same pitot tube. |
-| Saturation cause | Measure the BNC voltage at 85 % and 100 % fan power. |
-| Display | Touchscreen resolution (1080p assumed). Is the UI also used from laptops or phones on the tunnel network? |
+| Saturation cause | Optional: measure the BNC voltage at 85 % and 100 % fan power on the next visit. |
+| Update uplink hardware | USB WiFi stick vs. USB tethering. Support both in the network setup; buy a stick if tethering proves awkward. |

@@ -18,10 +18,11 @@ meter by stepping the fan power from 5 % to 100 % and noting both readings.
 * Raw data: [`data/sdp811-calibration.csv`](data/sdp811-calibration.csv)
 * Original spreadsheet: [`data/Windkanal_Sensirion_Kalibration.xlsx`](data/Windkanal_Sensirion_Kalibration.xlsx)
 
-> **Assumptions to confirm:**
-> 1. The PCE-PDA values are in **Pa**. This is consistent with the physics: 240 Pa ≈ 20 m/s.
-> 2. The "Sensirion" column is the SDP811 output in Pa, as shown by the old software.
-> 3. Both instruments measured the same pitot tube, or the same flow at the same position.
+> **Measurement setup:**
+> * The reference was a **separate handheld PCE-PDA** with its **own Prandtl tube**, placed next to the tunnel's Prandtl tube. The two did not share a tube, so differences in position and flow add some scatter to the calibration.
+> * The PCE-PDA values are in **Pa**, consistent with 240 Pa ≈ 20 m/s.
+> * The "Sensirion" column is the SDP811 output as shown by the old software, presumably Pa.
+> * "Fan power %" is the old UI setting, passed through the uncalibrated PWM→0‑10 V module. It is only a rough indication of the drive setpoint.
 
 ## Data
 
@@ -87,9 +88,9 @@ Implementation notes for the rewrite:
    One multimeter measurement at the BNC input at 85 % and 100 % would tell which. The consequences:
    * the old UI's 0–30 m/s range is unreachable; **about 20 m/s is the practical maximum**;
    * PID anti-windup must cope with long saturation.
-2. **This is a usable static plant map** (fan power → airspeed):
+2. **This gives only a rough static plant map** (fan power → airspeed):
    * There is a dead band below about 8 %.
-   * Above about 20 % it is roughly linear, at about 0.27 m/s per %.
+   * Above about 20 % it looks roughly linear, at about 0.27 m/s per %.
 
-   It gives a good **feedforward** term for the controller and a sanity check: "fan at 60 % but airspeed reads 2 m/s" means a sensor fault.
+   The power axis went through the uncalibrated PWM module, and the cabinet's control mode is unknown, so **the controller must not depend on this map**. It is useful as a plausibility check ("fan at 60 % but airspeed reads 2 m/s" means a sensor fault) and as a possible initial feedforward guess, to be re-identified on site.
 3. A membrane-type differential pressure sensor has no flow-through error and would not need this correction. Examples are the MS4525DO used on drone pitot tubes, or the XGZP6847A on the old "alternative parts" list; mind their resolution at low Pa. This could be a later upgrade. The node protocol should not assume a particular sensor.
