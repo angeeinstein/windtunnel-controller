@@ -187,6 +187,10 @@ As in the spec, with these details:
 * `server_time_us` sets the node clock if SNTP has not synced yet (so sample
   timestamps are plausible right away; `state.time_source` is then
   `"welcome"`). SNTP then runs against the same host, re-syncing every 10 min.
+  A correction under 100 ms is slewed (the clock runs up to 1/64 faster or
+  slower until it is right), so sample timestamps never jump or go
+  backwards; a larger one steps the clock at once. `time_offset_us` is the
+  last correction.
 * `adopted`: an un-adopted node keeps running but sends **no `data`**. A
   `config.set` also marks the node adopted for the rest of the connection, so
   adoption does not need a reconnect.
