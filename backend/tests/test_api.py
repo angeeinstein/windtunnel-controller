@@ -698,6 +698,10 @@ def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
         assert core.flags["last_job"]["state"] == "done" and core.flags["last_job"]["title"] == "Install update"
         jid = core.flags["last_job"]["agent_job"]
         assert jid
+        for _ in range(50):  # the check runs in the background, after the job is reported done
+            if core.flags["update"]:
+                break
+            await asyncio.sleep(0.05)
         assert core.flags["update"]["behind"] == 0  # checked again: up to date
         # a later restart finds it finished: only how it ended is kept
         core2 = Core(Settings(mode="dev", data_dir=tmp_path / "b", port=8765), start_sim=False)

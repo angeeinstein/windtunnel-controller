@@ -210,14 +210,19 @@ class Core:
             self.flags["last_job"] = {"kind": kind, "title": title, "state": "done" if ok else "failed",
                                       "finished": time.time(), "error": None if ok else f"exit code {code}",
                                       "agent_job": jid}
-            if ok and kind == "update.install":
-                with contextlib.suppress(TimeoutError, AgentError, OSError):
-                    self.flags["update"] = await self.agent.call("update.check", timeout=60)
+            if ok and kind == "update.install":  # in the background: the job is done now, however slow GitHub is
+                self.tasks.append(asyncio.get_running_loop().create_task(self.check_for_updates()))
             if not ok:
                 raise RuntimeError(f"{title} failed (exit code {code})")
             return {"exit": code}
 
         return self.jobs.start(kind, title, run)
+
+    async def check_for_updates(self) -> None:
+        """After an update: what is still to come (normally nothing), so the panel can say "up to
+        date". The agent fetches from GitHub, which can take a while or fail when offline."""
+        with contextlib.suppress(TimeoutError, AgentError, OSError):
+            self.flags["update"] = await self.agent.call("update.check", timeout=60)
 
     def hold_until_resumed(self) -> None:
         """Called before the API serves: the fan cannot start until resume_system_job knows whether
@@ -265,8 +270,7 @@ class Core:
         # An update that ended just before this restart: check again, as when it is followed to
         # the end (not after every boot: only within the hour after an update).
         if kind == "update.install" and last.get("state") == "done" and time.time() - (last.get("finished") or 0) < 3600:
-            with contextlib.suppress(TimeoutError, AgentError, OSError):
-                self.flags["update"] = await self.agent.call("update.check", timeout=60)
+            await self.check_for_updates()
 
     # --- access point change: the nodes follow it, and are given the old network back in time ---
     async def nodes_wifi(self, ssid: str, psk: str) -> None:
