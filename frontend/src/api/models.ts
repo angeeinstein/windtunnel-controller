@@ -74,6 +74,8 @@ export interface ControlState {
   ramp: number;
   sequence: string | null;
   started_at: number | null;
+  /** Set while still-air readings are taken (zero, tare): the fan cannot start. */
+  hold: string | null;
 }
 
 export interface ControllerSettings {

@@ -212,7 +212,8 @@ function FanControl() {
         <div className="runrow">
           <button
             className="btn go lg"
-            disabled={running}
+            disabled={running || !!control.hold}
+            title={control.hold ? `${control.hold}…` : undefined}
             onClick={() =>
               void api.post('/api/control/start', { body: { mode } }).then((c) => {
                 setLive({ control: c });
@@ -238,7 +239,9 @@ function FanControl() {
           </button>
         </div>
         <div className="muted" style={{ fontSize: 14 }}>
-          {air
+          {control.hold
+            ? `${control.hold}: the fan can start when it is done.`
+            : air
             ? `The setpoint is ramped at ${fmt(vconv(control.ramp), 1)} ${vunit()}/s. So far the tunnel has not gone faster than about ${fmt(vconv(20), 0)} ${vunit()}: above ~85 % fan power the speed stopped increasing (0–10 V module or drive current limit, still to be checked).`
             : 'Fan power drives the cabinet input directly, without the airspeed controller. Use it to explore the fan; for measurements prefer airspeed control.'}
         </div>

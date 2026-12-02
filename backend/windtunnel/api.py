@@ -305,6 +305,8 @@ def calibrations(c: Core = Depends(core)) -> dict:
 
 
 def _require_still(c: Core) -> None:
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is already in progress.")
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "Stop the fan first and wait for still air.")
     v = c.store.value("airspeed")
@@ -312,10 +314,22 @@ def _require_still(c: Core) -> None:
         raise fail(409, "flow", "There is still flow in the tunnel. Wait until the air is still.")
 
 
+async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
+    """Hold the fan off while still-air readings are taken; the readings are the last `seconds`."""
+    _require_still(c)
+    c.control.hold = what
+    try:
+        await asyncio.sleep(seconds)
+    finally:
+        c.control.hold = None
+    # Belt and braces: the hold blocks starts, but a stop/start from elsewhere must not slip through.
+    if c.control.mode != "stopped":
+        raise fail(409, "fan_running", "The fan was started during the measurement. Nothing was saved.")
+
+
 @router.post("/calibration/zero-airspeed")
 async def zero_airspeed(c: Core = Depends(core)) -> dict:
-    _require_still(c)
-    await asyncio.sleep(2.0)
+    await _still_air_window(c, "Zeroing the airspeed")
     st = c.store.stats(c.deriver.sources["dp"], 2.0)
     if not st.n:
         raise fail(409, "no_data", "No pitot data. Check the Pitot node.")
@@ -329,8 +343,7 @@ async def zero_airspeed(c: Core = Depends(core)) -> dict:
 
 @router.post("/calibration/tare-balance")
 async def tare_balance(c: Core = Depends(core)) -> dict:
-    _require_still(c)
-    await asyncio.sleep(2.0)
+    await _still_air_window(c, "Taring the balance")
     from dataclasses import asdict
     cal = asdict(c.deriver.bal_cal)
     for cell, key in c.deriver.sources["cells"].items():

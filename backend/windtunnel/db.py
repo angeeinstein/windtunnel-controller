@@ -176,7 +176,6 @@ class SampleWriter(threading.Thread):
         self.dropped = 0
         self._acc: dict[int, list[float]] = {}
         self._acc_sec: dict[int, int] = {}
-        self._stop = threading.Event()
         self.last_retention = 0.0
 
     def put(self, cid: int, t: int, v: float | None, st: int) -> None:
@@ -199,8 +198,7 @@ class SampleWriter(threading.Thread):
             self.dropped += 1
 
     def stop(self) -> None:
-        self._stop.set()
-        self.q.put(None)
+        self.q.put(None)  # the run loop ends at this sentinel
 
     def run(self) -> None:
         conn = connect(self.path)

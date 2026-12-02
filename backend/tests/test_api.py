@@ -168,3 +168,16 @@ def test_ota_sends_a_path_the_node_resolves(client):
         _t.sleep(0.1)
     assert j["state"] == "done", j
     assert sent[0]["url"] == "/firmware/9.9.9/node.bin"
+
+
+def test_fan_cannot_start_while_zeroing(client):
+    """Still-air readings (zero, tare) hold the fan off for the whole window (Codex P2)."""
+    c = client.app.state.core
+    c.control.hold = "Zeroing the airspeed"
+    r = client.post("/api/control/start", json={"mode": "manual"})
+    assert r.status_code == 409 and "Zeroing" in r.json()["error"]["message"]
+    assert client.get("/api/state").json()["control"]["hold"] == "Zeroing the airspeed"
+    assert client.post("/api/calibration/zero-airspeed").json()["error"]["code"] == "busy"
+    c.control.hold = None
+    assert client.post("/api/control/start", json={"mode": "manual"}).status_code == 200
+    client.post("/api/control/stop")

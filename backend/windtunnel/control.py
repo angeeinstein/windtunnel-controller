@@ -235,6 +235,7 @@ class ControlService:
         self.ui_clients = 0
         self.last_client_seen = monotonic()
         self.sequence_owner: str | None = None
+        self.hold: str | None = None  # e.g. "Zeroing": the fan must not start while still air is measured
         self.on_stop: list[Any] = []
         self.sd = SdNotify()
         self.fan.safe_off()
@@ -264,6 +265,8 @@ class ControlService:
     def start(self, mode: str) -> None:
         if mode not in ("manual", "airspeed"):
             raise ValueError("mode must be manual or airspeed")
+        if self.hold:
+            raise ValueError(f"{self.hold} is in progress. The fan can start when it is done.")
         if mode == "airspeed" and self.airspeed_now() is None:
             raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
         prev = self.mode
@@ -318,7 +321,7 @@ class ControlService:
             "state": self.ctl.state if self.mode == "airspeed" else ("manual" if self.mode == "manual" else "stopped"),
             "steady_for": round(self.ctl.steady_for, 1), "alarm": self.alarm, "max_airspeed": self.cfg.max_airspeed,
             "ramp": self.cfg.ramp, "sequence": self.sequence_owner, "started_at": self.started_at,
-            "preferred_mode": self.db.get_setting("preferred_mode", "airspeed"),
+            "preferred_mode": self.db.get_setting("preferred_mode", "airspeed"), "hold": self.hold,
         }
 
     def tick(self, dt: float) -> None:

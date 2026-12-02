@@ -64,3 +64,14 @@ def test_retention_skips_protected_oldest_window(tmp_path: Path, monkeypatch):
     remaining = [r[0] for r in conn.execute("SELECT t FROM samples ORDER BY t")]
     assert day0 + 60 * US in remaining, "the kept run's sample must stay"
     assert not any(day0 + 86400 * US <= t < day0 + 2 * 86400 * US for t in remaining), "day 2 should be deleted"
+
+
+def test_writer_stops_and_joins(tmp_path: Path):
+    """join() must work: an attribute named _stop shadowed Thread._stop on Python 3.11/3.12 (Codex P2)."""
+    path = tmp_path / "wt.db"
+    Database(path)
+    w = SampleWriter(path)
+    w.start()
+    w.stop()
+    w.join(timeout=5)
+    assert not w.is_alive()

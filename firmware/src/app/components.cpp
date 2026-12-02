@@ -60,14 +60,17 @@ void acq_poll_task(void*) {
           if (now >= c->next_poll_us) {
             c->drv->poll(clock::unix_us());
             c->next_poll_us += period;
-            if (c->next_poll_us <= now) c->next_poll_us = now + period;  // fell behind: skip
+            int64_t after = clock::mono_us();  // a poll can take long (I2C timeout)
+            if (c->next_poll_us <= after) c->next_poll_us = after + period;  // fell behind: skip
           }
           next = std::min(next, c->next_poll_us);
         }
       }
     }
-    int64_t wait_us = next - clock::mono_us();
-    vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(wait_us / 1000)));
+    // Clamp while still signed: a deadline in the past must not become a huge unsigned delay
+    // (that would starve the task watchdog and reboot the node).
+    int64_t wait_ms = std::clamp<int64_t>((next - clock::mono_us()) / 1000, 0, 100);
+    vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(wait_ms)));
   }
 }
 
