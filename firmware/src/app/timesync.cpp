@@ -53,17 +53,18 @@ int64_t last_sync_unix_us() { return g_last; }
 }  // namespace wt::timesync
 
 // Replaces the weak ESP-IDF default so the correction can be measured.
-// Small corrections (the usual few ms every 10 min) are slewed: adjtime()
-// makes the clock run up to 1/64 faster or slower until it is right (100 ms
-// take 6.4 s), so sample timestamps never jump or go backwards. Larger ones
-// (a clock not yet set, or set only from `welcome`; a changed server time)
-// step the clock at once.
+// The first SNTP result steps the clock (it was set only roughly from
+// `welcome`, if at all, and `time_synced` turns true now). After that, small
+// corrections (the usual few ms every 10 min) are slewed: adjtime() makes the
+// clock run up to 1/64 faster or slower until it is right (100 ms take 6.4 s),
+// so sample timestamps never jump or go backwards. Larger ones (a changed
+// server time) step the clock at once.
 extern "C" void sntp_sync_time(struct timeval* tv) {
   constexpr int64_t kSlewMaxUs = 100000;
   int64_t before = wt::clock::unix_us();
   int64_t after = int64_t(tv->tv_sec) * 1000000 + tv->tv_usec;
   int64_t offset = after - before;
-  if (offset > -kSlewMaxUs && offset < kSlewMaxUs) {
+  if (wt::timesync::g_synced && offset > -kSlewMaxUs && offset < kSlewMaxUs) {
     struct timeval delta = {0, static_cast<suseconds_t>(offset)};
     adjtime(&delta, nullptr);  // replaces a slew still running
   } else {

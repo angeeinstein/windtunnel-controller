@@ -226,24 +226,33 @@ std::string build_hello() {
   return out;
 }
 
-void destroy_client() {
+void end_session(const char* why) {
+  bool had = g_session.exchange(false);
+  if (had) ESP_LOGW(TAG, "link down: %s", why);
+  actuate::link_changed(false);
+  status::mark_dirty();
+}
+
+// Ends a connection in this order:
+//  1. it stops being the current one (g_conn = 0, under g_mu): a `welcome` the
+//     worker handles later cannot begin a session on it any more, and replies
+//     for it are dropped;
+//  2. the session ends: the actuators go to their link-down failsafe now;
+//  3. the client is closed and destroyed. Closing can block for a long time
+//     (the close frame waits behind unacknowledged data when WiFi is gone), so
+//     nothing safety-related may wait for it.
+void close_connection(const char* why) {
   xSemaphoreTake(g_mu, portMAX_DELAY);
   esp_websocket_client_handle_t c = g_client;
   g_client = nullptr;
   g_conn = 0;
   g_server.clear();
   xSemaphoreGive(g_mu);
+  end_session(why);
   if (c) {
     if (esp_websocket_client_is_connected(c)) esp_websocket_client_close(c, pdMS_TO_TICKS(1000));
     esp_websocket_client_destroy(c);
   }
-}
-
-void end_session(const char* why) {
-  bool had = g_session.exchange(false);
-  if (had) ESP_LOGW(TAG, "link down: %s", why);
-  actuate::link_changed(false);
-  status::mark_dirty();
 }
 
 // Returns true when a session (welcome) was reached.
@@ -276,14 +285,14 @@ bool run_connection(const Server& srv) {
   g_conn = conn;
   xSemaphoreGive(g_mu);
   if (esp_websocket_client_start(c) != ESP_OK) {
-    destroy_client();
+    close_connection("start failed");
     return false;
   }
 
   EventBits_t b = xEventGroupWaitBits(g_events, kConnected | kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
   if (!(b & kConnected) || (b & kDisconnected)) {
     ESP_LOGW(TAG, "cannot connect to %s:%d", srv.host.c_str(), srv.port);
-    destroy_client();
+    close_connection("cannot connect");
     return false;
   }
   xSemaphoreTake(g_mu, portMAX_DELAY);
@@ -293,14 +302,13 @@ bool run_connection(const Server& srv) {
   status::mark_dirty();
 
   if (!send(build_hello())) {
-    destroy_client();
+    close_connection("hello not sent");
     return false;
   }
   b = xEventGroupWaitBits(g_events, kWelcomed | kDisconnected, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
   if (!(b & kWelcomed)) {
     ESP_LOGW(TAG, "no welcome from the server (wrong token or not a windtunnel server?)");
-    destroy_client();
-    end_session("no welcome");
+    close_connection("no welcome");
     return false;
   }
 
@@ -322,10 +330,7 @@ bool run_connection(const Server& srv) {
       break;
     }
   }
-  // Connection first: a `welcome` the worker is still handling then either
-  // began its session before (and end_session ends it) or finds it closed.
-  destroy_client();
-  end_session(why);
+  close_connection(why);
   return true;
 }
 
@@ -462,8 +467,8 @@ std::string server() {
 
 bool begin_session(bool is_adopted, uint32_t conn) {
   // Under g_mu, so that it cannot interleave with closing the connection:
-  // either the session begins before destroy_client() (and end_session()
-  // ends it after), or the connection is found closed here.
+  // either the session begins before close_connection() takes the connection
+  // away (and its end_session() ends it), or the connection is found closed.
   xSemaphoreTake(g_mu, portMAX_DELAY);
   bool current = conn != 0 && conn == g_conn;
   if (current) {
