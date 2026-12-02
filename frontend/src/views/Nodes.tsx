@@ -629,15 +629,18 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
   );
 }
 
-function ParamField({ p, value, problem, onChange }: { p: ParamDesc; value: unknown; problem?: string; onChange: (v: unknown) => void }) {
+function ParamField({ p, value: stored, problem, onChange }: { p: ParamDesc; value: unknown; problem?: string; onChange: (v: unknown) => void }) {
   const label = p.name.replace(/_/g, ' ');
+  // A parameter the stored configuration leaves out runs with the driver's default on the node:
+  // show that value (an untouched field is still not sent).
+  const value = stored === undefined || stored === null ? p.default : stored;
   if (p.type === 'int' && isAddress(p.name)) return <AddressField label={label} value={value} problem={problem} onChange={onChange} />;
   if (p.type === 'enum') {
     return (
       <div className="field">
         <label className="label">{label}</label>
         <select
-          value={String(value ?? p.default ?? '')}
+          value={String(value ?? '')}
           onChange={(e) => {
             const raw = (p.values ?? []).find((x) => String(x) === e.target.value);
             onChange(raw ?? e.target.value);
