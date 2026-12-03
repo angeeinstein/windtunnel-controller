@@ -246,7 +246,7 @@ argument; nothing is passed through a shell.
 | `uplink.status`, `uplink.list`, `uplink.join`, `uplink.forget` | The internet uplink: state (none, connected, internet), saved and visible networks of the USB Wi-Fi stick |
 | `ap.get`, `ap.set`, `ap.confirm` | The access point's name, passphrase and channel (undone after 3 minutes unless confirmed) |
 | `usb.list`, `usb.mount`, `usb.eject` | USB sticks for the export (FAT32, exFAT, NTFS), mounted at `/run/windtunnel/usb/<label>` for the backend |
-| `serial.list`, `serial.flash` | Nodes plugged into the Pi's USB; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job. Images come only from `/var/lib/windtunnel-firmware/` or are files the backend made in `/var/lib/windtunnel/` (the provisioning image); links are not followed, and esptool gets copies the agent made first. |
+| `serial.list`, `serial.detect`, `serial.flash` | Nodes plugged into the Pi's USB; detecting finds out which chip the board has (ESP32, ESP32-S3, ESP32-C3, …), so the backend picks that chip's build; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job. Images come only from `/var/lib/windtunnel-firmware/` or are files the backend made in `/var/lib/windtunnel/` (the provisioning image); links are not followed, and esptool gets copies the agent made first. |
 | `time.set` | Sets the clock by hand, only while it is not synchronised |
 | `system.reboot`, `system.shutdown` | 3 seconds later, so the answer still reaches the UI |
 | `job.status`, `job.log`, `job.list` | Progress and log of jobs |

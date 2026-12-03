@@ -110,6 +110,8 @@ export interface NodeSummary {
   adopted: boolean;
   online: boolean;
   fw: string | null;
+  /** the chip the node reports while it is online (esp32, esp32s3, …) */
+  chip?: string | null;
   ip?: string | null;
   rssi?: number | null;
   uptime_s?: number | null;
@@ -274,11 +276,10 @@ export interface LastJob {
   agent_job: string | null;
 }
 
+/** The node firmware on this system: one build per chip (esp32, esp32s3, esp32c3, …). */
 export interface Firmware {
-  version?: string;
-  app?: string;
-  size?: number;
-  sha256?: string;
+  version?: string | null;
+  chips?: string[];
   simulated?: boolean;
 }
 
@@ -329,7 +330,8 @@ export interface DriverDesc {
 export interface NodesResponse {
   nodes: NodeSummary[];
   firmware: Firmware;
-  templates: Record<string, { title: string }>;
+  /** chips: the chips whose pins the template uses (the tunnel's are classic ESP32); null for any */
+  templates: Record<string, { title: string; chips?: string[] | null }>;
 }
 
 export interface AirspeedCalibration {

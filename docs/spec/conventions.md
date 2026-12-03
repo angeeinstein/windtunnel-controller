@@ -30,7 +30,7 @@ docs/               Documentation and specs
 | `/etc/windtunnel/config.toml` | Backend configuration (below), written by Ansible |
 | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`. Mode 0640, group `windtunnel`. |
 | `/var/lib/windtunnel/` | Database, exports in demo mode, the provisioning image while a node is flashed. Owner `windtunnel`. Nothing running as root writes, chmods or chowns anything in it. |
-| `/var/lib/windtunnel-firmware/` | Node firmware, `<version>/` with `manifest.json` and the images. Owner root, mode 0755 (files 0644): written by apply, read and served by the backend. |
+| `/var/lib/windtunnel-firmware/` | Node firmware, `<version>/` with `manifest.json` and the images of one build per chip (`esp32-firmware.bin`, `esp32s3-firmware.bin`, …). Owner root, mode 0755 (files 0644): written by apply, read and served by the backend. |
 | `/var/lib/windtunnel-agent/` | The agent's job records and logs (`jobs/`), copies of images being flashed (`flash/`). Root only. |
 | `/run/windtunnel-agent/agent.sock` | Agent socket, group `windtunnel`, mode 0660 |
 
@@ -101,6 +101,7 @@ nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
 | `usb.list` | – | `{devices: [{device, disk, label, fstype, size (bytes), model, mountpoint, mounted_elsewhere, supported}]}` |
 | `usb.mount` · `usb.eject` | `{device}` | `{mountpoint}` (at `/run/windtunnel/usb/<label>`, owned by `windtunnel`) · `{ejected}` |
 | `serial.list` | – | `{ports: [{port, by_id, description, usb_id}]}` |
-| `serial.flash` | `{port, images: [{offset, path}]}` | `{job}` (esptool). Each `path` is in `firmware_dir`, or a file the backend made in `data_dir` (owned by `windtunnel`, one link). No link is followed; esptool flashes copies taken when the request arrives. |
+| `serial.detect` | `{port}` | `{chip, name}`: which chip is on the port (esptool connects and reads its MAC), e.g. `esp32s3`, `ESP32-S3` |
+| `serial.flash` | `{port, chip, images: [{offset, path}]}` | `{job}` (esptool, with `--chip` the detected chip: a different board on the port is refused). Each `path` is in `firmware_dir`, or a file the backend made in `data_dir` (owned by `windtunnel`, one link). No link is followed; esptool flashes copies taken when the request arrives. |
 | `time.set` | `{iso}` | `{time}`; only when NTP is not synced |
 | `system.reboot` · `system.shutdown` | – | `{in_seconds}`: delayed by 3 s |

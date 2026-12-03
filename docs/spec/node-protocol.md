@@ -264,7 +264,7 @@ when a batch fills up:
 1. The backend sends `ota.start` with an image URL on the server (`/firmware/…`), its SHA-256 and its size.
 2. The node downloads it with `esp_https_ota` (plain HTTP is allowed on the AP). It verifies size and hash, writes the inactive OTA slot, emits progress, replies, and reboots.
 3. The new image boots in the *pending verify* state. Once it has kept a session with the server (after `welcome`) for **45 s** without a break, it calls `esp_ota_mark_app_valid_cancel_rollback()`; if that has not happened within **150 s** of booting, it reboots and the bootloader **rolls back** to the previous image. `state.ota` says which: `pending_verify`, then `valid`. The backend's update job is done only at `valid`.
-4. Node images ship with each backend release (manifest: version, file, sha256, min/max protocol). The UI offers "update all nodes", and shows per-node version and progress.
+4. Node images come from the firmware release the checkout pins, one build per chip; the backend sends each node the build for its `hw.chip`. The UI offers "update all nodes", and shows per-node version and progress.
 
 ## Errors
 

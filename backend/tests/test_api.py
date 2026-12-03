@@ -230,7 +230,7 @@ def test_ota_sends_a_path_the_node_resolves(client):
 
     class S:
         def __init__(self, version: str, ota: str) -> None:
-            self.hello = {"fw": {"version": version}}
+            self.hello = {"fw": {"version": version}, "hw": {"chip": "esp32"}}
             self.state = {"ota": ota}
 
     async def fake_command(did, op, args=None, timeout=None):
@@ -241,7 +241,7 @@ def test_ota_sends_a_path_the_node_resolves(client):
     c.hub.sessions["n1"] = S("1.0.0", "valid")
 
     c.hub.command = fake_command
-    c.firmware_info = lambda: {"version": fw_version, "app": "node.bin", "sha256": "ab", "size": 10}
+    c.firmware_info = lambda: {"version": fw_version, "chips": {"esp32": {"app": "esp32-firmware.bin", "sha256": "ab", "size": 10}}}
     client.post("/api/auth/unlock", json={"pin": "1234"})
     job = client.post("/api/nodes/ota", json={"ids": ["n1"]}, headers={"host": "localhost"}).json()
     import time as _t
@@ -251,7 +251,7 @@ def test_ota_sends_a_path_the_node_resolves(client):
             break
         _t.sleep(0.1)
     assert j["state"] == "done", j
-    assert sent[0]["url"] == "/firmware/9.9.9/node.bin"
+    assert sent[0]["url"] == "/firmware/9.9.9/esp32-firmware.bin"
 
 
 def test_an_update_that_rolls_back_fails_the_job(client):
@@ -261,7 +261,7 @@ def test_an_update_that_rolls_back_fails_the_job(client):
 
     class S:
         def __init__(self, version: str, ota: str) -> None:
-            self.hello = {"fw": {"version": version}}
+            self.hello = {"fw": {"version": version}, "hw": {"chip": "esp32"}}
             self.state = {"ota": ota}
 
     async def fake_command(did, op, args=None, timeout=None):
@@ -275,7 +275,7 @@ def test_an_update_that_rolls_back_fails_the_job(client):
 
     c.hub.sessions["n1"] = S("1.0.0", "valid")
     c.hub.command = fake_command
-    c.firmware_info = lambda: {"version": "9.9.9", "app": "node.bin", "sha256": "ab", "size": 10}
+    c.firmware_info = lambda: {"version": "9.9.9", "chips": {"esp32": {"app": "esp32-firmware.bin", "sha256": "ab", "size": 10}}}
     client.post("/api/auth/unlock", json={"pin": "1234"})
     job = client.post("/api/nodes/ota", json={"ids": ["n1"]}).json()
     import time as _t
@@ -597,14 +597,76 @@ def test_firmware_follows_the_pinned_version(tmp_path: Path):
     fw = tmp_path / "firmware"
     for ver in ("1.0.0", "1.1.0"):
         (fw / ver).mkdir(parents=True)
-        (fw / ver / "app.bin").write_bytes(ver.encode())
-        (fw / ver / "manifest.json").write_text(json.dumps({"version": ver, "app": "app.bin"}))
+        (fw / ver / "esp32-firmware.bin").write_bytes(ver.encode())
+        (fw / ver / "manifest.json").write_text(json.dumps({"version": ver, "chips": {"esp32": {
+            "images": [{"role": "app", "file": "esp32-firmware.bin", "offset": "0x20000"}],
+            "app": {"file": "esp32-firmware.bin", "size": 5, "sha256": "ab"},
+            "partitions": [{"label": "prov", "offset": "0x3a0000"}]}}}))
     newest = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw), start_sim=False).firmware_info()
     pinned = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw, firmware_version="1.0.0"),
                   start_sim=False).firmware_info()
     missing = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw, firmware_version="2.0.0"),
                    start_sim=False).firmware_info()
     assert newest["version"] == "1.1.0" and pinned["version"] == "1.0.0" and missing == {}
+
+
+def test_flashing_detects_the_chip_and_flashes_its_build(client, tmp_path: Path):
+    """An ESP32-S3 gets the esp32s3 build at its own offsets; a chip without a build (an H2 has
+    no Wi-Fi) is refused in plain words, before anything is written."""
+    import time as _t
+
+    c = client.app.state.core
+    d = tmp_path / "fw" / "1.2.0"
+    d.mkdir(parents=True)
+    chips = {}
+    for chip, boot in (("esp32", "0x1000"), ("esp32s3", "0x0")):
+        for part in ("bootloader", "firmware"):
+            (d / f"{chip}-{part}.bin").write_bytes(b"x")
+        chips[chip] = {"images": [{"role": "bootloader", "file": f"{chip}-bootloader.bin", "offset": boot},
+                                  {"role": "app", "file": f"{chip}-firmware.bin", "offset": "0x20000"}],
+                       "app": {"file": f"{chip}-firmware.bin", "size": 1, "sha256": "ab"},
+                       "partitions": [{"label": "prov", "offset": "0x3a0000"}]}
+    (d / "manifest.json").write_text(json.dumps({"version": "1.2.0", "chips": chips}))
+    c.settings.firmware_dir = tmp_path / "fw"
+    c._fw_cache = (0.0, {})
+    calls: list = []
+    detected = {"chip": "esp32s3", "name": "ESP32-S3"}
+
+    async def fake_call(action, args=None, timeout=30.0):
+        calls.append((action, args))
+        if action == "serial.detect":
+            return detected
+        if action == "serial.flash":
+            return {"job": "j1"}
+        if action == "job.status":
+            return {"state": "done", "exit_code": 0, "log_tail": ""}
+        if action == "job.log":
+            return {"text": "", "offset": 0}
+        return {}
+
+    c.agent.call = fake_call
+    c.flash_images = lambda fw, chip, name, prov: [{"offset": i["offset"], "path": i["file"]} for i in fw["chips"][chip]["images"]]
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+
+    def run() -> dict:
+        job = client.post("/api/nodes/flash", json={"port": "/dev/ttyACM0", "name": "Test"}).json()
+        for _ in range(50):
+            j = client.get(f"/api/jobs/{job['id']}").json()
+            if j["state"] != "running":
+                return j
+            _t.sleep(0.1)
+        return j
+
+    j = run()
+    flash = [a for n, a in calls if n == "serial.flash"]
+    assert flash and flash[0]["chip"] == "esp32s3", (j, calls)
+    assert [i["offset"] for i in flash[0]["images"]] == [0x0, 0x20000]
+    calls.clear()
+    detected = {"chip": "esp32h2", "name": "ESP32-H2"}
+    j = run()
+    assert j["state"] == "failed" and "no node firmware for the ESP32-H2" in str(j), j
+    assert not [n for n, _ in calls if n == "serial.flash"]
+    assert client.get("/api/nodes").json()["firmware"]["chips"] == ["esp32", "esp32s3"]
 
 
 def test_ap_unchanged_does_not_disturb_the_nodes(client):
@@ -1052,3 +1114,21 @@ def test_after_mains_off_an_open_run_ends_at_the_last_sample_and_a_clock_before_
     # The same database with a stored sample from tomorrow: the clock is behind it.
     db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,0)", (cid, now_us() + 86_400 * US, 5.0))
     assert not Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False).clock_ok()
+
+
+def test_a_template_for_classic_esp32_pins_is_refused_for_another_chip(tmp_path):
+    """The tunnel's templates use pins of a classic ESP32 (WROOM-32); an ESP32-S3 has no GPIO 16/17
+    to spare like that: it starts from Empty instead."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+    from windtunnel.nodes import NodeError
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    did = "wt-0000000000s3"
+    hub.sessions[did] = SimpleNamespace(hello={"fw": {"version": "1.0.5"}, "hw": {"chip": "esp32s3"}})
+    with pytest.raises(NodeError, match="ESP32-S3. Start from Empty"):
+        asyncio.run(hub.adopt(did, "Pitot", "pitot"))
+    assert not hub.node_rows().get(did)

@@ -214,7 +214,7 @@ needs no new control paths.
   * adoption, config push by hash, the catalogue cache, command request/replies with timeouts, and data intake into the ChannelStore.
 * **Templates** live in the repo as YAML (pitot node, force-balance node, AoA servo node) and are applied at adoption.
 * **OTA:** firmware images come from `/var/lib/windtunnel-firmware/` (root's own folder; the backend only reads it) and are served at `/firmware/`. The hub orchestrates the updates (one node at a time by default) and reports progress as jobs.
-* **Flashing over USB** is done by the agent (`serial.flash`): the backend generates the provisioning NVS image and the agent runs esptool.
+* **Flashing over USB** is done by the agent: it detects the chip (`serial.detect`), the backend picks that chip's build from the firmware's manifest and generates the provisioning NVS image, and the agent runs esptool (`serial.flash`). **Updates over the air** send each node the build for the chip it reports in `hello` (`hw.chip`). The tunnel's node templates (pitot, force balance, AoA servo) use pins of a classic ESP32 and are offered only for that chip.
 * Node and component status (online, RSSI, firmware, errors) is part of the live state.
 
 ## 10. Live UI WebSocket (`/api/ui/ws`)

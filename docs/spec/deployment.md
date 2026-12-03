@@ -72,7 +72,8 @@ with validated arguments:
 | `ap.settings` | AP name, passphrase, channel; nodes are re-provisioned over the link (`wifi.set`) first |
 | `system.reboot / shutdown` | Delayed by a few seconds so the reply gets through |
 | `time.set` | Set the clock by hand when it was never synced (RTC battery empty) |
-| `serial.flash` | Flash a node connected to the Pi's USB (esptool) with the generated provisioning image |
+| `serial.detect` | Which chip the node connected to the Pi's USB has (esptool) |
+| `serial.flash` | Flash a node connected to the Pi's USB (esptool) with its chip's build and the generated provisioning image |
 
 Long actions run as **jobs in their own transient systemd unit**
 (`systemd-run`). A job therefore survives the backend and agent restarting
@@ -91,7 +92,7 @@ the UI streams them live and reconnects when the backend comes back.
    * On GitHub, **Releases → Draft a new release**, choose a new tag `fw-v1.2.0` with target `main`, write notes if you like, and **Publish**.
    * With the GitHub CLI: `gh release create fw-v1.2.0 --repo angeeinstein/windtunnel-controller --target main --title "Node firmware 1.2.0"`.
    * In a checkout: `git tag fw-v1.2.0 origin/main && git push origin fw-v1.2.0`.
-3. The workflow *Node firmware release* builds the firmware (a few minutes) and attaches `node-firmware-<version>.zip` and `SHA256SUMS` to the release, creating the release if it does not exist yet. A release made on the page or with `gh` keeps its title and notes. If the tag does not match `firmware/VERSION`, the build stops with an error and nothing is attached: delete that release and tag and try again.
+3. The workflow *Node firmware release* builds the firmware for every supported chip (several minutes) and attaches `node-firmware-<version>.zip` (one build per chip) and `SHA256SUMS` to the release, creating the release if it does not exist yet. A release made on the page or with `gh` keeps its title and notes. If the tag does not match `firmware/VERSION`, the build stops with an error and nothing is attached: delete that release and tag and try again.
 4. The Pi downloads the new version at its next update (apply).
 
 ## Update flow (from the UI)

@@ -5,7 +5,7 @@
 
 The release (made by .github/workflows/firmware-release.yml on the tag fw-v<version>)
 has node-firmware-<version>.zip and SHA256SUMS. The zip is checked against SHA256SUMS,
-each image against manifest.json in the zip, and only then unpacked to
+each image (of each chip's build) against manifest.json in the zip, and only then unpacked to
 <firmware dir>/<version>/ (with the zip beside it). Versions already there are kept, so
 an older version is still there after a rollback.
 
@@ -108,7 +108,13 @@ def main(argv):
                     shutil.copyfileobj(source, out)
         with open(os.path.join(partial, "manifest.json")) as file:
             manifest = json.load(file)
-        for image in manifest.get("images", []):
+        # One build per chip (esp32, esp32s3, …), each with its own images.
+        chips = manifest.get("chips")
+        if not isinstance(chips, dict) or not chips:
+            print("not downloaded: manifest.json lists no chips")
+            return 3
+        images = [i for build in chips.values() if isinstance(build, dict) for i in build.get("images", [])]
+        for image in images:
             path = os.path.join(partial, str(image.get("file", "")))
             if not MEMBER.match(str(image.get("file", ""))) or not os.path.isfile(path):
                 print(f"not downloaded: manifest.json lists a missing image {image.get('file')!r}")

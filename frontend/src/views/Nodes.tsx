@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, SerialPort } from '../api/models';
-import { dur, fmt } from '../lib/format';
+import { chipName, dur, fmt } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
@@ -204,6 +204,8 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
         <dl className="kv" style={{ margin: 0, alignContent: 'start' }}>
           <dt>Template</dt>
           <dd>{n.template ? (info?.templates[n.template]?.title ?? n.template) : '—'}</dd>
+          <dt>Chip</dt>
+          <dd>{n.chip ? chipName(n.chip) : '—'}</dd>
           <dt>Firmware</dt>
           <dd>
             {n.fw ?? '—'}{' '}
@@ -718,7 +720,9 @@ function AddressField({ label, value, problem, onChange }: { label: string; valu
 
 // ---------------------------------------------------------------- adopt / add
 function AdoptForm({ deviceId, info, onAdopted }: { deviceId: string; info: NodesResponse | null; onAdopted: (name: string) => void }) {
-  const tpls = Object.entries(info?.templates ?? {});
+  // Only the templates whose pins exist on this node's chip (the tunnel's are for classic ESP32 boards).
+  const chip = info?.nodes.find((x) => x.device_id === deviceId)?.chip;
+  const tpls = Object.entries(info?.templates ?? {}).filter(([, t]) => !t.chips || !chip || t.chips.includes(chip));
   const [name, setName] = useState('');
   const [tpl, setTpl] = useState(tpls.find(([k]) => k === 'empty')?.[0] ?? tpls[0]?.[0] ?? 'empty');
   const [busy, setBusy] = useState(false);
@@ -870,7 +874,8 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
         {phase === 1 ? (
           <>
             <p style={{ margin: 0 }}>
-              <b>2. Flashing</b> firmware and network settings (tunnel network, Pi address, node key)…
+              <b>2. Flashing:</b> it finds out which chip the board has (ESP32, ESP32-S3, ESP32-C3, …), then writes the firmware for it and the network
+              settings (tunnel network, Pi address, node key)…
             </p>
             <div className={`bar ${job?.state === 'running' ? 'ind' : ''}`}>
               <i style={{ width: job?.state === 'done' ? '100%' : '0%' }} />

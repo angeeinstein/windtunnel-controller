@@ -35,8 +35,10 @@ CLOCK_SLACK_OFF_US = 100_000  # once shifting, until the offset is below this (n
 log = logging.getLogger("windtunnel.nodes")
 
 TEMPLATES: dict[str, dict[str, Any]] = {
+    # The tunnel's nodes are classic ESP32 boards (WROOM-32): their pins exist only there. Other
+    # chips start from "empty" and get their pins in Configure.
     "pitot": {
-        "title": "Pitot node", "alias": "pitot",
+        "title": "Pitot node", "alias": "pitot", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [
             # 100 kHz: the ESP32's internal pull-ups are weak and the SDP811 has none, so 400 kHz
             # edges are marginal on a cable (hardware review). A reading takes ~1 ms either way.
@@ -46,7 +48,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         ]},
     },
     "balance": {
-        "title": "Force-balance node", "alias": "balance",
+        "title": "Force-balance node", "alias": "balance", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [
             {"id": "lift_front", "driver": "hx711", "pins": {"dout": 16, "sck": 4}, "params": {"gain": 128, "rate_hz": 10}},
             {"id": "lift_rear", "driver": "hx711", "pins": {"dout": 18, "sck": 19}, "params": {"gain": 128, "rate_hz": 10}},
@@ -54,7 +56,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         ]},
     },
     "aoa": {
-        "title": "AoA servo node", "alias": "aoa",
+        "title": "AoA servo node", "alias": "aoa", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [
             {"id": "aoa", "driver": "servo_pwm", "pins": {"signal": 25},
              "params": {"min_us": 1000, "max_us": 2000, "min_deg": -15, "max_deg": 25, "max_rate_deg_s": 10},
@@ -63,6 +65,11 @@ TEMPLATES: dict[str, dict[str, Any]] = {
     },
     "empty": {"title": "Empty (configure later)", "alias": "node", "config": {"schema": 1, "batch_ms": 100, "components": []}},
 }
+
+
+def chip_name(chip: str) -> str:
+    """esp32s3 → ESP32-S3: how esptool and the boards name the chip."""
+    return f"ESP32-{chip[5:].upper()}" if chip.startswith("esp32") and len(chip) > 5 else chip.upper() or "unknown chip"
 
 
 def canonical(o: Any) -> Any:
@@ -246,6 +253,7 @@ class NodeHub:
             if did not in rows:
                 out.append({"device_id": did, "name": "New node", "alias": None, "adopted": False,
                             "online": did in self.sessions, "fw": (p.get("fw") or {}).get("version"),
+                            "chip": (p.get("hw") or {}).get("chip"),
                             "simulated": bool(p.get("simulated")), "components": [], "state": {}})
         return out
 
@@ -263,6 +271,7 @@ class NodeHub:
         return {
             "device_id": did, "name": r["name"], "alias": r["alias"], "template": r.get("template"),
             "adopted": True, "online": s is not None, "fw": (s.hello.get("fw", {}).get("version") if s else r.get("fw")),
+            "chip": (s.hello.get("hw") or {}).get("chip") if s else None,
             "ip": (s.ws.client.host if s and s.ws.client else None), "rssi": st.get("rssi"),
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
             # the node crashed (firmware 1.0.2) or browned out (1.0.3) repeatedly and started without
@@ -559,6 +568,10 @@ class NodeHub:
         cfg = {**tpl["config"], "name": name}
         s = self.sessions.get(device_id)
         hello = s.hello if s else {"fw": {}}
+        chip = (hello.get("hw") or {}).get("chip")
+        if tpl.get("chips") and chip and chip not in tpl["chips"]:  # unknown while offline: the node checks the pins
+            raise NodeError("invalid_args", f"The {tpl['title']} template uses the pins of a classic ESP32 board, and this node "
+                                            f"is an {chip_name(chip)}. Start from Empty and set its pins in Configure.")
         if s:  # the node takes the config first: if it refuses, the node stays unadopted
             await self.command(device_id, "config.set", {"config": cfg})
             if self.node_rows().get(device_id):
