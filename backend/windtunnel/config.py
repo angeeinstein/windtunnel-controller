@@ -24,6 +24,16 @@ class SimConfig:
 
 
 @dataclass
+class NodeNetConfig:
+    """The network a newly flashed node joins and the server it connects to. Empty: the Pi's
+    own access point and 10.42.0.1 (the tunnel). Set for a bench test with real nodes on
+    another network, e.g. a demo container: wifi_ssid of that network (its passphrase in
+    secrets/node_wifi_psk) and server = the container's address, "host" or "host:port"."""
+    wifi_ssid: str = ""
+    server: str = ""
+
+
+@dataclass
 class Settings:
     mode: str = "dev"
     host: str = "0.0.0.0"
@@ -36,6 +46,7 @@ class Settings:
     agent_socket: str = ""
     fan: FanConfig = field(default_factory=FanConfig)
     sim: SimConfig = field(default_factory=SimConfig)
+    nodes: NodeNetConfig = field(default_factory=NodeNetConfig)
 
     @property
     def simulated(self) -> bool:
@@ -65,6 +76,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     if isinstance(raw.get("fan"), dict):
         fan = {k: v for k, v in raw["fan"].items() if k in FanConfig.__dataclass_fields__}
         s.fan = FanConfig(**{k: (v if k == "pwm_chip" and v == "auto" else int(v)) for k, v in fan.items()})
+    if isinstance(raw.get("nodes"), dict):
+        s.nodes = NodeNetConfig(wifi_ssid=str(raw["nodes"].get("wifi_ssid", "")), server=str(raw["nodes"].get("server", "")))
     if isinstance(raw.get("sim"), dict) and "nodes" in raw["sim"]:
         s.sim = SimConfig(nodes=[str(n) for n in raw["sim"]["nodes"]])
     env = os.environ

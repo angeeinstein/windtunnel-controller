@@ -512,7 +512,7 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
                 Channel
               </label>
               <select id="ap-ch" value={channel} onChange={(e) => setChannel(Number(e.target.value))}>
-                {Array.from({ length: 13 }, (_, i) => i + 1).map((c) => (
+                {Array.from({ length: 11 }, (_, i) => i + 1).map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>

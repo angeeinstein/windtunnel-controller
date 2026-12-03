@@ -293,7 +293,7 @@
 # ---- Configuration, fan PWM, service --------------------------------------------------------
 
 # Raspberry Pi 5: PWM0 of the RP1 chip (GPIO12) once the overlay is loaded (after the
-# restart that follows the first apply). Its pwmchip number depends on the kernel.
+# restart that follows the first apply). Only looked up here to say whether a restart is due.
 - name: Find the fan's PWM chip
   ansible.builtin.shell:
     cmd: >-
@@ -307,11 +307,11 @@
   check_mode: false
   when: wt_pi and wt_fan_pwm_chip == 'auto'
 
-- name: Note that the fan's PWM chip is found after the restart
+- name: Note that the fan's PWM appears after the restart
   ansible.builtin.debug:
     msg: >-
-      The fan PWM (GPIO12) appears after the restart that loads the boot setting. Restart
-      (sudo reboot), then run ./windtunnel apply once more so the backend finds it.
+      The fan PWM (GPIO12) appears after the restart that loads the boot setting: restart
+      (sudo reboot). The backend finds it by itself then.
   when: wt_pi and wt_mode == 'hardware' and wt_fan_pwm_chip == 'auto' and app_pwm_found.stdout | trim | length == 0
 
 - name: Write the backend configuration

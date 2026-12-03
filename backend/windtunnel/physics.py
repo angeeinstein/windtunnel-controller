@@ -25,9 +25,30 @@ class AirspeedCalibration:
     note: str = "Imported from the legacy calibration spreadsheet"
     calibrated: str = "Legacy spreadsheet (date unknown)"
 
-    def dp(self, s: float) -> float:
-        x = s - self.zero_offset
+    def _poly(self, x: float) -> float:
         return sum(c * x**i for i, c in enumerate(self.coeffs))
+
+    def _slope(self, x: float) -> float:
+        return sum(i * c * x ** (i - 1) for i, c in enumerate(self.coeffs) if i)
+
+    def dp(self, s: float) -> float:
+        """Δp for a sensor reading. Beyond the highest calibration point the curve goes on as a
+        straight line with its slope there: a parabola fitted to the points can bend back
+        outside them, and then more flow would read as less (the controller would push the fan
+        to full while the reading falls)."""
+        x = s - self.zero_offset
+        hi = max((p[0] for p in self.points), default=None)
+        if hi is not None:
+            x_hi = hi - self.zero_offset
+            if x > x_hi > 0:
+                return self._poly(x_hi) + max(self._slope(x_hi), 0.0) * (x - x_hi)
+        return self._poly(x)
+
+    def rising(self) -> bool:
+        """Whether Δp rises with the reading from zero up to the highest calibration point."""
+        hi = max((p[0] for p in self.points), default=0.0) - self.zero_offset
+        xs = [hi * k / 20 for k in range(21)] if hi > 0 else [0.0]
+        return all(self._slope(x) > 0 for x in xs)
 
 
 def air_density(p_hpa: float, t_c: float) -> float:

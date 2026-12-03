@@ -41,6 +41,12 @@ You need: Raspberry Pi 5 with the NVMe SSD, the touchscreen, and internet for th
 installation (a USB Wi-Fi stick on a phone hotspot, USB tethering from a phone, or a
 network cable).
 
+**Power:** use the official 27 W (5 V, 5 A) USB-C supply; with any other supply the Pi 5
+gives its USB ports only 600 mA in total, and even with it only 1.6 A. Power the
+touchscreen from its own USB-C supply (the Pi gives it the picture over micro-HDMI and
+touch over USB), so the touch, the phone's tethering and an ESP32 being flashed do not
+brown out. `./windtunnel info` shows whether the Pi has seen undervoltage.
+
 1. **Flash the SSD** with Raspberry Pi Imager (SSD in a USB adapter, or the Pi's own
    SSD while booted from an SD card):
    * Device *Raspberry Pi 5*, operating system *Raspberry Pi OS (64-bit)* (the one
@@ -65,9 +71,8 @@ network cable).
    (`Europe/Vienna`), and applies everything. It asks for your password once (sudo).
    The first run takes a while (packages, the web UI build, the node firmware download).
 5. **Restart** when it says so (`sudo reboot`): the fan PWM and the RTC charging are
-   boot settings. After the restart run `cd ~/windtunnel-controller && ./windtunnel apply`
-   once more, so the backend finds the fan PWM (its `pwmchip` number exists only after
-   the restart).
+   boot settings. After the restart the backend finds the fan PWM by itself (by its
+   device, not a `pwmchip` number, which can change between boots).
 6. The touchscreen shows the UI. The access point `windtunnel` is up at `10.42.0.1`.
    `./windtunnel info` shows the Wi-Fi passphrase and the admin PIN (4 digits; change it
    in the UI under System, Change PIN).
@@ -139,6 +144,41 @@ plausibly and do nothing). To install real updates from the UI, set
 
 The same works on a Debian 13 VM or laptop. On a machine with your own account, run
 the installer as that user (not root).
+
+### Testing with real nodes in a demo
+
+A demo container can work with real ESP32 nodes on your own Wi-Fi: flashing over USB,
+adoption, configuration, live sensor values, the balance calibration and updates over the
+air, all as on the tunnel. The fan stays simulated. What only the Pi can show (its access
+point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
+
+1. **Pass the ESP32's USB port into the container** (Proxmox VE 8.2 or newer): on the
+   Proxmox host plug the ESP32 in and look up its stable name with
+   `ls /dev/serial/by-id/`. Then Container → Resources → Add → **Device Passthrough**:
+   that path, access mode `0666` (an unprivileged container needs it to open the port).
+   In the container's config file this is a line like
+   `dev0: /dev/serial/by-id/usb-Silicon_Labs_CP2102_…-if00-port0,mode=0666`. Restart
+   the container. Each ESP32 has its own name; pass each one you flash, or the one at a
+   time that is plugged in.
+2. **In the container**, in `~/windtunnel-controller/config/local.yml` (or
+   `/root/windtunnel-controller/config/local.yml`):
+   ```yaml
+   wt_demo_use_agent: true      # the real agent: flashing over USB
+   wt_agent_esptool: true       # and esptool for it
+   wt_sim_nodes: []             # no simulated nodes beside the real ones
+   wt_node_wifi_ssid: "YourWiFi"        # the network the nodes join (WPA2)
+   wt_node_wifi_psk: "its passphrase"   # stored in /etc/windtunnel/secrets, not in the config
+   wt_node_server: "192.168.1.50"       # the container's address (./windtunnel info)
+   ```
+   Then `./windtunnel apply`. Give the container a fixed address (a DHCP reservation),
+   since the nodes keep the address they were flashed with. The network must let Wi-Fi
+   clients reach the container on port 80 (no client isolation on that Wi-Fi).
+3. **Flash and adopt** on the Nodes screen as on the tunnel. The PIN is `1234`.
+
+Time: a container cannot serve network time, so the nodes run on the coarse time the
+server sends when they connect (fine for a bench test; their samples are less exactly
+aligned than on the Pi). Nodes flashed this way look for your Wi-Fi: on the tunnel,
+flash them once more from the Pi (about 2 minutes each), so they join its access point.
 
 ## Updating
 
@@ -241,7 +281,7 @@ next apply.
 | The access point is not visible | `nmcli connection show wt-ap`; `sudo nmcli connection up wt-ap`. Check the Wi-Fi country (`wt_wifi_country`) and `journalctl -u NetworkManager`. |
 | Devices on the access point have no internet | Intended (`wt_ap_share_internet: false`). |
 | `windtunnel.local` does not open on a laptop | Use `http://10.42.0.1/` or `http://windtunnel/`. |
-| The fan does not react (hardware mode) | Restarted after the first install? `ls /sys/class/pwm/`, then `./windtunnel apply` once more. The backend's log says which `pwmchip` it uses (`/etc/windtunnel/config.toml`, `[fan]`). |
+| The fan does not react (hardware mode) | Restarted after the first install? `pinctrl get 12` must show `PWM0_CHAN0`; `ls -l /sys/class/pwm/`. The backend's log says which `pwmchip` it found. Check the module's output with a multimeter. |
 | The clock is wrong | The RTC battery may be empty and there was no internet. Connect the uplink (chrony syncs), or set the time in the UI (Admin → System). |
 | The node firmware is missing | Apply needs internet once to download it; `./windtunnel info` shows whether it is there. |
 | The touchscreen shows the desktop instead of the UI | `wt_kiosk` must be true; apply, then restart. `./windtunnel logs kiosk`. |

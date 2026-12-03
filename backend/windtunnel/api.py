@@ -23,11 +23,11 @@ from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
 from .control import measure_fan
-from .export import export_channels, file_name, free_path, make_writer, preview, write_csv
+from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, make_writer, preview, write_csv
 from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
 from .nodes import TEMPLATES, NodeError
-from .physics import BALANCE_OUTPUTS, fit_balance, fit_polynomial
+from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
 
 if TYPE_CHECKING:
@@ -522,13 +522,19 @@ def calibrations(c: Core = Depends(core)) -> dict:
             "sources": c.deriver.sources}
 
 
+STILL_AIR_MS = 3.0  # m/s: above this 2 s mean the air is not still
+
+
 def _require_still(c: Core) -> None:
     if c.control.hold:
         raise fail(409, "busy", f"{c.control.hold} is already in progress.")
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "Stop the fan first and wait for still air.")
-    v = c.store.value("airspeed")
-    if v is not None and abs(v) > 1.5:  # reversed tubing reads flow as negative airspeed
+    # The 2 s mean, against a limit well above what the sensor's zero offset alone can read
+    # before it is zeroed (an SDP811 count reads 0.75 m/s; its offset can reach ~2 m/s), so the
+    # first zero is not refused. Reversed tubing reads flow as negative: hence abs.
+    v = c.store.stats("airspeed", 2.0).mean
+    if v is not None and abs(v) > STILL_AIR_MS:
         raise fail(409, "flow", "There is still flow in the tunnel. Wait until the air is still.")
 
 
@@ -683,6 +689,12 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
     except ValueError as e:
         raise fail(400, "bad_points", str(e)) from e
     resid = [p - sum(k * s**i for i, k in enumerate(coeffs)) for s, p in pts]
+    check = AirspeedCalibration(coeffs=coeffs, zero_offset=c.deriver.air_cal.zero_offset, points=body.points)
+    if not check.rising():
+        # A curve that bends back reads more flow as less: in airspeed mode the controller would
+        # push the fan to full while the reading falls (hardware review).
+        raise fail(400, "bad_points", "This curve does not rise over the whole measured range, so more flow would read "
+                   "as less. Check the points (a reading may be wrong) and capture more over the whole range.")
     cal = asdict(c.deriver.air_cal)
     cal.update({"coeffs": coeffs, "points": body.points, "reference": body.reference or cal["reference"],
                 "calibrated": _today(),
@@ -846,6 +858,9 @@ async def ota(body: OtaBody, c: Core = Depends(core)) -> dict:
     fw = c.firmware_info()
     if not fw.get("version"):
         raise fail(409, "no_firmware", "No node firmware image is installed on this system.")
+    if c.control.mode != "stopped" or c.sequences.active:
+        # A node restarts after its update: the pitot node's airspeed would go away and stop the fan.
+        raise fail(409, "tunnel_running", "Stop the fan first: a node restarts after its update.")
 
     async def run(job: Any) -> dict:
         for i, did in enumerate(body.ids):
@@ -890,7 +905,8 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
 
     async def run(job: Any) -> dict:
         prov = c.prov_path(job.id)
-        images = c.flash_images(fw, body.name, prov)
+        # Makes the provisioning image with a subprocess (1-2 s on the Pi): not on the event loop.
+        images = await asyncio.to_thread(c.flash_images, fw, body.name, prov)
         try:
             res = await c.agent.call("serial.flash", {"port": body.port, "images": images})
             code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
@@ -971,7 +987,7 @@ async def network(request: Request, c: Core = Depends(core)) -> dict:
 class ApBody(Body):
     ssid: str = Field(min_length=1, max_length=32)
     psk: str = Field(min_length=8, max_length=63)
-    channel: int = Field(6, ge=1, le=13)
+    channel: int = Field(6, ge=1, le=11)  # 1-11: the channels an ESP32 finds before it knows the country
 
 
 @router.put("/system/ap", dependencies=ADMIN)
@@ -1193,7 +1209,8 @@ async def export(body: ExportBody, c: Core = Depends(core)) -> dict:
                 last[0], last[1] = p, now
                 loop.call_soon_threadsafe(c.jobs.update, job, p)
 
-        rows = await asyncio.to_thread(write_csv, fw, t0, t1, path, prog)
+        limit = FAT32_MAX if fs_type(path.parent) in ("vfat", "msdos") else None
+        rows = await asyncio.to_thread(write_csv, fw, t0, t1, path, prog, limit)
         await asyncio.to_thread(os.sync)
         c.jobs.update(job, 1.0, f"Saved {path.name} ({rows} rows)")
         return {"file": path.name, "rows": rows, "device": body.device}

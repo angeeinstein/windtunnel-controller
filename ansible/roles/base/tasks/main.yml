@@ -23,6 +23,8 @@
       # Deploying the backend and frontend from the checkout (app role).
       - rsync
       - usbutils
+      # hwclock: a time set by hand in the UI is written to the RTC (Debian 13 moved it here).
+      - util-linux-extra
       - whiptail
     state: present
 
@@ -173,6 +175,23 @@
     mode: "0640"
   loop: [node_token, ap_psk]
   when: not ansible_check_mode
+
+- name: Store the passphrase of the network bench-test nodes join
+  ansible.builtin.copy:
+    dest: /etc/windtunnel/secrets/node_wifi_psk
+    content: "{{ wt_node_wifi_psk }}\n"
+    owner: root
+    group: windtunnel
+    mode: "0640"
+  no_log: true
+  diff: false
+  when: wt_node_wifi_psk | length > 0
+
+- name: Remove the bench-test passphrase when no longer set
+  ansible.builtin.file:
+    path: /etc/windtunnel/secrets/node_wifi_psk
+    state: absent
+  when: wt_node_wifi_psk | length == 0
 
 - name: Check for the Raspberry Pi boot configuration
   ansible.builtin.stat:

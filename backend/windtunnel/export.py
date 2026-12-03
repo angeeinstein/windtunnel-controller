@@ -219,15 +219,46 @@ def free_path(path: Path) -> Path:
     return candidate
 
 
-def write_csv(fw: Writer, t0: int, t1: int, path: Path, progress: Callable[[float], None]) -> int:
-    """Write to `path`, which must not exist yet (see free_path)."""
+FAT32_MAX = 4 * 1024**3 - 1  # the largest file a FAT32 stick can hold
+
+
+class ExportTooLarge(ValueError):
+    """The file would not fit the stick's file system."""
+
+
+def fs_type(path: Path) -> str:
+    """The file system type of the mount `path` is on (from /proc/mounts), or ""."""
+    best, kind = "", ""
+    try:
+        for line in Path("/proc/mounts").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 3:
+                mnt = parts[1].replace("\\040", " ")
+                if str(path).startswith(mnt.rstrip("/") + "/") and len(mnt) > len(best):
+                    best, kind = mnt, parts[2]
+    except OSError:
+        pass
+    return kind
+
+
+def write_csv(fw: Writer, t0: int, t1: int, path: Path, progress: Callable[[float], None], max_bytes: int | None = None) -> int:
+    """Write to `path`, which must not exist yet (see free_path). With max_bytes (a FAT32 stick
+    takes files up to 4 GiB) the file is removed and ExportTooLarge raised when it would grow
+    past it, rather than failing at the limit after a long write."""
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = 0
-    with open(path, "x", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh, delimiter=fw.sep, lineterminator="\n")
-        w.writerow(fw.header())
-        for row in fw.rows(t0, t1, progress):
-            w.writerow(row)
-            rows += 1
-        fh.flush()
+    try:
+        with open(path, "x", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh, delimiter=fw.sep, lineterminator="\n")
+            w.writerow(fw.header())
+            for row in fw.rows(t0, t1, progress):
+                w.writerow(row)
+                rows += 1
+                if max_bytes is not None and rows % 10_000 == 0 and fh.tell() > max_bytes - 50_000_000:
+                    raise ExportTooLarge("The export is larger than 4 GB, the most a FAT32 stick can hold in one file. "
+                                         "Export a shorter time range, or use a stick formatted as exFAT.")
+            fh.flush()
+    except ExportTooLarge:
+        path.unlink(missing_ok=True)
+        raise
     return rows

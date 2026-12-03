@@ -704,7 +704,9 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
     hub.ensure_adopted(did, "Pitot", "pitot")
     core.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (CATALOG_HASH, did))
     hub._define_channels(did)
-    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0)
+    from collections import deque
+
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=20), shift_us=0)
     key = f"{hub.alias_of(did)}.sdp.dp"
     for ahead_s in (0.5, 3.0):
         hub._ingest(sess, {"t": "data", "t0": now_us() + int(ahead_s * 1e6),
@@ -717,6 +719,36 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
                        "ch": {"sdp.dp": {"dt": [-3_600_000_000, 0], "v": [9.0, 3.0], "st": [0, 0]}}})
     assert sess.drops == 1
     assert len(core.store.range(key, 0, now_us() + 10**7)) == 5
+
+
+def test_a_node_clock_behind_the_pi_is_shifted_so_its_values_stay_current(tmp_path):
+    """The Pi's clock stepped forward (internet time after running on its RTC): a node two seconds
+    behind until its next time sync (10 min) must not make its channels stale (hardware review)."""
+    from collections import deque
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+    from windtunnel.clock import now_us
+    from windtunnel.sim.nodes import CATALOG, CATALOG_HASH
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    did = "wt-00000000000e"
+    hub.catalog_cache[CATALOG_HASH] = CATALOG
+    hub.ensure_adopted(did, "Pitot", "pitot")
+    core.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (CATALOG_HASH, did))
+    hub._define_channels(did)
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=20), shift_us=0)
+    key = f"{hub.alias_of(did)}.sdp.dp"
+    for _ in range(3):
+        hub._ingest(sess, {"t": "data", "t0": now_us() - 2_000_000 - 20_000,
+                           "ch": {"sdp.dp": {"dt": [0, 10_000, 20_000], "v": [1.0, 2.0, 3.0], "st": [0, 0, 0]}}})
+    assert abs(sess.shift_us - 2_000_000) < 50_000
+    assert core.store.current(key) is not None  # fresh, not stale
+    # In sync (normal Wi-Fi latency): nothing is shifted.
+    sess2 = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=20), shift_us=0)
+    hub._ingest(sess2, {"t": "data", "t0": now_us() - 80_000, "ch": {"sdp.dp": {"dt": [0, 10_000], "v": [1.0, 2.0], "st": [0, 0]}}})
+    assert sess2.shift_us == 0
 
 
 def test_the_fan_cannot_start_while_an_update_runs(client):
@@ -933,3 +965,23 @@ def test_zeroing_and_repair_do_not_clear_each_others_hold(client):
 
 def test_export_range_must_not_end_before_it_starts(client):
     assert client.get("/api/export/download", params={"t0": 2_000_000, "t1": 1_000_000}).status_code == 400
+
+
+def test_after_mains_off_an_open_run_ends_at_the_last_sample_and_a_clock_before_it_is_wrong(tmp_path):
+    """Mains switched off at the end of a session (hardware review): the open run must not span the
+    downtime; a clock that comes back earlier than the stored data is reported as wrong."""
+    from windtunnel.app import Core
+    from windtunnel.clock import US, now_us
+    from windtunnel.db import Database
+
+    db = Database(tmp_path / "windtunnel.db")
+    cid = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
+    last = now_us() - 3600 * US  # recording stopped an hour ago
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,0)", (cid, last, 5.0))
+    db.execute("INSERT INTO runs(name,t0) VALUES('lecture',?)", (last - 600 * US,))
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    run = core.db.query("SELECT t1 FROM runs")[0]
+    assert run["t1"] == last and core.clock_ok()
+    # The same database with a stored sample from tomorrow: the clock is behind it.
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,0)", (cid, now_us() + 86_400 * US, 5.0))
+    assert not Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False).clock_ok()

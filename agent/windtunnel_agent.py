@@ -33,6 +33,7 @@ import os
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -681,14 +682,28 @@ def uplink_status(_args):
                 kind = value
             elif key == "GENERAL.CONNECTION":
                 connection = value if value not in ("", "--") else None
-    internet = False
-    try:
-        with socket.create_connection(("github.com", 443), timeout=4):
-            internet = True
-    except OSError:
-        pass
+    # The name lookup is not covered by create_connection's timeout: a hotspot without mobile
+    # data can make it hang past the backend's 5 s wait. Both run in a thread with a deadline.
+    internet = probe_internet(3.5)
     return {"state": "internet" if internet else "connected", "device": device, "type": kind,
             "connection": connection, "gateway": route.get("gateway")}
+
+
+def probe_internet(deadline_s):
+    """Whether github.com:443 answers within deadline_s seconds (name lookup included)."""
+    result = []
+
+    def probe():
+        try:
+            with socket.create_connection(("github.com", 443), timeout=deadline_s):
+                result.append(True)
+        except OSError:
+            pass
+
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+    worker.join(deadline_s)
+    return bool(result)
 
 
 @action("uplink.list", optional=("scan",))
@@ -730,8 +745,11 @@ def uplink_join(args):
     settings = ["connection", "add", "type", "wifi", "con-name", name, "ssid", ssid,
                 "connection.autoconnect", "yes", "ipv4.method", "auto", "ipv6.method", "auto"]
     if ap:
-        # Never on the access point's adapter.
-        settings += ["match.interface-name", f"!{ap}"]
+        # Never on the access point's adapter: by its MAC address, which stays when the
+        # adapters' names (wlan0, wlan1) swap between boots.
+        mac = dict(wifi_devices()).get(ap)
+        if mac:
+            settings += ["802-11-wireless.mac-address-denylist", mac]
     if psk:
         settings += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", psk]
     code, output = nmcli(*settings)
@@ -866,7 +884,9 @@ def ap_set(args):
         new["psk"] = psk_arg(args)
     if "channel" in args:
         # 2.4 GHz only: the ESP32 nodes have no 5 GHz.
-        new["channel"] = int_arg(args, "channel", 1, 13)
+        # 1-11: an ESP32 starts with the world-wide channel set (1-11) and may not find an
+        # access point on 12 or 13 before it knows the country.
+        new["channel"] = int_arg(args, "channel", 1, 11)
     with ap_lock:
         if os.path.exists(ap_pending_path()):
             raise Refused("an earlier change of the access point waits for its confirmation (ap.confirm)", "busy")
@@ -1045,7 +1065,20 @@ def serial_flash(args):
     if not os.access(ESPTOOL, os.X_OK):
         raise Refused("esptool is not installed (it comes with the tunnel profile)", "unavailable")
     folder, pairs = stage_images(checked)
-    argv = [ESPTOOL, "--chip", "auto", "--port", port, "--baud", str(baud), "write-flash", *pairs]
+    # Clear the node's settings area first: a board that ran other firmware before keeps its old
+    # entries there, which can leave too little room for the node's config. Then write; at a
+    # slower speed once more if that fails (CH340 adapters, long cables).
+    tries = [baud] + ([115200] if baud != 115200 else [])
+    script = "\n".join([
+        "for b in " + " ".join(str(b) for b in tries) + "; do",
+        "  " + shlex.join([ESPTOOL, "--chip", "auto", "--port", port, "--baud", "BAUD", "erase-region", "0x9000", "0x6000"]).replace("BAUD", '"$b"')
+        + " && " + shlex.join([ESPTOOL, "--chip", "auto", "--port", port, "--baud", "BAUD", "write-flash", *pairs]).replace("BAUD", '"$b"')
+        + " && exit 0",
+        '  echo "Flashing at $b baud did not work."',
+        "done",
+        "exit 1",
+    ])
+    argv = ["/bin/sh", "-c", script]
     try:
         job_id = job_start("serial-flash", f"Flash the node on {os.path.basename(port)}", argv, cleanup=folder)
     except BaseException:

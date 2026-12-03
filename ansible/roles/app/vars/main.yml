@@ -18,13 +18,10 @@ app_uv_environment:
 app_firmware_text: "{{ app_firmware_version.content | default('') | b64decode | trim }}"
 app_firmware_pinned: >-
   {{ app_firmware_text if app_firmware_text is match('^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$') else '' }}
-# The fan's PWM chip number for config.toml.
-# "auto" when the chip is not visible yet (before the restart that loads the overlay):
-# the backend then finds it by its device name at runtime.
-app_pwm_found_chip: "{{ app_pwm_found.stdout_lines | default([]) | select | first | default('') }}"
-app_pwm_chip: >-
-  {{ (wt_fan_pwm_chip | int | string) if wt_fan_pwm_chip != 'auto'
-     else (app_pwm_found_chip if app_pwm_found_chip | length > 0 else '"auto"') }}
+# The fan's PWM chip for config.toml: "auto" unless set by hand. The backend and pwm-off find
+# the RP1 chip by its device (1f00098000.pwm) at every start: since kernel 6.11 the pwmchip
+# numbers follow the probe order and can change between boots (the cooler's PWM, a HAT).
+app_pwm_chip: "{{ (wt_fan_pwm_chip | int | string) if wt_fan_pwm_chip != 'auto' else '\"auto\"' }}"
 # The real agent on the tunnel; in a demo the backend simulates it unless wt_demo_use_agent.
 app_agent_socket: >-
   {{ '/run/windtunnel-agent/agent.sock' if (wt_profile == 'tunnel' or wt_demo_use_agent | bool) else '' }}

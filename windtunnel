@@ -327,6 +327,13 @@ print(json.loads(row[0]) if row else "")
   version="$(git_admin describe --tags --always --dirty 2>/dev/null || echo unknown)"
   branch="$(git_admin symbolic-ref --quiet --short HEAD 2>/dev/null || echo "none: rolled back, ./windtunnel update returns")"
   echo "Version:    $version   (branch: $branch)"
+  if command -v vcgencmd >/dev/null 2>&1; then
+    # Pi power: 0x0 is fine; anything else means the supply dropped (use the 27 W supply,
+    # and power the touchscreen separately).
+    throttled="$(vcgencmd get_throttled 2>/dev/null | sed 's/^throttled=//')"
+    if [[ "$throttled" == 0x0 ]]; then echo "Power:      ok (no undervoltage since the start)"
+    elif [[ -n "$throttled" ]]; then echo "Power:      UNDERVOLTAGE or throttling seen ($throttled): use the official 27 W supply, power the touchscreen separately"; fi
+  fi
   if [[ -x /opt/windtunnel/venv/bin/python ]]; then
     echo "Backend:    $(/opt/windtunnel/venv/bin/python -c 'import importlib.metadata as m; print(m.version("windtunnel"))' 2>/dev/null || echo unknown)"
   fi
