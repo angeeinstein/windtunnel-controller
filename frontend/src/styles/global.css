@@ -2,10 +2,13 @@
 /* Layout: instrument-console app shell. Header + nav rail on the 1920x1080 tunnel touchscreen,
    bottom tab bar on phones. Tunnel view = control column | live plots | value readouts. */
 :root{
+  color-scheme:light;
   --bg:#e9eef2; --panel:#ffffff; --panel-2:#f3f6f8; --line:#d3dbe2; --line-2:#e3e8ed;
   --fg:#14202b; --muted:#5a6a78; --faint:#8b98a4;
   --accent:#0a7aa3; --accent-soft:#d8eef6; --accent-fg:#ffffff;
-  --set:#c46d00; --fan:#7a5fc4; --lift:#1f8f6a; --drag:#cf3f57; --moment:#8a6bd1; --temp:#9a6b2f;
+  --set:#c46d00; --fan:#7a5fc4; --lift:#1f8f6a; --drag:#cf3f57; --moment:#8a6bd1; --temp:#9a6b2f; --q:#2f62c9;
+  /* channels without a colour of their own (formulas, raw node values; backend channels.PALETTE) */
+  --c1:#b8407f; --c2:#8a6a00; --c3:#c2481a; --c4:#4d7d1f; --c5:#4f6d8f;
   --ok:#1d8048; --ok-soft:#dcf1e4; --warn:#a86a00; --warn-soft:#fbefd6; --crit:#c42b2b; --crit-soft:#fadede;
   --stop:#d12b2b; --stop-fg:#ffffff; --shadow:0 1px 2px rgba(20,32,43,.06),0 2px 8px rgba(20,32,43,.05);
   --scrim:rgba(14,22,30,.45);
@@ -18,20 +21,24 @@
   --bg:#0c1216; --panel:#141c22; --panel-2:#19232a; --line:#2a3741; --line-2:#212c34;
   --fg:#e5ecf1; --muted:#93a2ae; --faint:#66757f;
   --accent:#3fb7de; --accent-soft:#12303c; --accent-fg:#06151b;
-  --set:#f2a33c; --fan:#a48df0; --lift:#3cc89a; --drag:#f0697f; --moment:#b89cf5; --temp:#d6a462;
+  --set:#f2a33c; --fan:#a48df0; --lift:#3cc89a; --drag:#f0697f; --moment:#b89cf5; --temp:#d6a462; --q:#6ea2ff;
+  --c1:#ee7bb8; --c2:#d9b440; --c3:#f58e5c; --c4:#93c86a; --c5:#9db4cf;
   --ok:#3ec27a; --ok-soft:#123323; --warn:#e3a43a; --warn-soft:#352812; --crit:#f06262; --crit-soft:#3a1717;
   --stop:#e23a3a; --stop-fg:#ffffff; --shadow:0 1px 2px rgba(0,0,0,.3); --scrim:rgba(0,0,0,.6); color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#0c1216; --panel:#141c22; --panel-2:#19232a; --line:#2a3741; --line-2:#212c34;
   --fg:#e5ecf1; --muted:#93a2ae; --faint:#66757f;
   --accent:#3fb7de; --accent-soft:#12303c; --accent-fg:#06151b;
-  --set:#f2a33c; --fan:#a48df0; --lift:#3cc89a; --drag:#f0697f; --moment:#b89cf5; --temp:#d6a462;
+  --set:#f2a33c; --fan:#a48df0; --lift:#3cc89a; --drag:#f0697f; --moment:#b89cf5; --temp:#d6a462; --q:#6ea2ff;
+  --c1:#ee7bb8; --c2:#d9b440; --c3:#f58e5c; --c4:#93c86a; --c5:#9db4cf;
   --ok:#3ec27a; --ok-soft:#123323; --warn:#e3a43a; --warn-soft:#352812; --crit:#f06262; --crit-soft:#3a1717;
   --stop:#e23a3a; --stop-fg:#ffffff; --shadow:0 1px 2px rgba(0,0,0,.3); --scrim:rgba(0,0,0,.6); color-scheme:dark}
 
 html,body{height:100%}
 body{background:var(--bg);color:var(--fg);font-family:var(--f-ui);font-size:16px;line-height:1.4;overflow:hidden;-webkit-tap-highlight-color:transparent}
 button,input,select,textarea{font:inherit;color:inherit}
+/* Check boxes and radio buttons in the app's colour and a touch-friendly size, in both themes. */
+input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:20px;height:20px;margin:0;flex:none;cursor:pointer}
 .num{font-family:var(--f-num);font-variant-numeric:tabular-nums}
 .mono{font-family:var(--f-mono);font-size:.85em}
 .muted{color:var(--muted)} .faint{color:var(--faint)}
@@ -136,9 +143,11 @@ main{grid-area:main;min-width:0;min-height:0;overflow:auto;padding-bottom:16px}
 .btn.danger{color:var(--crit);border-color:var(--crit)}
 .btn.sm{min-height:34px;padding:0 11px;font-size:14px}
 .btn.lg{min-height:56px;font-size:18px;padding:0 22px}
-.btn[disabled]{opacity:.45;cursor:not-allowed}
+/* Disabled: one neutral look for every kind of button, in both themes (a coloured button at half
+   strength turns pastel with white text on the light background). */
+.btn[disabled],.btn[disabled]:hover{background:var(--panel-2);border-color:var(--line-2);color:var(--faint);box-shadow:none;cursor:not-allowed}
 a.btn{color:inherit;text-decoration:none}
-a.btn.disabled{opacity:.45;pointer-events:none}
+a.btn.disabled{background:var(--panel-2);border-color:var(--line-2);color:var(--faint);pointer-events:none}
 .seg{display:flex;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:3px;gap:3px}
 .seg button{flex:1;border:0;background:transparent;border-radius:5px;min-height:40px;padding:0 12px;font-weight:600;color:var(--muted);cursor:pointer;white-space:nowrap}
 .seg button.on{background:var(--panel);color:var(--fg);box-shadow:var(--shadow)}
@@ -286,7 +295,7 @@ body.conn-lost .live-badge{visibility:hidden}
 .banner>span:not(.spin){flex:1}
 .series-pick{display:flex;flex-wrap:wrap;gap:8px}
 .series-pick label{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid var(--line);border-radius:999px;font-size:14px;cursor:pointer;background:var(--panel-2)}
-.series-pick input{width:18px;height:18px;accent-color:var(--accent)}
+.series-pick input{width:18px;height:18px}
 .timeline{position:relative;height:120px}
 .timeline canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y}
 .steplist{display:flex;flex-direction:column;gap:6px}
@@ -404,7 +413,7 @@ a{color:var(--accent)}
 .mstage .chordline{stroke:var(--faint);stroke-dasharray:5 4}
 .mstage .flow{stroke:var(--faint);stroke-width:1.4;fill:none}
 .mstage .flowhead{fill:var(--faint)}
-.mstage .rod{fill:var(--fg)}
+.mstage .rod{fill:var(--muted)}
 .mstage .refpt circle{fill:none;stroke:var(--moment);stroke-width:2.5}
 .mstage .refpt path{stroke:var(--moment);stroke-width:1.5}
 .mstage .grip{fill:var(--accent);fill-opacity:.15;stroke:var(--accent);stroke-width:2}

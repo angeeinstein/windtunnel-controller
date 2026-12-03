@@ -121,7 +121,7 @@ class Deriver:
         d = self.store.define
         d(Channel("airspeed", "Airspeed", "m/s", 2, "derived", "Flow", color="--accent", max_age_ms=500,
                   description="Pitot Δp → calibration → density"), rate_hz=100)
-        d(Channel("q", "Dynamic pressure", "Pa", 1, "derived", "Flow", color="--temp", max_age_ms=500,
+        d(Channel("q", "Dynamic pressure", "Pa", 1, "derived", "Flow", color="--q", max_age_ms=500,
                   description="Calibrated pitot Δp"), rate_hz=100)
         d(Channel("tair", "Air temperature", "°C", 1, "derived", "Flow", color="--temp", max_age_ms=1000,
                   description="Pitot node sensor temperature"), rate_hz=100)
@@ -142,14 +142,14 @@ class Deriver:
                                 (f["key"], f["label"], f["unit"], f["expression"], f["digits"]))
             self.db.set_setting("formulas_seeded", True)
         self.formulas.clear()
-        for r in self.db.query("SELECT * FROM formulas"):
+        for r in self.db.query("SELECT * FROM formulas ORDER BY rowid"):  # oldest first: their colours stay
             try:
                 self.formulas[r["key"]] = Formula(r["expression"])
             except FormulaError as e:
                 log.warning("formula %s invalid: %s", r["key"], e)
                 continue
             self.store.define(Channel(r["key"], r["label"], r["unit"], r["digits"], "formula", "Coefficients",
-                                      color="--muted", max_age_ms=500, description=r["expression"]))
+                                      color="auto", max_age_ms=500, description=r["expression"]))
         self.formula_order, self.formula_cyclic = formula_order(self.formulas)
 
     def formula_rows(self) -> list[dict]:
