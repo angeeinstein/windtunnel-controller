@@ -105,7 +105,7 @@ function saveModel(id: number | null, a: Draft): Promise<ModelsResponse> {
 
 export const newDraft = (kind: ModelKind, tag: string): Draft =>
   kind === 'airfoil'
-    ? { tag, kind, name: '', shape: { kind: 'naca', code: '0012' }, chord: 0.1, span: 0.2, pivot: 0.025, area: 0, ref_offset: 0, note: '' }
+    ? { tag, kind, name: 'NACA 0012', shape: { kind: 'naca', code: '0012' }, chord: 0.1, span: 0.2, pivot: 0.025, area: 0, ref_offset: 0, note: '' }
     : { tag, kind, name: '', shape: {}, chord: 0.08, span: 0, pivot: 0, area: 0.03, ref_offset: 0, note: '' };
 
 /** The library: find a model by its number or name and put it in the tunnel. */
@@ -137,7 +137,7 @@ function Library({ close }: { close: Close }) {
           </button>
           <button className="btn" onClick={() => openEditor({ mode: 'new', draft: newDraft('other', next) })}>
             <Icon name="plus" />
-            New other model
+            New model (not an airfoil)
           </button>
           <span style={{ flex: 1 }} />
           <button className="btn" onClick={close}>
@@ -154,8 +154,8 @@ function Library({ close }: { close: Close }) {
           <p className="muted">Loading…</p>
         ) : !lib.models.length ? (
           <div className="note">
-            The library is empty. Add each model you have with <b>New airfoil</b> or <b>New other model</b>: give it a number, write the number on the model, and enter
-            its dimensions.
+            The library is empty. Add each model you have with <b>New airfoil</b> or <b>New model (not an airfoil)</b>: give it a number, write the number on the
+            model, and enter its dimensions.
           </div>
         ) : !shown.length ? (
           <p className="muted">No model matches “{q}”.</p>
@@ -165,9 +165,9 @@ function Library({ close }: { close: Close }) {
               <thead>
                 <tr>
                   <th>No.</th>
-                  <th>Shape</th>
+                  <th className="wide-only">Shape</th>
                   <th>Name</th>
-                  <th>Kind</th>
+                  <th className="wide-only">Kind</th>
                   <th className="r">Size</th>
                   <th></th>
                 </tr>
@@ -191,7 +191,7 @@ function Library({ close }: { close: Close }) {
                     <td className="num">
                       <b>{a.tag}</b>
                     </td>
-                    <td>
+                    <td className="wide-only">
                       <ModelIcon m={a} />
                     </td>
                     <td>
@@ -207,7 +207,7 @@ function Library({ close }: { close: Close }) {
                         </div>
                       ) : null}
                     </td>
-                    <td className={`kind ${a.kind}`}>{KIND_NAME[a.kind]}</td>
+                    <td className={`kind ${a.kind} wide-only`}>{KIND_NAME[a.kind]}</td>
                     <td className="r num">{a.kind === 'airfoil' ? `${fmt(a.chord * 1000, 0)} mm chord` : `${fmt(a.area, 4)} m²`}</td>
                     <td className="r">
                       <button
@@ -269,8 +269,8 @@ function Editor({ close, o }: { close: Close; o: EditorOpts }) {
       () => {
         const tag = a.tag.trim();
         toast(o.mode === 'new' ? `Model ${tag} added to the library` : `Model ${tag} saved`);
+        // the constants follow by themselves (constants.changed) when the entry is the mounted model
         if (o.mode === 'new' && o.putInTunnel) void setConstants({ model_tag: tag });
-        void api.get('/api/constants').then((c) => setLive({ constants: c }), () => undefined);
         close();
       },
       (e: unknown) => setErr(errorMessage(e)),
@@ -290,7 +290,7 @@ function Editor({ close, o }: { close: Close; o: EditorOpts }) {
         }, fail),
       'danger',
     );
-  const title = o.mode === 'own' ? 'Model in the tunnel (own values)' : o.mode === 'new' ? (air ? 'New airfoil' : 'New other model') : `Model ${start.tag}`;
+  const title = o.mode === 'own' ? 'Model in the tunnel (own values)' : o.mode === 'new' ? (air ? 'New airfoil' : 'New model (not an airfoil)') : `Model ${start.tag}`;
   return (
     <Modal
       title={title}
@@ -376,10 +376,9 @@ function ShapePicker({ draft, set }: { draft: Draft; set: (p: Partial<Draft>) =>
   const [tab, setTab] = useState<Tab>(tabOf(draft.shape));
   const shape = draft.shape;
   const code = 'kind' in shape && shape.kind === 'naca' ? shape.code : '';
-  const pick = (c: string) => {
-    const named = !draft.name.trim() || nacaIn(draft.name) !== null;
-    set({ shape: { kind: 'naca', code: c }, ...(named ? { name: `NACA ${c}` } : {}) });
-  };
+  // A name that is empty or only a NACA code follows the chosen section; a name of its own stays.
+  const named = !draft.name.trim() || nacaIn(draft.name) !== null;
+  const pick = (c: string) => set({ shape: { kind: 'naca', code: c }, ...(named ? { name: `NACA ${c}` } : {}) });
   const four = code.length === 4 ? code : '2412';
   const step = (i: 0 | 1 | 2, d: number) => {
     let m = Number(four[0]);
@@ -387,25 +386,29 @@ function ShapePicker({ draft, set }: { draft: Draft; set: (p: Partial<Draft>) =>
     let t = Number(four.slice(2));
     if (i === 0) m = Math.max(0, Math.min(9, m + d));
     if (i === 1) p = Math.max(1, Math.min(9, p + d));
+    if (m && !p) p = 4; // camber needs a place: 40 % of the chord, the usual one
     if (i === 2) t = Math.max(4, Math.min(40, t + d));
     pick(`${m}${m ? p : 0}${String(t).padStart(2, '0')}`);
   };
   const [dat, setDat] = useState('kind' in shape && shape.kind === 'points' ? `${shape.name ?? ''}\n${shape.points.map((q) => q.join(' ')).join('\n')}` : '');
   const [datMsg, setDatMsg] = useState('');
   const file = useRef<HTMLInputElement>(null);
+  // Read as typed or pasted, so what is in the box is what is saved.
   const applyDat = (text: string) => {
+    setDat(text);
+    if (!text.trim()) return setDatMsg('');
     const r = parseDat(text);
     if (!r) {
-      setDatMsg('Could not read the coordinates: a name line, then 8 to 400 lines of “x y” in chord fractions (0 to 1).');
+      setDatMsg('Not readable yet: a name line, then 8 to 400 lines of “x y” in chord fractions (0 to 1). The section stays as it was.');
       return;
     }
-    setDatMsg(`${r.points.length} points read${r.name ? ` (${r.name})` : ''}.`);
-    set({ shape: { kind: 'points', name: r.name, points: r.points }, ...(!draft.name.trim() && r.name ? { name: r.name } : {}) });
+    setDatMsg(`${r.points.length} points read${r.name ? ` (${r.name})` : ''}: this section is used.`);
+    set({ shape: { kind: 'points', name: r.name, points: r.points }, ...(named && r.name ? { name: r.name } : {}) });
   };
   return (
     <div className="field">
       <label className="label">Section shape</label>
-      <div className="seg sm" role="group" aria-label="Kind of section">
+      <div className="seg sm wrap" role="group" aria-label="Kind of section">
         {(
           [
             ['common', 'Common'],
@@ -449,11 +452,11 @@ function ShapePicker({ draft, set }: { draft: Draft; set: (p: Partial<Draft>) =>
             <div key={l} className="dg">
               <small>{l}</small>
               <div className="st">
-                <button aria-label={`${l} down`} onClick={() => step(i as 0 | 1 | 2, -1)}>
+                <button aria-label={`${l} down`} disabled={i === 1 && four[0] === '0'} onClick={() => step(i as 0 | 1 | 2, -1)}>
                   −
                 </button>
                 <b>{v}</b>
-                <button aria-label={`${l} up`} onClick={() => step(i as 0 | 1 | 2, 1)}>
+                <button aria-label={`${l} up`} disabled={i === 1 && four[0] === '0'} onClick={() => step(i as 0 | 1 | 2, 1)}>
                   +
                 </button>
               </div>
@@ -467,11 +470,8 @@ function ShapePicker({ draft, set }: { draft: Draft; set: (p: Partial<Draft>) =>
             Coordinates in the usual .dat form: a name line, then “x y” per line, as on airfoiltools.com or in the UIUC database. Paste them or load the file (for
             example from a USB stick).
           </p>
-          <textarea className="mono" rows={6} value={dat} spellCheck={false} aria-label="Coordinates" onChange={(e) => setDat(e.target.value)} />
+          <textarea className="mono" rows={6} value={dat} spellCheck={false} aria-label="Coordinates" onChange={(e) => applyDat(e.target.value)} />
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button className="btn sm pri" onClick={() => applyDat(dat)}>
-              Use these coordinates
-            </button>
             <button className="btn sm" onClick={() => file.current?.click()}>
               Load a file
             </button>
@@ -485,10 +485,7 @@ function ShapePicker({ draft, set }: { draft: Draft; set: (p: Partial<Draft>) =>
                 e.target.value = '';
                 if (!f) return;
                 if (f.size > 100_000) return setDatMsg('That file is too large for coordinates.');
-                void f.text().then((t) => {
-                  setDat(t);
-                  applyDat(t);
-                });
+                void f.text().then(applyDat);
               }}
             />
             <span className="muted" style={{ fontSize: 13 }}>
@@ -498,6 +495,7 @@ function ShapePicker({ draft, set }: { draft: Draft; set: (p: Partial<Draft>) =>
         </>
       ) : null}
       {'kind' in shape && shape.kind === 'naca' && !validNaca(shape.code) ? <div className="note warn">NACA {shape.code} cannot be drawn: a stand-in shape is shown.</div> : null}
+      {!('kind' in shape) ? <div className="note">No section set yet: a stand-in (NACA 0012) is drawn. Choose the section above.</div> : null}
     </div>
   );
 }

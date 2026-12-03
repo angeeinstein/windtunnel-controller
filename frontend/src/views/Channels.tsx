@@ -158,7 +158,7 @@ function ConstantsPanel() {
           ['Rod from the leading edge', `${fmt(M.pivot, 4)} m`, null],
         ] as [string, string, null][])
       : []),
-    ['Moment reference point behind the rod', `${fmt(M.ref_offset, 4)} m`, null],
+    [`Moment reference point behind the ${M.kind === 'airfoil' ? 'rod' : 'mount'}`, `${fmt(M.ref_offset, 4)} m`, null],
     ['Ambient pressure', `${fmt(M.p_amb, 1)} hPa`, ['p_amb', 'hPa', 800, 1100, 1]],
   ];
   return (

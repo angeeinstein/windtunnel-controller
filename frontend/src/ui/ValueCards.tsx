@@ -1,6 +1,5 @@
 /* The value cards beside the plots (mockup WT.views.tunnel): each channel's 5 s mean, its spread
-   and rate; a tap opens its plot. `rough` marks channels whose accuracy is not yet checked
-   (the balance's moment, D51). */
+   and rate; a tap opens its plot. Channels whose accuracy is not yet checked are marked rough. */
 import type { CSSProperties } from 'react';
 import { openPlot } from '../chart/PlotDialog';
 import { nodeDown } from '../lib/channels';
@@ -11,7 +10,11 @@ import { useLive } from '../store/live';
 /** A channel key, and whether its card is the smaller kind. */
 export type Card = [string, boolean];
 
-export function ValueCards({ cards, rough = [] }: { cards: Card[]; rough?: string[] }) {
+// The balance measures the moment only roughly until it has been checked on the tunnel (D51,
+// docs/hardware/force-balance.md): on every screen its cards say so.
+const ROUGH = ['moment', 'cm'];
+
+export function ValueCards({ cards }: { cards: Card[] }) {
   useNow(450); // the mockup refreshes the cards about twice a second
   const { values, channels, nodes } = useLive.getState();
   return (
@@ -29,7 +32,7 @@ export function ValueCards({ cards, rough = [] }: { cards: Card[]; rough?: strin
         if (down) pill = ['node offline', 'crit'];
         else if (isV && !stale && x!.mean! < 3 && x!.mean! > 0.2) pill = ['low confidence', 'warn'];
         else if (c.kind === 'formula' && (stale || val?.st === 7)) pill = ['needs flow', ''];
-        else if (rough.includes(k)) pill = ['rough', 'warn'];
+        else if (ROUGH.includes(k)) pill = ['rough', 'warn'];
         const dig = c.digits;
         return (
           <div

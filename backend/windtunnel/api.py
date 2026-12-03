@@ -347,14 +347,24 @@ class ConstantsBody(Body):
     shape: ShapeBody | None = None
     aoa: float | None = Field(None, ge=-90, le=90)
     chord: float | None = Field(None, gt=0, le=5)
-    span: float | None = Field(None, gt=0, le=5)
+    span: float | None = Field(None, ge=0, le=5)
     pivot: float | None = Field(None, ge=0, le=5)
-    area: float | None = Field(None, gt=0, le=10)
+    area: float | None = Field(None, ge=0, le=10)
     ref_offset: float | None = Field(None, ge=-5, le=5)
     p_amb: float | None = Field(None, ge=500, le=1200)
 
 
 MODEL_FIELDS = ("model", "kind", "shape", "chord", "span", "pivot", "area", "ref_offset")
+BODY_FIELDS = ("kind", "shape", "chord", "span", "pivot", "area", "ref_offset")  # what the model physically is
+
+
+def _swapped(old: dict, new: dict) -> bool:
+    """Whether a different model is now mounted (it weighs differently: tare). Another library
+    number for a library model, or other dimensions or section; not a rename, and not adding the
+    mounted model to the library."""
+    if old.get("model_tag") and new.get("model_tag") and old["model_tag"] != new["model_tag"]:
+        return True
+    return any(old.get(k) != new.get(k) for k in BODY_FIELDS)
 
 
 @router.patch("/constants")
@@ -372,12 +382,23 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
                 values["shape"] = check_shape(values["shape"])
             except LibraryError as e:
                 raise fail(400, "invalid_shape", str(e)) from e
-    if "chord" in values or "pivot" in values:
-        chord, pivot = values.get("chord", c.deriver.constants["chord"]), values.get("pivot", c.deriver.constants["pivot"])
-        if values.get("kind", c.deriver.constants["kind"]) == "airfoil" and pivot > chord:
-            raise fail(400, "invalid_pivot", f"The rod ({pivot * 1000:.1f} mm from the leading edge) would be behind the "
-                       f"trailing edge (chord {chord * 1000:.1f} mm). Change the rod position first.")
+    if any(k in values for k in MODEL_FIELDS):
+        # The model as it will be must have what its kind needs (as the library checks it).
+        m = {**c.deriver.constants, **values}
+        if m["kind"] == "airfoil":
+            if m["span"] <= 0:
+                raise fail(400, "invalid_model", "An airfoil needs a span more than 0.")
+            if m["pivot"] > m["chord"]:
+                raise fail(400, "invalid_pivot", f"The rod ({m['pivot'] * 1000:.1f} mm from the leading edge) would be behind "
+                           f"the trailing edge (chord {m['chord'] * 1000:.1f} mm). Change the rod position first.")
+        else:
+            if m["area"] <= 0:
+                raise fail(400, "invalid_model", "Another model needs a reference area more than 0.")
+            values.update({"span": 0.0, "pivot": 0.0, "shape": {}})  # an airfoil's dimensions do not apply
+    before = dict(c.deriver.constants)
     c.deriver.set_constants(values)
+    if _swapped(before, c.deriver.constants):
+        c.deriver.set_tare_needed(True)
     c.sync_plant()
     c.ui.event("constants.changed", c.deriver.constants_dict())  # other screens show what the formulas use
     return c.deriver.constants_dict()
@@ -563,6 +584,7 @@ async def tare_balance(c: Core = Depends(core)) -> dict:
     cal["zero"] = {cell: m["mean"] for cell, m in _cell_means(c, 2.0).items()}
     c.deriver.save_calibration("balance", cal)
     c.ui.event("calibration.changed", {"kind": "balance"})
+    c.ui.event("constants.changed", c.deriver.constants_dict())  # the Model screen's tare request is done
     return {"zero": cal["zero"]}
 
 
@@ -639,6 +661,7 @@ async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depen
             "inputs": inputs, "zero": body.zero, "matrix": matrix, "points": points, "residuals": residuals,
             "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()})
         c.ui.event("calibration.changed", {"kind": "balance"})
+        c.ui.event("constants.changed", c.deriver.constants_dict())
     return {"inputs": inputs, "matrix": matrix, "residuals": residuals, "worst": worst}
 
 

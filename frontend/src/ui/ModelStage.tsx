@@ -1,7 +1,8 @@
 /* The model in the tunnel at its angle (D51): the outline turned about its rod or mount, the flow
    coming from the left, and the measured lift and drag as arrows at the moment reference point
-   (drag drawn 10× longer). Drag the model (anywhere but the rod) to turn it; onAngle gets the
-   angle while dragging and once more, rounded to 0.5°, when it is let go. The moment is not
+   (drag drawn 10× longer). Drag the model's outline (or the grip at its back) to turn it: onTurn
+   gets the angle while dragging, and once more, rounded to 0.5°, with done when it is let go
+   after a real move; a tap, or a cancelled touch, gives null (no change). The moment is not
    drawn: the balance measures it only roughly so far (see docs/hardware/force-balance.md). */
 import { useRef, type PointerEvent as RPointerEvent } from 'react';
 import type { ModelDims } from '../api/models';
@@ -10,25 +11,52 @@ import { geometry } from '../lib/shapes';
 
 const W = 760;
 const H = 280;
-const MX = 330; // the rod or mount on screen
-const MY = 140;
-const PX = 430; // drawn length in pixels
+const PAD = 26;
+const FLOW_X = 92; // the flow arrows on the left
+const MAX_PX = 430; // drawn length in pixels at most
 const N_PX = 40; // pixels per newton (lift; drag 10× that)
-const MIN_A = -20;
-const MAX_A = 25;
+export const MIN_A = -20;
+export const MAX_A = 25;
+const DEAD = 34; // pixels around the mount where the angle cannot be told
+const MOVED = 5; // pixels a pointer must move before it turns the model
 
 interface Props {
   m: ModelDims;
   aoa: number;
   lift: number | null;
   drag: number | null;
-  onAngle?: (deg: number, done: boolean) => void;
+  /** the angle while turning; done: let go after a real move; null: ended without a change */
+  onTurn?: (deg: number | null, done: boolean) => void;
 }
 
-export function ModelStage({ m, aoa, lift, drag, onAngle }: Props) {
+/** Scale and place of the drawing so the model stays inside it at every angle from MIN_A to MAX_A. */
+function fit(pts: [number, number][], mount: number): { px: number; mx: number; my: number } {
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let y0 = Infinity;
+  let y1 = -Infinity;
+  for (let a = MIN_A; a <= MAX_A; a += 5) {
+    const c = Math.cos((a * Math.PI) / 180);
+    const s = Math.sin((a * Math.PI) / 180);
+    for (const [x, y] of pts) {
+      const X = x - mount;
+      const px = X * c + y * s;
+      const py = -(-X * s + y * c);
+      x0 = Math.min(x0, px);
+      x1 = Math.max(x1, px);
+      y0 = Math.min(y0, py);
+      y1 = Math.max(y1, py);
+    }
+  }
+  const px = Math.min(MAX_PX, (W - FLOW_X - 2 * PAD) / (x1 - x0), (H - 2 * PAD) / (y1 - y0));
+  return { px, mx: FLOW_X + PAD - x0 * px + (W - FLOW_X - 2 * PAD - (x1 - x0) * px) / 2, my: PAD - y0 * px + (H - 2 * PAD - (y1 - y0) * px) / 2 };
+}
+
+export function ModelStage({ m, aoa, lift, drag, onTurn }: Props) {
   const g = geometry(m);
+  const { px: PX, mx: MX, my: MY } = fit(g.pts, g.mount);
   const svg = useRef<SVGSVGElement>(null);
-  const drag0 = useRef<{ a: number; base: number } | null>(null);
+  const turn = useRef<{ base: number; delta: number; last: number | null; x: number; y: number; moved: boolean } | null>(null);
   const r = (aoa * Math.PI) / 180;
   const c = Math.cos(r);
   const s = Math.sin(r);
@@ -51,41 +79,62 @@ export function ModelStage({ m, aoa, lift, drag, onAngle }: Props) {
     const b = svg.current!.getBoundingClientRect();
     return [((e.clientX - b.left) / b.width) * W, ((e.clientY - b.top) / b.height) * H];
   };
-  // Angle of the pointer seen from the mount: behind the mount (the trailing edge) down is nose-up.
-  const angleAt = ([x, y]: [number, number]) => {
+  // Direction of the pointer seen from the mount, as a line through it (behind the mount, down is
+  // nose-up), or null inside the dead zone where it cannot be told.
+  const angleAt = ([x, y]: [number, number]): number | null => {
     const dx = x - MX;
     const dy = y - MY;
-    return dx >= 0 ? (Math.atan2(dy, dx) * 180) / Math.PI : (Math.atan2(-dy, -dx) * 180) / Math.PI;
+    if (Math.hypot(dx, dy) < DEAD) return null;
+    return (Math.atan2(dy, dx) * 180) / Math.PI;
   };
   const clamp = (a: number) => Math.max(MIN_A, Math.min(MAX_A, a));
   const down = (e: RPointerEvent<SVGSVGElement>) => {
-    if (!onAngle) return;
+    if (!onTurn) return;
+    const t = e.target as Element;
+    if (!t.closest('.section, .grip')) return; // the rest of the drawing scrolls the page as usual
     const p = pt(e);
-    if (Math.hypot(p[0] - MX, p[1] - MY) < 34) return; // too close to the mount to tell an angle
-    drag0.current = { a: angleAt(p), base: aoa };
+    turn.current = { base: aoa, delta: 0, last: angleAt(p), x: p[0], y: p[1], moved: false };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const move = (e: RPointerEvent<SVGSVGElement>) => {
-    const d = drag0.current;
-    if (d && onAngle) onAngle(clamp(d.base + angleAt(pt(e)) - d.a), false);
+    const d = turn.current;
+    if (!d || !onTurn) return;
+    const p = pt(e);
+    if (!d.moved && Math.hypot(p[0] - d.x, p[1] - d.y) < MOVED) return;
+    d.moved = true;
+    const a = angleAt(p);
+    if (a !== null && d.last !== null) {
+      // the change since the last move, as a line (±90°): no jump when the pointer passes the mount
+      let step = a - d.last;
+      step = ((((step + 90) % 180) + 180) % 180) - 90;
+      d.delta += step;
+    }
+    if (a !== null) d.last = a;
+    onTurn(clamp(d.base + d.delta), false);
   };
-  const up = (e: RPointerEvent<SVGSVGElement>) => {
-    const d = drag0.current;
-    drag0.current = null;
-    if (d && onAngle) onAngle(Math.round(clamp(d.base + angleAt(pt(e)) - d.a) * 2) / 2, true);
+  const up = () => {
+    const d = turn.current;
+    turn.current = null;
+    if (!d || !onTurn) return;
+    if (d.moved) onTurn(Math.round(clamp(d.base + d.delta) * 2) / 2, true);
+    else onTurn(null, false);
+  };
+  const cancel = () => {
+    turn.current = null;
+    onTurn?.(null, false);
   };
 
   return (
     <svg
       ref={svg}
-      className={`mstage ${onAngle ? 'turnable' : ''}`}
+      className={`mstage ${onTurn ? 'turnable' : ''}`}
       viewBox={`0 0 ${W} ${H}`}
       role="img"
       aria-label={`${m.name} at ${fmt(aoa, 1)}°${on ? `: lift ${fmt(lift, 2)} N, drag ${fmt(drag, 3)} N` : ''}`}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
-      onPointerCancel={up}
+      onPointerCancel={cancel}
     >
       <defs>
         <marker id="ms-l" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" orient="auto">
@@ -99,7 +148,7 @@ export function ModelStage({ m, aoa, lift, drag, onAngle }: Props) {
         </marker>
       </defs>
       {[55, 110, 165, 220].map((y) => (
-        <path key={y} className="flow" d={`M14,${y} H70`} markerEnd="url(#ms-f)" />
+        <path key={y} className="flow" d={`M14,${y} H${FLOW_X - 22}`} markerEnd="url(#ms-f)" />
       ))}
       <path className="section" d={outline} />
       <line className="chordline" x1={lx} y1={ly} x2={tx} y2={ty} />
@@ -110,7 +159,7 @@ export function ModelStage({ m, aoa, lift, drag, onAngle }: Props) {
         <circle r={7} />
         <path d="M-11,0H11M0,-11V11" />
       </g>
-      {onAngle ? <circle className="grip" cx={gx} cy={gy} r={18} /> : null}
+      {onTurn ? <circle className="grip" cx={gx} cy={gy} r={18} /> : null}
       {/* labels only with their arrows: with no flow both would sit on the reference point */}
       {on && Math.abs(L) >= 1 ? (
         <text className="tl" x={rx + 12} y={ry - L + (L < 0 ? 20 : 6)}>

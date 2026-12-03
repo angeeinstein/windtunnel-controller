@@ -101,12 +101,18 @@ export function topAt(pts: Pt[], x: number): number {
     airfoiltools.com and in the UIUC database). Lednicer files (two halves with a count line) are
     read too: the count line is skipped and the lower half reversed. Null when unreadable. */
 export function parseDat(text: string): { name: string; points: Pt[] } | null {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // Decimal commas (as a German spreadsheet writes them) when the numbers are split by blanks.
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => (/^-?\d+,\d+[\s;]+-?\d+,\d+/.test(l) ? l.replace(/(\d),(\d)/g, '$1.$2') : l));
   if (lines.length < 9) return null;
-  const nums = (l: string) => l.split(/[\s,;]+/).map(Number);
+  const nums = (l: string) => l.split(/[\s,;]+/).filter(Boolean).map(Number);
   const first = nums(lines[0]);
-  const hasName = !(first.length >= 2 && first.every(Number.isFinite) && Math.abs(first[0]) <= 1.05);
-  const name = hasName ? lines[0].slice(0, 60) : '';
+  const hasName = !(first.length >= 2 && Number.isFinite(first[0]) && Number.isFinite(first[1]));
+  // a column header ("x y", "x,y") is not a name
+  const name = hasName && !/^x[\s,;]+y$/i.test(lines[0]) ? lines[0].slice(0, 60) : '';
   let rows = (hasName ? lines.slice(1) : lines).map(nums).filter((p) => p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]));
   // Lednicer: "61. 61." first (point counts), then upper LE→TE, then lower LE→TE.
   if (rows.length && rows[0][0] > 1.5 && rows[0][1] > 1.5) {

@@ -351,6 +351,10 @@ def test_model_library_sets_the_model(client):
     assert r.status_code == 400 and "8 to 400 points" in r.json()["error"]["message"]
     r = client.post("/api/models", json={**new, "tag": "6", "shape": {"kind": "naca", "code": "1"}})
     assert r.status_code == 400
+    r = client.post("/api/models", json={**new, "tag": "6", "shape": {"kind": "points", "points": new["shape"]["points"]}})
+    six = next(m for m in r.json()["models"] if m["tag"] == "6")
+    assert r.status_code == 200 and six["shape"]["name"] == ""  # not "None"
+    client.delete(f"/api/models/{six['id']}")
     c = client.patch("/api/constants", json={"model_tag": "5"}).json()
     assert (c["model"], c["chord"], c["pivot"], c["model_tag"], c["kind"]) == ("Clark Y", 0.14, 0.035, "5", "airfoil")
     assert c["shape"]["kind"] == "points" and len(c["shape"]["points"]) == 8
@@ -369,6 +373,21 @@ def test_model_library_sets_the_model(client):
     assert client.patch("/api/constants", json={"model_tag": "99"}).status_code == 404
     assert client.patch("/api/constants", json={"pivot": 0.5}).status_code == 400
     assert client.patch("/api/constants", json={"aoa": 3}).status_code == 200  # only lengths are checked
+    # A kind needs its dimensions: an airfoil becoming another model without an area is refused.
+    r = client.patch("/api/constants", json={"kind": "other"})
+    assert r.status_code == 400 and "reference area" in r.json()["error"]["message"]
+    c = client.patch("/api/constants", json={"kind": "other", "area": 0.05, "chord": 0.1, "ref_offset": -0.01}).json()
+    assert (c["span"], c["pivot"], c["shape"], c["area"], c["ref_offset"]) == (0.0, 0.0, {}, 0.05, -0.01)
+    assert client.patch("/api/constants", json={"kind": "airfoil"}).status_code == 400  # no span
+    # A different model mounted asks for a tare; a rename or adding it to the library does not.
+    assert c["tare_needed"] is True
+    client.app.state.core.deriver.set_tare_needed(False)
+    assert client.patch("/api/constants", json={"model": "Renamed"}).json()["tare_needed"] is False
+    assert client.patch("/api/constants", json={"chord": 0.12}).json()["tare_needed"] is True
+    client.app.state.core.deriver.set_tare_needed(False)
+    # Runs keep the reference values the formulas used.
+    run = client.post("/api/runs", json={"name": "ref"}).json()
+    assert run["meta"]["constants"]["area"] == 0.05
     # Another model: reference area, length and point as entered; the formulas use them.
     c = client.patch("/api/constants", json={"model_tag": "12"}).json()
     assert (c["kind"], c["area"], c["chord"], c["ref_offset"]) == ("other", 0.045, 0.08, 0.015)
@@ -393,7 +412,8 @@ def test_airfoils_become_models_on_upgrade(tmp_path):
         conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
     conn.executemany("INSERT INTO airfoils(tag,name,chord,span,pivot,note) VALUES(?,?,?,?,?,?)",
                      [("1", "NACA 2412", 0.12, 0.2, 0.03, "mine"), ("2", "naca23015 rough", 0.1, 0.2, 0.025, ""),
-                      ("3", "Clark Y", 0.1, 0.2, 0.03, ""), ("4", "NACA 123456", 0.1, 0.2, 0.03, "")])
+                      ("3", "Clark Y", 0.1, 0.2, 0.03, ""), ("4", "NACA 123456", 0.1, 0.2, 0.03, ""),
+                      ("5", "NACA 23112", 0.1, 0.2, 0.03, ""), ("6", "NACA 0000", 0.1, 0.2, 0.03, "")])
     conn.execute("INSERT INTO settings(key,value) VALUES('constants',?)", (_json.dumps({"airfoil": "1", "aoa": 5.0}),))
     conn.commit()
     conn.close()
@@ -402,7 +422,8 @@ def test_airfoils_become_models_on_upgrade(tmp_path):
     assert rows["1"]["name"] == "NACA 2412" and rows["1"]["note"] == "mine" and rows["1"]["kind"] == "airfoil"
     assert _json.loads(rows["1"]["shape"]) == {"kind": "naca", "code": "2412"}
     assert _json.loads(rows["2"]["shape"]) == {"kind": "naca", "code": "23015"}
-    assert _json.loads(rows["3"]["shape"]) == {} and _json.loads(rows["4"]["shape"]) == {}
+    # No section a drawing cannot make (it could not be saved again): a reflexed 5-digit, thickness 00.
+    assert all(_json.loads(rows[t]["shape"]) == {} for t in ("3", "4", "5", "6"))
     assert db.get_setting("constants") == {"model_tag": "1", "aoa": 5.0, "shape": {"kind": "naca", "code": "2412"}}
 
 

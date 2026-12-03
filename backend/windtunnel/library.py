@@ -36,7 +36,7 @@ def check_shape(shape: dict[str, Any]) -> dict[str, Any]:
         return {}
     kind = shape.get("kind")
     if kind == "naca":
-        code = str(shape.get("code", ""))
+        code = str(shape.get("code") or "")
         if not re.fullmatch(r"[0-9]{4}|[1-6][1-5]0[0-9]{2}", code) or int(code[-2:]) == 0:
             raise LibraryError(f"NACA {code} is not a 4- or 5-digit section this program can draw.")
         return {"kind": "naca", "code": code}
@@ -52,7 +52,7 @@ def check_shape(shape: dict[str, Any]) -> dict[str, Any]:
             if not (-0.05 <= x <= 1.05 and -0.5 <= y <= 0.5):
                 raise LibraryError("Coordinates must be in chord fractions: x from 0 to 1, y within ±0.5.")
             clean.append([round(x, 6), round(y, 6)])
-        return {"kind": "points", "name": str(shape.get("name", ""))[:60], "points": clean}
+        return {"kind": "points", "name": str(shape.get("name") or "")[:60], "points": clean}
     raise LibraryError("Unknown kind of section shape.")
 
 

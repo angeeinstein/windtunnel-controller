@@ -156,6 +156,8 @@ export interface Constants extends Omit<ModelDims, 'name'> {
   model_tag: string;
   aoa: number;
   p_amb: number;
+  /** a different model was mounted since the balance was last zeroed: tare (D51) */
+  tare_needed?: boolean;
 }
 
 /** A model in the library (backend library.py): `tag` is the number written on it. */

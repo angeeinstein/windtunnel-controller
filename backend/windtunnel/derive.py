@@ -25,7 +25,7 @@ log = logging.getLogger("windtunnel.derive")
 # reference length as `chord` and moment reference point behind the mount), and the ambient
 # pressure (hPa). The reference values the formulas use come from library.reference().
 DEFAULT_CONSTANTS: dict[str, Any] = {
-    "model": "NACA 0012", "model_tag": "", "kind": "airfoil", "shape": {"kind": "naca", "code": "0012"},
+    "model": "NACA 0012", "model_tag": "", "kind": "airfoil", "shape": {},
     "aoa": 0.0, "chord": 0.10, "span": 0.20, "pivot": 0.025, "area": 0.0, "ref_offset": 0.0, "p_amb": 975.0}
 TEXT_CONSTANTS = {"model", "model_tag", "kind"}
 DEFAULT_FORMULAS = [
@@ -65,6 +65,9 @@ class Deriver:
         self.sources = db.get_setting("sources", SOURCES)
         self.air_cal = AirspeedCalibration()
         self.bal_cal: BalanceCalibration | None = None  # None: the balance is not calibrated
+        # A different model was mounted since the balance was last zeroed (D51): the Model screen
+        # asks for a tare. Kept in the settings, so a reload or restart does not lose it.
+        self.tare_needed: bool = bool(db.get_setting("tare_needed", False))
         self.formulas: dict[str, Formula] = {}
         self.formula_order: list[str] = []
         self.formula_cyclic: set[str] = set()
@@ -100,11 +103,18 @@ class Deriver:
                 # moment right. The balance needs a calibration with the wizard.
                 log.warning("The saved balance calibration is of the old per-cell kind. Calibrate the balance again.")
 
+    def set_tare_needed(self, needed: bool) -> None:
+        if needed != self.tare_needed:
+            self.tare_needed = needed
+            self.db.set_setting("tare_needed", needed)
+
     def save_calibration(self, kind: str, data: dict) -> None:
         # One transaction: a power cut in between must not leave no active calibration.
         self.db.atomic([("UPDATE calibrations SET active=0 WHERE kind=?", (kind,)),
                         ("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))])
         self.db.event("calibration.changed", {"kind": kind})
+        if kind == "balance":
+            self.set_tare_needed(False)  # a new zero (tare or calibration) is taken with this model
         self._load_calibrations()
 
     def _define(self) -> None:
@@ -151,7 +161,7 @@ class Deriver:
     def constants_dict(self) -> dict[str, Any]:
         """The model constants as the UI shows them, with the reference values the formulas use."""
         env = self.constant_env()
-        return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"]}
+        return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"], "tare_needed": self.tare_needed}
 
     def constant_env(self) -> dict[str, float]:
         """The constants formulas can use: aoa, chord (the reference length), span, area (the

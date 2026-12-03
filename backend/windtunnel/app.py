@@ -76,7 +76,8 @@ class Core:
         fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
                                                                    settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
         self.control = ControlService(self.store, self.db, fan, self.ui.event)
-        self.runs = RunService(self.db, lambda: dict(self.deriver.constants))
+        # Runs keep the constants with the reference values the formulas used (area, ref_offset).
+        self.runs = RunService(self.db, self.deriver.constants_dict)
         self.library = ModelLibrary(self.db)
         if self.plant:
             self._seed_demo()

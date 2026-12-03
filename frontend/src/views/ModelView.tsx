@@ -2,16 +2,16 @@
    from the library (or with its own values), its angle (drag the drawing or tap ±0.5°), the
    measured lift and drag drawn on it, its reference values, and the value cards. The fan is set
    on the Tunnel screen. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Constants, ModelDims } from '../api/models';
 import { fmt } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { KIND_NAME, modelTitle, reference } from '../lib/model';
-import { onEvent, setLive, useLive } from '../store/live';
+import { onEvent, useLive } from '../store/live';
 import { confirmDialog } from '../ui/dialogs';
-import { ModelStage } from '../ui/ModelStage';
+import { MAX_A, MIN_A, ModelStage } from '../ui/ModelStage';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
 import { openEditor, openLibrary, setConstants } from './Library';
@@ -25,8 +25,6 @@ const CARDS: Card[] = [
   ['cd', true],
   ['cm', true],
 ];
-// The balance measures the moment only roughly until it has been checked on the tunnel (D51).
-const ROUGH = ['moment', 'cm'];
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 
@@ -46,7 +44,7 @@ export function ModelView() {
   return (
     <div className="modelv">
       <div className="modelmain">{M ? <ModelPanel M={M} /> : <p className="muted">Loading…</p>}</div>
-      <ValueCards cards={CARDS} rough={ROUGH} />
+      <ValueCards cards={CARDS} />
     </div>
   );
 }
@@ -54,17 +52,27 @@ export function ModelView() {
 function ModelPanel({ M }: { M: Constants }) {
   useNow(450);
   const { values } = useLive.getState();
-  const tareHint = useLive((s) => s.tareHint);
   const control = useLive((s) => s.control);
   const servo = useLive((s) => s.nodes.find((n) => n.online && n.components.some((c) => c.driver === 'servo_pwm')));
   const [lib, reload] = useLoad(() => api.get('/api/models'));
   useEffect(() => onEvent('models.changed', reload), [reload]);
-  // While the model is dragged the drawing follows the finger; the angle is saved when it is let go.
-  const [turning, setTurning] = useState<number | null>(null);
-  const aoa = turning ?? M.aoa;
+  // While the model is dragged the drawing follows the finger; the angle is saved when it is let
+  // go, and shown until the saved value is back (also for quick ±0.5° taps one after another).
+  const [shown, setShown] = useState<number | null>(null);
+  const pending = useRef(0);
+  const aoa = shown ?? M.aoa;
   const setAngle = (a: number) => {
-    if (Math.abs(a - M.aoa) < 1e-9) return;
-    void setConstants({ aoa: a });
+    const next = Math.max(MIN_A, Math.min(MAX_A, Math.round(a * 10) / 10));
+    if (Math.abs(next - M.aoa) < 1e-9 && pending.current === 0) {
+      setShown(null);
+      return;
+    }
+    setShown(next);
+    pending.current += 1;
+    void setConstants({ aoa: next }).finally(() => {
+      pending.current -= 1;
+      if (pending.current === 0) setShown(null);
+    });
   };
   const mean = (k: string) => {
     const v = values[k];
@@ -86,10 +94,7 @@ function ModelPanel({ M }: { M: Constants }) {
       return;
     }
     confirmDialog('Tare balance', 'Averages 2 s of each load cell and stores the result as zero. Do not touch the model or the balance.', 'Tare now', () =>
-      api.post('/api/calibration/tare-balance').then(() => {
-        toast('Balance tared');
-        setLive({ tareHint: false });
-      }, fail),
+      api.post('/api/calibration/tare-balance').then(() => toast('Balance tared'), fail),
     );
   };
   return (
@@ -126,10 +131,10 @@ function ModelPanel({ M }: { M: Constants }) {
               {fmt(aoa, 1)}
               <small>°</small>
             </div>
-            <button className="btn" onClick={() => setAngle(Math.max(-20, M.aoa - 0.5))} aria-label="Angle 0.5 degrees down">
+            <button className="btn" onClick={() => setAngle(aoa - 0.5)} aria-label="Angle 0.5 degrees down">
               −0.5°
             </button>
-            <button className="btn" onClick={() => setAngle(Math.min(25, M.aoa + 0.5))} aria-label="Angle 0.5 degrees up">
+            <button className="btn" onClick={() => setAngle(aoa + 0.5)} aria-label="Angle 0.5 degrees up">
               +0.5°
             </button>
             <p className="hint">
@@ -143,9 +148,10 @@ function ModelPanel({ M }: { M: Constants }) {
             aoa={aoa}
             lift={mean('lift')}
             drag={mean('drag')}
-            onAngle={(a, done) => {
-              setTurning(done ? null : a);
-              if (done) setAngle(a);
+            onTurn={(a, done) => {
+              if (a === null) setShown(pending.current ? shown : null);
+              else if (done) setAngle(a);
+              else setShown(a);
             }}
           />
           <p className="muted legend">
@@ -154,7 +160,7 @@ function ModelPanel({ M }: { M: Constants }) {
               : 'Dot: the mount. Cross: the moment reference point, where lift and drag are drawn (drag 10× longer). The outline only shows the idea.'}{' '}
             Lift and drag are the 5 s means of the balance.
           </p>
-          {tareHint ? (
+          {M.tare_needed ? (
             <div className="note warn mtare">
               <span>A different model is mounted. With the fan stopped and nothing touching the model, tare the balance: this model weighs differently.</span>
               <button className="btn sm" onClick={tare}>
