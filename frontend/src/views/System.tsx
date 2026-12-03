@@ -407,22 +407,39 @@ function NetworkPanel({ net, reload }: { net: NetworkInfo | null; reload: () => 
     );
   }
   const a = net.ap;
+  const bench = net.bench;
   return (
     <section className="panel">
       <div className="ph">
-        <h2>Tunnel network</h2>
+        <h2>{bench ? 'Node network' : 'Tunnel network'}</h2>
       </div>
       <div className="pb">
-        <dl className="kv" style={{ margin: 0 }}>
-          <dt>Network name</dt>
-          <dd className="mono">{a.ssid}</dd>
-          <dt>Password</dt>
-          <dd className="mono">{admin && a.psk ? a.psk : '•••••••• (admin)'}</dd>
-          <dt>Pi address</dt>
-          <dd className="mono">{a.address} · windtunnel.local</dd>
-          <dt>Channel</dt>
-          <dd>{a.channel} (2.4 GHz)</dd>
-        </dl>
+        {bench ? (
+          <>
+            <dl className="kv" style={{ margin: 0 }}>
+              <dt>Nodes join</dt>
+              <dd className="mono">{bench.ssid}</dd>
+              <dt>Server</dt>
+              <dd className="mono">{bench.server}</dd>
+            </dl>
+            <p className="muted" style={{ fontSize: 13, margin: '10px 0 0' }}>
+              A bench test: nodes flashed here join this Wi-Fi, set in config/local.yml. To change it, edit that file,
+              run <span className="mono">./windtunnel apply</span> and flash the nodes again. The tunnel’s own network
+              exists only on the Pi.
+            </p>
+          </>
+        ) : (
+          <dl className="kv" style={{ margin: 0 }}>
+            <dt>Network name</dt>
+            <dd className="mono">{a.ssid}</dd>
+            <dt>Password</dt>
+            <dd className="mono">{admin && a.psk ? a.psk : '•••••••• (admin)'}</dd>
+            <dt>Pi address</dt>
+            <dd className="mono">{a.address} · windtunnel.local</dd>
+            <dt>Channel</dt>
+            <dd>{a.channel} (2.4 GHz)</dd>
+          </dl>
+        )}
         <div className="tw">
           <table className="t" style={{ marginTop: 12 }}>
             <thead>
@@ -453,10 +470,12 @@ function NetworkPanel({ net, reload }: { net: NetworkInfo | null; reload: () => 
           </table>
         </div>
         <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
-          <button className="btn" onClick={() => requireAdmin(() => openOverlay((c) => <ApDialog close={c} net={net} onDone={reload} />), 'Changing the network needs the admin PIN.')}>
-            <Icon name="lock" />
-            Change network
-          </button>
+          {bench ? null : (
+            <button className="btn" onClick={() => requireAdmin(() => openOverlay((c) => <ApDialog close={c} net={net} onDone={reload} />), 'Changing the network needs the admin PIN.')}>
+              <Icon name="lock" />
+              Change network
+            </button>
+          )}
           <button className="btn" onClick={() => requireAdmin(() => openOverlay((c) => <UplinkDialog close={c} net={net} onDone={reload} />), 'Changing uplink networks needs the admin PIN.')}>
             <Icon name="lock" />
             Internet uplink networks

@@ -304,7 +304,7 @@ def test_fan_cannot_start_while_zeroing(client):
 def test_network_hides_the_ap_passphrase_without_admin(client):
     """The agent's ap.get includes the passphrase; only the admin may see it (Codex P1)."""
     net = client.get("/api/system/network").json()
-    assert "psk" not in net["ap"] and net["ap"]["address"] == "10.42.0.1"
+    assert "psk" not in net["ap"] and net["ap"]["address"] == "10.42.0.1" and net["bench"] is None
     assert net["saved"] == [{"ssid": "Phone hotspot", "active": False}]
     assert net["uplink"]["state"] in ("none", "connected", "internet")
     client.post("/api/auth/unlock", json={"pin": "1234"})
@@ -320,6 +320,20 @@ def test_ap_change_reports_the_agents_revert_time(client):
     assert second.status_code == 409 and second.json()["error"]["code"] == "busy"  # nodes are not told
     assert client.post("/api/system/ap/confirm").json() == {"confirmed": True}
     assert client.get("/api/system/network").json()["ap"]["pending"] is None
+
+
+def test_bench_test_shows_the_nodes_network_and_keeps_the_ap_away_from_them(tmp_path: Path):
+    """A bench test (config.toml [nodes]): the nodes are on the owner's Wi-Fi. Changing the
+    (simulated) access point would send its credentials and 10.42.0.1 to them, so it is refused."""
+    from windtunnel.config import NodeNetConfig
+    s = Settings(mode="dev", data_dir=tmp_path, port=8765,
+                 nodes=NodeNetConfig(wifi_ssid="HomeWiFi", server="192.168.1.50"))
+    with TestClient(create_app(s, start_sim=False)) as client:
+        assert client.get("/api/system/network").json()["bench"] == {"ssid": "HomeWiFi", "server": "192.168.1.50"}
+        client.post("/api/auth/unlock", json={"pin": "1234"})
+        r = client.put("/api/system/ap", json={"ssid": "wt2", "psk": "new-passphrase", "channel": 6})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "bench_network"
+        assert "HomeWiFi" in r.json()["error"]["message"]
 
 
 def test_update_check_has_the_agents_shape(client):

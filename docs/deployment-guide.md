@@ -191,6 +191,8 @@ point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
      the container. Each ESP32 has its own name; pass each one you flash, or the one at a
      time that is plugged in. Then Nodes → Add node → *Plugged into the Pi*.
 3. **Flash and adopt** on the Nodes screen as on the tunnel. The PIN is `1234`.
+   System → *Node network* shows the Wi-Fi and server the nodes get; the tunnel network
+   and the internet uplink only exist on the Pi, so there is nothing to set there.
 
 Time: a container cannot serve network time, so the nodes run on the coarse time the
 server sends when they connect (fine for a bench test; their samples are less exactly
