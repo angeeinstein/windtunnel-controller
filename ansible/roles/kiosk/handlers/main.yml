@@ -1,0 +1,8 @@
+---
+# labwc reads its rc.xml again on SIGHUP (the touch setting); no labwc running: nothing to do.
+- name: Reload labwc
+  ansible.builtin.command:
+    argv: [pkill, -HUP, -u, "{{ wt_user }}", -x, labwc]
+  register: kiosk_reload
+  changed_when: kiosk_reload.rc == 0
+  failed_when: kiosk_reload.rc not in [0, 1]

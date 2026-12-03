@@ -31,7 +31,7 @@ The roles (in `ansible/roles/`) and which profile uses them:
 |---|---|---|---|
 | `base` | yes | yes | Packages, time zone, language, journal limits, secrets. Tunnel only: host name `windtunnel`, chrony (time for the nodes), `config.txt` (fan PWM on GPIO12, RTC battery charging). |
 | `network` | yes | – | The Wi-Fi access point `windtunnel` at 10.42.0.1, DHCP and DNS for it, `windtunnel.local`, no internet for its devices. |
-| `kiosk` | yes | – | Automatic login, Chromium full screen on the UI, on-screen keyboard. |
+| `kiosk` | yes | – | Automatic login, Chromium full screen on the UI, the UI's own keyboard, touch as touch. |
 | `app` | yes | yes | Backend, web UI, node firmware download, `config.toml`, the backend service. |
 | `agent` | yes | yes | The root agent the backend uses for updates, network, USB sticks, flashing nodes, time and restart. |
 
@@ -101,7 +101,7 @@ try a development branch on the tunnel.
 | | |
 |---|---|
 | Automatic | Login of your user; Chromium full screen on `http://localhost/` (it waits for the backend after a restart and starts again whenever it ends); no screen blanking (the desktop's panel and blanking are not started); no "restore pages" prompt after a power cut; no pinch zoom or swipe-back; no translate or password prompts. |
-| Should work, not checked on the hardware yet | The on-screen keyboard (squeekboard) opening for text fields: Chromium is started with Wayland text input enabled. Numbers have the UI's own keypad either way (D38). If the keyboard does not appear, a USB keyboard works. |
+| Should work, not checked on the hardware yet | **Keyboard:** a tap on a text field opens the UI's own keyboard (QWERTZ), a tap on a number field its number pad (D49). In `config/local.yml`, `wt_kiosk_keyboard: system` uses the desktop's Squeekboard instead, `none` no on-screen keyboard (a USB keyboard works in every case); `wt_kiosk_keyboard_layout: qwerty` switches the layout. **Touch:** the touchscreen sends real touch, not mouse clicks (labwc's `mouseEmulation="no"` in the desktop user's `~/.config/labwc/rc.xml`), so a swipe scrolls and two fingers zoom the plots; `wt_kiosk_touch_mouse_emulation: true` gives the mouse clicks back. Keyboard changes take effect at the next start of the Pi. |
 | Not automatic | Hiding the mouse pointer: labwc has no setting for it. It is not shown while only the touchscreen is used on current versions; a mouse makes it appear. |
 
 For maintenance on the screen itself, set `wt_kiosk: false` and apply: the normal

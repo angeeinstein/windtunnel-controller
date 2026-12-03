@@ -64,8 +64,17 @@ wt_ap_share_internet: false
 # comes back at the next login (e.g. for maintenance on the screen).
 wt_kiosk: true
 wt_kiosk_url: http://localhost/
-# An on-screen keyboard (squeekboard) that opens for text fields.
-wt_kiosk_keyboard: true
+# The touchscreen's keyboard for text fields (D49):
+#   app     the UI's own keyboard (and number pad), in the layout below
+#   system  Squeekboard, the desktop's on-screen keyboard
+#   none    no on-screen keyboard (a real keyboard is plugged in)
+# Takes effect at the next start of the Pi.
+wt_kiosk_keyboard: app
+# The app keyboard's layout: qwertz or qwerty (frontend/src/ui/keyboard/layouts.ts).
+wt_kiosk_keyboard_layout: qwertz
+# false: the touchscreen sends touch (swipe to scroll, two fingers to zoom). true: labwc turns
+# touch into mouse clicks, as Raspberry Pi OS sets it up.
+wt_kiosk_touch_mouse_emulation: false
 
 # ---- app ----------------------------------------------------------------------------
 # uv, used to install the backend's locked dependencies.

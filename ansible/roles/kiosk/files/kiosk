@@ -3,6 +3,12 @@
 # Chromium, full screen, started again whenever it ends. Started by labwc's autostart.
 # Its output: ./windtunnel logs kiosk (journalctl -t windtunnel-kiosk).
 url="${1:-http://localhost/}"
+# "system-keyboard": text fields ask the desktop's keyboard (Squeekboard) to open. Otherwise
+# the UI has its own (?keyboard=app in the address) or there is none.
+ime=()
+if [[ "${2:-}" == system-keyboard ]]; then
+  ime=(--enable-wayland-ime --wayland-text-input-version=3)
+fi
 if command -v systemd-cat >/dev/null; then
   exec > >(systemd-cat -t windtunnel-kiosk) 2>&1
 fi
@@ -27,11 +33,10 @@ while true; do
     sed -i -e 's/"exited_cleanly":false/"exited_cleanly":true/' \
       -e 's/"exit_type":"[^"]*"/"exit_type":"Normal"/' "$prefs"
   fi
-  # --enable-wayland-ime and text-input v3: text fields open the on-screen keyboard.
   # No pinch zoom and no swipe-back on the touchscreen.
   "$browser" --kiosk "$url" \
     --user-data-dir="$profile" \
-    --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 \
+    --ozone-platform=wayland "${ime[@]}" \
     --noerrdialogs --disable-infobars --no-first-run --disable-session-crashed-bubble \
     --disable-features=Translate --disable-pinch --overscroll-history-navigation=0 \
     --check-for-update-interval=31536000 --password-store=basic
