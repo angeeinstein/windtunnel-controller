@@ -289,7 +289,7 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
         }
         int gpio = static_cast<int>(p->valuedouble);
         std::string warn;
-        std::string e = board::check_pin(gpio, ps->role, &warn);
+        std::string e = board::check_pin(opt.chip, gpio, ps->role, &warn);
         if (!e.empty()) {
           errors.push_back({id, field, e});
           continue;
@@ -401,16 +401,16 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
                           "last setpoint or when the link drops"});
     }
 
-    if (spec->check && params_ok) spec->check(cc, errors, warnings);
+    if (spec->check && params_ok) spec->check(cc, opt.chip, errors, warnings);
     cfg.components.push_back(std::move(cc));
   }
 
   // Cross-component checks.
   std::set<std::pair<std::string, int>> i2c_addrs;
-  int buses = 0, ledc = 0;
+  int buses = 0, servos = 0;
   for (const auto& cc : cfg.components) {
     if (cc.driver == "i2c_bus") ++buses;
-    if (cc.driver == "servo_pwm") ++ledc;
+    if (cc.driver == "servo_pwm") ++servos;
     if (cc.driver == "sdp8xx") {
       auto it = cc.uses.find("bus");
       if (it != cc.uses.end() &&
@@ -419,8 +419,15 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
                           "another device on bus '" + it->second + "' has the same address"});
     }
   }
-  if (buses > 2) errors.push_back({"", "components", "the ESP32 has only 2 I2C controllers"});
-  if (ledc > 8) errors.push_back({"", "components", "at most 8 servo_pwm outputs are supported"});
+  const board::Chip& chip = opt.chip;
+  if (buses > chip.i2c_buses)
+    errors.push_back({"", "components",
+                      std::string("the ") + chip.title + " has only " + std::to_string(chip.i2c_buses) +
+                          (chip.i2c_buses == 1 ? " I2C controller" : " I2C controllers")});
+  if (servos > chip.ledc_channels)
+    errors.push_back({"", "components",
+                      "at most " + std::to_string(chip.ledc_channels) + " servo_pwm outputs are supported on the " +
+                          chip.title});
   return r;
 }
 

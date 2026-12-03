@@ -7,14 +7,18 @@
 #include "actuator.hpp"
 #include "driver/ledc.h"
 #include "drivers.hpp"
+#include "soc/soc_caps.h"
 
 namespace wt {
 namespace {
 
 constexpr ledc_mode_t kMode = LEDC_LOW_SPEED_MODE;
 constexpr ledc_timer_t kTimer = LEDC_TIMER_0;
-constexpr ledc_timer_bit_t kBits = LEDC_TIMER_16_BIT;
-constexpr int kChannels = 8;
+// 14 bit is the finest resolution every chip has at 50 Hz: steps of 1.2 us,
+// well below what a servo resolves.
+constexpr ledc_timer_bit_t kBits = LEDC_TIMER_14_BIT;
+constexpr int kChannels = SOC_LEDC_CHANNEL_NUM;  // 8, or 6 on the ESP32-C3/C5/C6
+static_assert(kChannels <= 8, "g_used has 8 bits");
 constexpr int64_t kReportUs = 100000;  // angle_cmd at 10 Hz
 
 uint8_t g_used = 0;  // LEDC channels in use (configure/stop run on one task)

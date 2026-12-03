@@ -13,6 +13,7 @@
 #include "freertos/semphr.h"
 #include "mdns.h"
 #include "node_status.hpp"
+#include "soc/soc_caps.h"
 
 namespace wt::net {
 namespace {
@@ -86,6 +87,13 @@ void on_retry(void*) {
 
 void on_event(void*, esp_event_base_t base, int32_t id, void* data) {
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+#if SOC_WIFI_SUPPORT_5G
+    // The tunnel's access point is 2.4 GHz only (network-and-time.md): the
+    // ESP32-C5 then does not scan the 5 GHz channels too, which would make
+    // every connect attempt seconds longer. It can be set only once WiFi has started.
+    esp_err_t e = esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY);
+    if (e != ESP_OK) ESP_LOGW(TAG, "cannot limit WiFi to 2.4 GHz: %s", esp_err_to_name(e));
+#endif
     on_retry(nullptr);
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
     // An attempt that began before the network was changed reached the old

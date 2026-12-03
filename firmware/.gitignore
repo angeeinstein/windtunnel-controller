@@ -1,6 +1,7 @@
 .pio/
 managed_components/
-sdkconfig.esp32dev
-sdkconfig.esp32dev.old
+# Generated per chip from sdkconfig.defaults (+ sdkconfig.defaults.<chip>)
+sdkconfig.esp32*
 test_host/build/
 prov.bin
+dist/

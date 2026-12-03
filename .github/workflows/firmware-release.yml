@@ -1,8 +1,9 @@
 name: Node firmware release
 
 # A tag fw-v<version> (equal to firmware/VERSION) builds the node firmware and publishes
-# it as a GitHub release. The Pi's apply downloads it from there (ansible/roles/app),
-# checks node-firmware-<version>.zip against SHA256SUMS and each image against the
+# it as a GitHub release, one zip for every chip (firmware/tools/package_release.py).
+# The Pi's apply downloads it from there (ansible/roles/app), checks
+# node-firmware-<version>.zip against SHA256SUMS and each image against the
 # manifest.json inside it.
 #
 # Any way of creating the tag works; no local checkout is needed for the first two:
@@ -52,74 +53,11 @@ jobs:
       - name: Install PlatformIO
         run: pip install platformio==6.2.0
 
-      - name: Build
-        run: pio run -d firmware -e esp32dev
+      - name: Build (every chip, one after the other)
+        run: pio run -d firmware
 
       - name: Package the images
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          python3 - <<'EOF'
-          """node-firmware-<version>.zip: the images, their flash offsets and SHA-256 in
-          manifest.json (offsets from ESP-IDF's flasher_args.json; the partition table as
-          read from partitions.bin, e.g. where the provisioning NVS goes), and SHA256SUMS."""
-          import hashlib, json, os, struct, zipfile
-
-          version = os.environ["VERSION"]
-          build = "firmware/.pio/build/esp32dev"
-          os.makedirs("dist", exist_ok=True)
-
-          def sha256(path):
-              with open(os.path.join(build, path), "rb") as file:
-                  return hashlib.sha256(file.read()).hexdigest()
-
-          with open(os.path.join(build, "flasher_args.json")) as file:
-              flasher = json.load(file)
-          # flasher_args.json names ESP-IDF's own build files; PlatformIO copies them here.
-          wanted = [("bootloader", "bootloader.bin"), ("partition-table", "partitions.bin"),
-                    ("otadata", "ota_data_initial.bin"), ("app", "firmware.bin")]
-          images = []
-          for role, name in wanted:
-              if role not in flasher:
-                  continue
-              if not os.path.exists(os.path.join(build, name)):
-                  if role == "otadata":
-                      continue
-                  raise SystemExit(f"{name} is missing in {build}")
-              images.append({"role": role, "file": name, "offset": flasher[role]["offset"],
-                             "size": os.path.getsize(os.path.join(build, name)), "sha256": sha256(name)})
-          if [i["role"] for i in images][:2] != ["bootloader", "partition-table"] or images[-1]["role"] != "app":
-              raise SystemExit(f"unexpected images: {images}")
-
-          types = {0: "app", 1: "data"}
-          partitions = []
-          with open(os.path.join(build, "partitions.bin"), "rb") as file:
-              table = file.read()
-          for start in range(0, len(table), 32):
-              entry = table[start:start + 32]
-              if entry[:2] != b"\xaa\x50":
-                  break
-              kind, subtype, offset, size = struct.unpack_from("<BBII", entry, 2)
-              label = entry[12:28].split(b"\0")[0].decode()
-              partitions.append({"label": label, "type": types.get(kind, kind), "subtype": subtype,
-                                 "offset": f"0x{offset:x}", "size": size})
-
-          app = images[-1]
-          manifest = {"version": version, "chip": flasher.get("extra_esptool_args", {}).get("chip", "esp32"),
-                      "flash_settings": flasher.get("flash_settings", {}), "images": images,
-                      "app": {"file": app["file"], "size": app["size"], "sha256": app["sha256"]},
-                      "partitions": partitions}
-          name = f"node-firmware-{version}.zip"
-          with zipfile.ZipFile(os.path.join("dist", name), "w", zipfile.ZIP_DEFLATED) as archive:
-              for image in images:
-                  archive.write(os.path.join(build, image["file"]), image["file"])
-              archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
-          with open(os.path.join("dist", name), "rb") as file:
-              digest = hashlib.sha256(file.read()).hexdigest()
-          with open(os.path.join("dist", "SHA256SUMS"), "w") as file:
-              file.write(f"{digest}  {name}\n")
-          print(json.dumps(manifest, indent=2))
-          EOF
+        run: python3 firmware/tools/package_release.py --version "${{ steps.version.outputs.version }}" --out dist
 
       - name: Publish the release
         env:
@@ -127,7 +65,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           GH_REPO: ${{ github.repository }}
         run: |
-          notes="Node firmware $VERSION for the wind tunnel nodes (ESP32). \
+          notes="Node firmware $VERSION for the wind tunnel nodes (ESP32, ESP32-S2, S3, C3, C5, C6). \
           The Pi downloads it during apply when firmware/VERSION is $VERSION."
           files=(dist/node-firmware-"$VERSION".zip dist/SHA256SUMS)
           if body="$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)"; then

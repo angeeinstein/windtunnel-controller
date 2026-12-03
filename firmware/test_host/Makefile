@@ -22,7 +22,7 @@ OBJS := $(patsubst $(CORE)/%.cpp,build/core_%.o,$(CORE_SRCS)) build/tests.o buil
 all: test
 
 ifeq ($(CJSON_DIR),)
-$(error cJSON not found: run `pio run -e esp32dev` once or set CJSON_DIR)
+$(error cJSON not found: run `pio run -e esp32` once or set CJSON_DIR)
 endif
 
 build:

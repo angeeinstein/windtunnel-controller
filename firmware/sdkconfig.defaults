@@ -1,4 +1,6 @@
-# Windtunnel node firmware: settings that differ from the ESP-IDF defaults.
+# Windtunnel node firmware: settings that differ from the ESP-IDF defaults, for
+# every chip. ESP-IDF adds sdkconfig.defaults.<chip> (e.g. sdkconfig.defaults.esp32s3)
+# for the settings of one chip.
 
 # Flash and partitions (docs/spec/node-firmware.md "Flash layout")
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
@@ -26,7 +28,6 @@ CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
-CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y
 
 # 1 ms scheduler tick for the polled acquisition task
 CONFIG_FREERTOS_HZ=1000
@@ -38,12 +39,17 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 # link.cpp send_on().
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
 
-# The lwIP task stays on core 0 with WiFi; core 1 is for acquisition and actuation
+# The lwIP task stays on core 0 with WiFi; on the dual-core chips core 1 is for
+# acquisition and actuation (src/app/tasks.hpp)
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 
 # SNTP: re-sync every 10 minutes (network-and-time.md)
 CONFIG_LWIP_SNTP_UPDATE_DELAY=600000
 CONFIG_LWIP_SNTP_MAX_SERVERS=1
+
+# Console (logs) on UART0, the port of the board's USB-serial chip. Chips with
+# a USB-Serial-JTAG port also log there (sdkconfig.defaults.<chip>).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
 # Plain log lines (they are also forwarded to the server as `log` events).
 # Debug lines are compiled in but shown only after `log.level debug`.

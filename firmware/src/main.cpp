@@ -18,7 +18,6 @@
 #include "registry.hpp"
 #include "safe_mode.hpp"
 #include "sampler.hpp"
-#include "sdkconfig.h"
 #include "store.hpp"
 
 static const char* TAG = "node";
@@ -28,7 +27,7 @@ extern "C" void app_main(void) {
   store::init();
   device::init();
   logfwd::init();
-  status::init(CONFIG_WT_STATUS_LED_GPIO);
+  status::init();
   ESP_LOGI(TAG, "windtunnel node %s, firmware %s (built %s), partition %s, reset: %s", device::id().c_str(),
            device::fw_version(), device::build_time().c_str(), device::running_partition(), device::reset_reason());
   ota::boot_check();

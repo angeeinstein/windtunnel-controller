@@ -113,16 +113,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: firmware/.pio
-          key: pio-build-${{ hashFiles('firmware/*.ini', 'firmware/sdkconfig*', 'firmware/*.csv') }}-${{ github.sha }}
-          restore-keys: |
-            pio-build-${{ hashFiles('firmware/*.ini', 'firmware/sdkconfig*', 'firmware/*.csv') }}-
+          key: >-
+            pio-build-${{ hashFiles('firmware/*.ini', 'firmware/sdkconfig*', 'firmware/*.csv',
+            'firmware/dependencies.lock.*') }}-${{ github.sha }}
+          restore-keys: >-
+            pio-build-${{ hashFiles('firmware/*.ini', 'firmware/sdkconfig*', 'firmware/*.csv',
+            'firmware/dependencies.lock.*') }}-
       - name: Install PlatformIO
         run: pip install platformio==6.2.0
-      - name: Build (esp32dev)
-        run: pio run -d firmware -e esp32dev
+      - name: Build (every chip, one after the other)
+        run: pio run -d firmware
+      - name: Package (checks the images of every chip)
+        run: python3 firmware/tools/package_release.py --out "$RUNNER_TEMP/dist" > /dev/null
       - name: Host unit tests
-        run: |
-          if [ -f firmware/test_host/Makefile ]; then make -C firmware/test_host; else echo "No host tests yet."; fi
+        run: make -C firmware/test_host
 
   deployment:
     needs: changes

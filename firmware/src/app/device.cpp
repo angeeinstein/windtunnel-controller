@@ -11,6 +11,11 @@
 #include "esp_system.h"
 #include "sdkconfig.h"
 
+#if !(CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3 || \
+      CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6)
+#error "no pin table for this chip: add one to src/core/board.cpp (and an env to platformio.ini)"
+#endif
+
 namespace wt::device {
 namespace {
 
@@ -46,6 +51,11 @@ const std::string& id() { return g_id; }
 const char* fw_version() { return esp_app_get_description()->version; }
 const std::string& build_time() { return g_build; }
 
+const board::Chip& chip() {
+  static const board::Chip& c = *board::find_chip(CONFIG_IDF_TARGET);  // checked above and by the host tests
+  return c;
+}
+
 const char* running_partition() {
   const esp_partition_t* p = esp_ota_get_running_partition();
   return p ? p->label : "?";
@@ -63,6 +73,11 @@ const char* reset_reason() {
     case ESP_RST_DEEPSLEEP: return "deepsleep";
     case ESP_RST_BROWNOUT: return "brownout";
     case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    case ESP_RST_EFUSE: return "efuse";
+    case ESP_RST_PWR_GLITCH: return "power_glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
     default: return "unknown";
   }
 }
@@ -75,13 +90,14 @@ void add_identity(cJSON* o) {
   cJSON_AddStringToObject(fw, "idf", esp_get_idf_version());
   cJSON_AddStringToObject(fw, "partition", running_partition());
 
-  esp_chip_info_t chip;
-  esp_chip_info(&chip);
+  esp_chip_info_t info;
+  esp_chip_info(&info);
   uint32_t flash = 0;
   esp_flash_get_size(nullptr, &flash);
   cJSON* hw = cJSON_AddObjectToObject(o, "hw");
   cJSON_AddStringToObject(hw, "chip", CONFIG_IDF_TARGET);
-  cJSON_AddNumberToObject(hw, "rev", chip.revision / 100);
+  cJSON_AddNumberToObject(hw, "cores", info.cores);
+  cJSON_AddNumberToObject(hw, "rev", info.revision / 100);
   cJSON_AddNumberToObject(hw, "flash_mb", flash / (1024 * 1024));
   cJSON_AddStringToObject(hw, "board", CONFIG_WT_BOARD_NAME);
   cJSON_AddStringToObject(o, "reset_reason", reset_reason());

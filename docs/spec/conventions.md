@@ -9,7 +9,7 @@ that uses them.
 ```
 backend/            Python package `windtunnel` (uv project, Python 3.13)
 frontend/           React + TypeScript (Vite); `npm ci && npm run build` → frontend/dist/
-firmware/           ESP-IDF node firmware (PlatformIO, env `esp32dev`); firmware/VERSION = pinned node firmware version
+firmware/           ESP-IDF node firmware (PlatformIO, one env per chip: esp32, esp32s2, esp32s3, esp32c3, esp32c5, esp32c6); firmware/VERSION = pinned node firmware version
 agent/              Root agent `windtunnel_agent.py` (Python stdlib only)
 ansible/            site.yml, roles: base, network, kiosk, app, agent; group_vars
 install.sh          One-line installer (clone/pull, setup, apply)

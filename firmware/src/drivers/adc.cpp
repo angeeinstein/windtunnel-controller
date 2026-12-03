@@ -1,4 +1,5 @@
-// Analog input on ADC1 (oneshot) with adc_cali line-fitting calibration.
+// Analog input on ADC1 (oneshot) with adc_cali calibration: line fitting on
+// the ESP32 and ESP32-S2, curve fitting on the others (what each chip has).
 #include <cmath>
 
 #include "clock.hpp"
@@ -6,6 +7,7 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
+#include "soc/soc_caps.h"
 
 namespace wt {
 namespace {
@@ -14,7 +16,39 @@ namespace {
 adc_oneshot_unit_handle_t g_unit = nullptr;
 int g_users = 0;
 
-constexpr int kMaxRaw = 4095;  // 12 bit
+// The chip's full ADC resolution: 12 bit, 13 bit on the ESP32-S2.
+constexpr int kMaxRaw = (1 << SOC_ADC_RTC_MAX_BITWIDTH) - 1;
+
+adc_cali_handle_t create_calibration(adc_channel_t channel, adc_atten_t atten) {
+  adc_cali_handle_t h = nullptr;
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+  adc_cali_curve_fitting_config_t c = {};
+  c.unit_id = ADC_UNIT_1;
+  c.chan = channel;
+  c.atten = atten;
+  c.bitwidth = ADC_BITWIDTH_DEFAULT;
+  if (adc_cali_create_scheme_curve_fitting(&c, &h) != ESP_OK) h = nullptr;
+#elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+  (void)channel;
+  adc_cali_line_fitting_config_t c = {};
+  c.unit_id = ADC_UNIT_1;
+  c.atten = atten;
+  c.bitwidth = ADC_BITWIDTH_DEFAULT;
+#if CONFIG_IDF_TARGET_ESP32
+  c.default_vref = 1100;  // used when the eFuse holds no Vref
+#endif
+  if (adc_cali_create_scheme_line_fitting(&c, &h) != ESP_OK) h = nullptr;
+#endif
+  return h;
+}
+
+void delete_calibration(adc_cali_handle_t h) {
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+  adc_cali_delete_scheme_curve_fitting(h);
+#elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+  adc_cali_delete_scheme_line_fitting(h);
+#endif
+}
 
 adc_atten_t atten_from_db(double db) {
   if (db == 0) return ADC_ATTEN_DB_0;
@@ -45,16 +79,10 @@ class Adc : public Driver {
     adc_atten_t atten = atten_from_db(cfg.params.num("atten"));
     adc_oneshot_chan_cfg_t cc = {};
     cc.atten = atten;
-    cc.bitwidth = ADC_BITWIDTH_12;
+    cc.bitwidth = ADC_BITWIDTH_DEFAULT;
     esp_err_t e = adc_oneshot_config_channel(g_unit, channel_, &cc);
     if (e != ESP_OK) return Status::Error(err::kHwError, std::string("ADC channel: ") + esp_err_to_name(e));
-
-    adc_cali_line_fitting_config_t lc = {};
-    lc.unit_id = ADC_UNIT_1;
-    lc.atten = atten;
-    lc.bitwidth = ADC_BITWIDTH_12;
-    lc.default_vref = 1100;  // used when the eFuse holds no Vref
-    if (adc_cali_create_scheme_line_fitting(&lc, &cali_) != ESP_OK) cali_ = nullptr;
+    cali_ = create_calibration(channel_, atten);
 
     avg_ = cfg.params.integer("avg");
     double rate = cfg.params.integer("rate_hz");
@@ -71,7 +99,7 @@ class Adc : public Driver {
 
   void stop() override {
     if (cali_) {
-      adc_cali_delete_scheme_line_fitting(cali_);
+      delete_calibration(cali_);
       cali_ = nullptr;
     }
     if (claimed_) {

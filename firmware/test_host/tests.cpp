@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -132,47 +133,155 @@ static void test_canonical() {
   CHECK_EQ(json::canonical_hash(j.p).size(), size_t(7 + 64));
 }
 
+static const board::Chip& chip(const char* name) {
+  const board::Chip* c = board::find_chip(name);
+  if (!c) {
+    std::printf("  no pin table for %s\n", name);
+    std::abort();
+  }
+  return *c;
+}
+
+// The error for a pin ("" = allowed); *warning gets the remark, if any.
+static std::string pin_error(const char* chip_name, int gpio, board::PinRole role, std::string* warning = nullptr) {
+  std::string w;
+  std::string e = board::check_pin(chip(chip_name), gpio, role, &w);
+  if (warning) *warning = w;
+  return e;
+}
+
+static bool contains(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
+
 static void test_board() {
   using board::PinRole;
   std::string w;
-  CHECK(board::check_pin(6, PinRole::Input, &w).find("flash") != std::string::npos);
-  CHECK(board::check_pin(11, PinRole::Output, &w).find("flash") != std::string::npos);
-  CHECK(board::check_pin(34, PinRole::Output, &w).find("input-only") != std::string::npos);
-  CHECK(board::check_pin(39, PinRole::Io, &w).find("input-only") != std::string::npos);
-  CHECK(board::check_pin(34, PinRole::Input, &w).empty());
-  CHECK(board::check_pin(20, PinRole::Input, &w).find("does not exist") != std::string::npos);
-  CHECK(board::check_pin(40, PinRole::Input, &w).find("does not exist") != std::string::npos);
-  CHECK(board::check_pin(25, PinRole::Analog, &w).find("ADC1") != std::string::npos);
-  w.clear();
-  CHECK(board::check_pin(36, PinRole::Analog, &w).empty());
+  CHECK(contains(pin_error("esp32", 6, PinRole::Input), "flash"));
+  CHECK(contains(pin_error("esp32", 11, PinRole::Output), "flash"));
+  CHECK(contains(pin_error("esp32", 34, PinRole::Output), "input-only (GPIO 34-39)"));
+  CHECK(contains(pin_error("esp32", 39, PinRole::Io), "input-only"));
+  CHECK(pin_error("esp32", 34, PinRole::Input).empty());
+  CHECK(contains(pin_error("esp32", 20, PinRole::Input), "does not exist on the ESP32"));
+  CHECK(contains(pin_error("esp32", 40, PinRole::Input), "does not exist"));
+  CHECK(contains(pin_error("esp32", 25, PinRole::Analog), "ADC1 channel (use GPIO 32-36 or 39; ADC2"));
+  CHECK(pin_error("esp32", 36, PinRole::Analog, &w).empty());
   CHECK(w.empty());
   for (int g : {0, 2, 5, 12, 15}) {
-    w.clear();
-    CHECK(board::check_pin(g, PinRole::Output, &w).empty());
-    CHECK(w.find("strapping") != std::string::npos);
+    CHECK(pin_error("esp32", g, PinRole::Output, &w).empty());
+    CHECK(contains(w, "strapping"));
   }
   // A device on GPIO 0 or 12 can stop the node from starting: refused for inputs.
-  CHECK(board::check_pin(0, PinRole::Input, &w).find("download mode") != std::string::npos);
-  CHECK(board::check_pin(12, PinRole::Input, &w).find("1.8 V") != std::string::npos);
-  CHECK(board::check_pin(12, PinRole::Io, &w).find("1.8 V") != std::string::npos);
-  w.clear();
-  CHECK(board::check_pin(0, PinRole::Io, &w).empty());  // I2C pull-ups hold it high: normal start
-  CHECK(w.find("strapping") != std::string::npos);
+  CHECK(contains(pin_error("esp32", 0, PinRole::Input), "download mode"));
+  CHECK(contains(pin_error("esp32", 12, PinRole::Input), "1.8 V"));
+  CHECK(contains(pin_error("esp32", 12, PinRole::Io), "1.8 V"));
+  CHECK(pin_error("esp32", 0, PinRole::Io, &w).empty());  // I2C pull-ups hold it high: normal start
+  CHECK(contains(w, "strapping"));
   for (int g : {2, 5, 15}) {
-    w.clear();
-    CHECK(board::check_pin(g, PinRole::Input, &w).empty());
-    CHECK(w.find("strapping") != std::string::npos);
+    CHECK(pin_error("esp32", g, PinRole::Input, &w).empty());
+    CHECK(contains(w, "strapping"));
   }
   // GPIO 37 and 38 exist on the chip but have no pin on the WROOM-32 module.
   for (int g : {37, 38}) {
-    CHECK(board::check_pin(g, PinRole::Input, &w).find("not brought out") != std::string::npos);
-    CHECK(board::check_pin(g, PinRole::Analog, &w).find("not brought out") != std::string::npos);
+    CHECK(contains(pin_error("esp32", g, PinRole::Input), "not brought out"));
+    CHECK(contains(pin_error("esp32", g, PinRole::Analog), "not brought out"));
   }
-  w.clear();
-  CHECK(board::check_pin(39, PinRole::Analog, &w).empty());
-  w.clear();
-  CHECK(board::check_pin(21, PinRole::Io, &w).empty());
+  CHECK(pin_error("esp32", 39, PinRole::Analog).empty());
+  CHECK(pin_error("esp32", 21, PinRole::Io, &w).empty());
   CHECK(w.empty());
+  CHECK(pin_error("esp32", 1, PinRole::Output, &w).empty());
+  CHECK(contains(w, "console"));
+
+  // ESP32-S2: GPIO 46 is input-only without pull resistors, 26 is the PSRAM chip select.
+  CHECK(contains(pin_error("esp32s2", 46, PinRole::Output), "input-only (GPIO 46)"));
+  CHECK(pin_error("esp32s2", 46, PinRole::Input, &w).empty());
+  CHECK(contains(w, "strapping"));
+  CHECK(board::gpio_no_pulls(chip("esp32s2"), 46));
+  CHECK(contains(pin_error("esp32s2", 26, PinRole::Output), "PSRAM"));
+  CHECK(contains(pin_error("esp32s2", 30, PinRole::Output), "flash"));
+  CHECK(contains(pin_error("esp32s2", 22, PinRole::Output), "does not exist on the ESP32-S2"));
+  CHECK(contains(pin_error("esp32s2", 0, PinRole::Input), "download mode"));
+  CHECK(contains(pin_error("esp32s2", 45, PinRole::Io), "1.8 V"));
+  CHECK(pin_error("esp32s2", 19, PinRole::Output, &w).empty());
+  CHECK(contains(w, "USB"));
+  CHECK(pin_error("esp32s2", 33, PinRole::Output).empty());
+  CHECK(pin_error("esp32s2", 10, PinRole::Analog).empty());
+  CHECK(contains(pin_error("esp32s2", 11, PinRole::Analog), "use GPIO 1-10; ADC2"));
+
+  // ESP32-S3: octal PSRAM/flash pins and the USB port are refused.
+  for (int g : {33, 34, 35, 36, 37}) CHECK(contains(pin_error("esp32s3", g, PinRole::Output), "octal"));
+  for (int g : {26, 32}) CHECK(contains(pin_error("esp32s3", g, PinRole::Input), "flash"));
+  for (int g : {19, 20}) CHECK(contains(pin_error("esp32s3", g, PinRole::Io), "USB"));
+  CHECK(contains(pin_error("esp32s3", 0, PinRole::Input), "download mode"));
+  CHECK(contains(pin_error("esp32s3", 45, PinRole::Input), "1.8 V"));
+  CHECK(pin_error("esp32s3", 46, PinRole::Output, &w).empty());
+  CHECK(contains(w, "strapping"));
+  CHECK(pin_error("esp32s3", 48, PinRole::Output, &w).empty());
+  CHECK(w.empty());
+  CHECK(pin_error("esp32s3", 43, PinRole::Output, &w).empty());
+  CHECK(contains(w, "console"));
+  CHECK(pin_error("esp32s3", 1, PinRole::Analog).empty());
+  CHECK(contains(pin_error("esp32s3", 11, PinRole::Analog), "use GPIO 1-10; ADC2"));
+  CHECK(contains(pin_error("esp32s3", 22, PinRole::Input), "does not exist"));
+  CHECK(contains(pin_error("esp32s3", 49, PinRole::Input), "does not exist"));
+
+  // ESP32-C3
+  CHECK(contains(pin_error("esp32c3", 11, PinRole::Output), "VDD_SPI"));
+  for (int g : {12, 17}) CHECK(contains(pin_error("esp32c3", g, PinRole::Output), "flash"));
+  for (int g : {18, 19}) CHECK(contains(pin_error("esp32c3", g, PinRole::Output), "USB"));
+  CHECK(contains(pin_error("esp32c3", 9, PinRole::Input), "download mode"));
+  CHECK(pin_error("esp32c3", 9, PinRole::Output, &w).empty());
+  CHECK(contains(w, "strapping"));
+  CHECK(pin_error("esp32c3", 4, PinRole::Analog).empty());
+  CHECK(contains(pin_error("esp32c3", 5, PinRole::Analog), "use GPIO 0-4; ADC2"));
+  CHECK(contains(pin_error("esp32c3", 22, PinRole::Input), "does not exist on the ESP32-C3"));
+  CHECK(pin_error("esp32c3", 21, PinRole::Output, &w).empty());
+  CHECK(contains(w, "console"));
+
+  // ESP32-C5: boot mode on GPIO 28, flash and PSRAM on 15-22
+  CHECK(contains(pin_error("esp32c5", 28, PinRole::Input), "download mode"));
+  CHECK(pin_error("esp32c5", 27, PinRole::Output, &w).empty());
+  CHECK(contains(w, "strapping"));
+  for (int g : {15, 19, 22}) CHECK(contains(pin_error("esp32c5", g, PinRole::Output), "flash"));
+  for (int g : {13, 14}) CHECK(contains(pin_error("esp32c5", g, PinRole::Output), "USB"));
+  CHECK(pin_error("esp32c5", 6, PinRole::Analog).empty());
+  CHECK(contains(pin_error("esp32c5", 0, PinRole::Analog), "use GPIO 1-6)"));  // no ADC2
+  CHECK(contains(pin_error("esp32c5", 29, PinRole::Input), "does not exist"));
+  CHECK(pin_error("esp32c5", 23, PinRole::Io, &w).empty());
+  CHECK(w.empty());
+
+  // ESP32-C6
+  CHECK(contains(pin_error("esp32c6", 9, PinRole::Input), "download mode"));
+  for (int g : {24, 27, 30}) CHECK(contains(pin_error("esp32c6", g, PinRole::Output), "flash"));
+  for (int g : {12, 13}) CHECK(contains(pin_error("esp32c6", g, PinRole::Output), "USB"));
+  CHECK(pin_error("esp32c6", 6, PinRole::Analog).empty());
+  CHECK(contains(pin_error("esp32c6", 7, PinRole::Analog), "use GPIO 0-6)"));
+  CHECK(contains(pin_error("esp32c6", 31, PinRole::Input), "does not exist"));
+  CHECK(pin_error("esp32c6", 15, PinRole::Output, &w).empty());
+  CHECK(contains(w, "strapping"));
+
+  // Every chip: the table is consistent, and its status LED pin (Kconfig
+  // default, src/Kconfig.projbuild) is an allowed output.
+  const struct {
+    const char* name;
+    int led;
+  } kLeds[] = {{"esp32", 2}, {"esp32s2", 18}, {"esp32s3", 38}, {"esp32c3", 8}, {"esp32c5", 27}, {"esp32c6", 8}};
+  CHECK_EQ(board::chips().size(), sizeof kLeds / sizeof kLeds[0]);
+  for (const auto& l : kLeds) {
+    const board::Chip& c = chip(l.name);
+    CHECK(pin_error(l.name, l.led, PinRole::Output).empty());
+    for (const auto* rules : {&c.errors, &c.warnings})
+      for (const auto& r : *rules) CHECK((r.pins & ~c.gpios) == 0);  // only pins that exist
+    CHECK((c.input_only & ~c.gpios) == 0);
+    CHECK((c.no_pulls & ~c.gpios) == 0);
+    CHECK(!c.adc1.empty());
+    for (int g : c.adc1) CHECK(board::gpio_exists(c, g));
+    CHECK(c.i2c_buses >= 1 && c.ledc_channels >= 6);
+  }
+  CHECK(board::find_chip("esp32h2") == nullptr);
+  CHECK(board::find_chip("esp32c2") == nullptr);
+
+  CHECK_EQ(board::pin_list(0x3full << 34), std::string("34-39"));
+  CHECK_EQ(board::pin_list((1ull << 1) | (1ull << 3) | (7ull << 5)), std::string("1, 3 or 5-7"));
+  CHECK_EQ(board::pin_list(1ull << 46), std::string("46"));
 }
 
 static const cJSON* find_by(const cJSON* arr, const char* key, const char* value) {
@@ -248,10 +357,9 @@ static void test_catalog() {
 
 // ---------------------------------------------------------------------------
 
-static ValidationResult validate(const std::string& text, int led = 2) {
+static ValidationResult validate(const std::string& text, int led = 2, const char* chip_name = "esp32") {
   Json j(text);
-  ValidateOptions opt;
-  opt.status_led_gpio = led;
+  ValidateOptions opt{chip(chip_name), led};
   return validate_config(j.p, opt);
 }
 
@@ -370,6 +478,44 @@ static void test_config_errors() {
   cJSON_free(s);
   cJSON_Delete(d);
   CHECK_EQ(issues_summary(e.errors), std::string("x: driver: unknown driver 'nope'"));
+}
+
+// Limits and pin rules that depend on the chip.
+static void test_config_chips() {
+  auto on = [](const char* chip_name, const std::string& comps) {
+    return validate(R"({"schema":1,"components":[)" + comps + "]}", -1, chip_name);
+  };
+  auto servos = [](int n, int first_pin) {
+    std::string s;
+    for (int i = 0; i < n; ++i)
+      s += std::string(i ? "," : "") + R"({"id":"s)" + std::to_string(i) + R"(","driver":"servo_pwm","pins":{"signal":)" +
+           std::to_string(first_pin + i) + "}}";
+    return s;
+  };
+  const std::string two_buses =
+      R"({"id":"a","driver":"i2c_bus","pins":{"sda":4,"scl":5}},{"id":"b","driver":"i2c_bus","pins":{"sda":6,"scl":7}})";
+  CHECK(on("esp32s3", two_buses).ok());
+  CHECK(has_issue(on("esp32c3", two_buses).errors, "", "components", "the ESP32-C3 has only 1 I2C controller"));
+  CHECK(has_issue(on("esp32c6", two_buses).errors, "", "components", "only 1 I2C controller"));
+  CHECK(has_issue(on("esp32", two_buses + R"(,{"id":"c","driver":"i2c_bus","pins":{"sda":21,"scl":22}})").errors, "",
+                  "components", "the ESP32 has only 2 I2C controllers"));
+  CHECK(on("esp32c6", servos(6, 0)).ok());
+  CHECK(has_issue(on("esp32c6", servos(7, 0)).errors, "", "components", "at most 6 servo_pwm outputs are supported on the ESP32-C6"));
+  CHECK(on("esp32s3", servos(8, 1)).ok());
+  CHECK(has_issue(on("esp32s3", servos(9, 1)).errors, "", "components", "at most 8"));
+  // Pull resistors: GPIO 46 of the ESP32-S2 has none, every pin of the C3 has them.
+  CHECK(has_issue(on("esp32s2", R"({"id":"x","driver":"gpio_in","pins":{"pin":46},"params":{"pull":"up"}})").errors, "x",
+                  "params.pull", "GPIO 46 has no internal pull resistors (GPIO 46 on the ESP32-S2)"));
+  CHECK(on("esp32c3", R"({"id":"x","driver":"gpio_in","pins":{"pin":3},"params":{"pull":"up"}})").ok());
+  ValidationResult hx = on("esp32s2", R"({"id":"x","driver":"hx711","pins":{"dout":46,"sck":4}})");
+  CHECK(hx.ok());
+  CHECK(has_issue(hx.warnings, "x", "pins.dout", "pull-up"));
+  CHECK(has_issue(on("esp32c3", R"({"id":"x","driver":"hx711","pins":{"dout":9,"sck":4}})").errors, "x", "pins.dout",
+                  "download mode"));
+  CHECK(has_issue(on("esp32s3", R"({"id":"x","driver":"adc","pins":{"pin":36}})").errors, "x", "pins.pin", "octal"));
+  CHECK(on("esp32c6", R"({"id":"x","driver":"adc","pins":{"pin":2}})").ok());
+  // The tunnel's node templates (ESP32 pins) on the ESP32.
+  CHECK(on("esp32", R"({"id":"b","driver":"i2c_bus","pins":{"sda":16,"scl":5}})").ok());
 }
 
 // Applying a config keeps components whose own config compares equal.
@@ -526,6 +672,7 @@ static void test_actuator_math() {
   CHECK_EQ(servo_deg_to_us(90, -15, 25, 1000, 2000), 2000.0f);
   CHECK_EQ(servo_us_to_duty(1500, 16), 4915u);
   CHECK_EQ(servo_us_to_duty(20000, 16), 65536u);
+  CHECK_EQ(servo_us_to_duty(1500, 14), 1229u);  // the resolution the servo driver uses
 }
 
 static void test_codecs() {
@@ -852,7 +999,8 @@ int main(int argc, char** argv) {
       {"sha256", test_sha256},           {"json_fmt", test_json_fmt},
       {"canonical", test_canonical},     {"board", test_board},
       {"catalog", test_catalog},         {"config_valid", test_config_valid},
-      {"config_errors", test_config_errors}, {"config_equal", test_config_equal},
+      {"config_errors", test_config_errors}, {"config_chips", test_config_chips},
+      {"config_equal", test_config_equal},
       {"action_args", test_action_args},
       {"ring", test_ring},               {"batch", test_batch},
       {"lease", test_lease},             {"actuator_math", test_actuator_math},

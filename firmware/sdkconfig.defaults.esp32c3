@@ -1,0 +1,5 @@
+# Windtunnel node firmware: settings for the esp32c3 only (see sdkconfig.defaults).
+
+# The chip's own USB port (USB-Serial-JTAG) shows the log too, next to UART0: on
+# boards that have only that port, the log is still there.
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y

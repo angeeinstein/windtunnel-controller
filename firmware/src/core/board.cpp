@@ -1,8 +1,186 @@
 #include "board.hpp"
 
 #include <cstring>
+#include <initializer_list>
 
 namespace wt::board {
+namespace {
+
+constexpr PinSet pins(std::initializer_list<int> list) {
+  PinSet s = 0;
+  for (int g : list) s |= PinSet(1) << g;
+  return s;
+}
+
+constexpr PinSet range(int first, int last) {
+  PinSet s = 0;
+  for (int g = first; g <= last; ++g) s |= PinSet(1) << g;
+  return s;
+}
+
+constexpr uint8_t role_bit(PinRole r) { return uint8_t(1u << int(r)); }
+
+const char* const kStrapping = "is a strapping pin; external pull-ups/downs can stop the node from booting";
+const char* const kConsole = "is the serial console (UART0)";
+const char* const kUsbJtag =
+    "is a pin (D- or D+) of the chip's own USB port, which the node is flashed and logs through; "
+    "a device on it would cut that connection (use another pin)";
+
+// Sources: ESP-IDF 5.5 soc/<chip>/include/soc (soc_caps.h, adc_channel.h,
+// io_mux_reg.h, gpio_pins.h) and the chip and module datasheets.
+std::vector<Chip> build() {
+  std::vector<Chip> v;
+
+  // ESP32 (ESP32-D0WD in the ESP-WROOM-32 module, DevKitC). GPIO 20 exists
+  // only on the ESP32-PICO-V3; 37 and 38 have no pin on the module.
+  v.push_back(Chip{
+      "esp32", "ESP32",
+      range(0, 19) | range(21, 23) | range(25, 27) | range(32, 39),
+      range(34, 39), range(34, 39),
+      {36, 37, 38, 39, 32, 33, 34, 35}, true,
+      2, 8,
+      {
+          {range(6, 11), kAnyRole, "is reserved for the SPI flash (GPIO 6-11)"},
+          {pins({37, 38}), kAnyRole,
+           "is not brought out on the ESP32-WROOM-32 module (DevKitC has no pin for it)"},
+          {pins({0}), kIn,
+           "cannot be an input: a device holding it low while the node starts puts the ESP32 into "
+           "download mode, so it does not start (use another pin)"},
+          {pins({12}), kIn | kIo,
+           "cannot be an input: a device or pull-up holding it high while the node starts selects "
+           "1.8 V for the flash, so the node does not start (use another pin)"},
+      },
+      {
+          {pins({0, 2, 5, 12, 15}), kAnyRole, kStrapping},
+          {pins({1, 3}), kAnyRole, "is the USB serial console (UART0)"},
+      }});
+
+  // ESP32-S2 (WROOM / Saola-1). GPIO 46 is input-only, with a fixed weak
+  // pull-down and no pull-up (datasheet).
+  v.push_back(Chip{
+      "esp32s2", "ESP32-S2",
+      range(0, 21) | range(26, 46),
+      pins({46}), pins({46}),
+      {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, true,
+      2, 8,
+      {
+          {range(27, 32), kAnyRole, "is wired to the SPI flash inside the module (GPIO 27-32)"},
+          {pins({26}), kAnyRole,
+           "is the PSRAM chip select on ESP32-S2 modules with PSRAM (e.g. WROVER); it is refused on "
+           "every module so that a config works on all of them"},
+          {pins({0}), kIn,
+           "cannot be an input: a device holding it low while the node starts puts the ESP32-S2 into "
+           "download mode, so it does not start (use another pin)"},
+          {pins({45}), kIn | kIo,
+           "cannot be an input: a device or pull-up holding it high while the node starts selects "
+           "1.8 V for the flash, so the node does not start (use another pin)"},
+      },
+      {
+          {pins({0, 45, 46}), kAnyRole, kStrapping},
+          {pins({43, 44}), kAnyRole, kConsole},
+          {pins({19, 20}), kAnyRole,
+           "is a pin (D- or D+) of the chip's own USB port; a device on it can disturb flashing "
+           "through that port"},
+      }});
+
+  // ESP32-S3 (WROOM-1 / MINI-1, DevKitC-1). Modules with octal PSRAM or
+  // octal flash use GPIO 33-37 inside the module; 19/20 are the USB port.
+  v.push_back(Chip{
+      "esp32s3", "ESP32-S3",
+      range(0, 21) | range(26, 48),
+      0, 0,
+      {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, true,
+      2, 8,
+      {
+          {range(26, 32), kAnyRole, "is wired to the flash and PSRAM inside the module (GPIO 26-32)"},
+          {range(33, 37), kAnyRole,
+           "is wired to the octal PSRAM or octal flash on ESP32-S3 modules that have it (e.g. N8R8, "
+           "N16R8; GPIO 33-37); it is refused on every module so that a config works on all of them"},
+          {pins({19, 20}), kAnyRole, kUsbJtag},
+          {pins({0}), kIn,
+           "cannot be an input: a device holding it low while the node starts puts the ESP32-S3 into "
+           "download mode, so it does not start (use another pin)"},
+          {pins({45}), kIn | kIo,
+           "cannot be an input: a device or pull-up holding it high while the node starts selects "
+           "1.8 V for the flash, so the node does not start (use another pin)"},
+      },
+      {
+          {pins({0, 3, 45, 46}), kAnyRole, kStrapping},
+          {pins({43, 44}), kAnyRole, kConsole},
+      }});
+
+  // ESP32-C3 (MINI-1 / WROOM-02, DevKitM-1). GPIO 11 is the flash supply
+  // (VDD_SPI) unless an eFuse makes it a GPIO.
+  v.push_back(Chip{
+      "esp32c3", "ESP32-C3",
+      range(0, 21),
+      0, 0,
+      {0, 1, 2, 3, 4}, true,
+      1, 6,
+      {
+          {range(12, 17), kAnyRole, "is wired to the SPI flash (GPIO 12-17)"},
+          {pins({11}), kAnyRole,
+           "is the supply of the SPI flash (VDD_SPI); it works as a GPIO only after an eFuse has "
+           "been burnt"},
+          {pins({18, 19}), kAnyRole, kUsbJtag},
+          {pins({9}), kIn,
+           "cannot be an input: a device holding it low while the node starts puts the ESP32-C3 into "
+           "download mode, so it does not start (use another pin)"},
+      },
+      {
+          {pins({2, 8, 9}), kAnyRole, kStrapping},
+          {pins({20, 21}), kAnyRole, kConsole},
+      }});
+
+  // ESP32-C5 (WROOM-1, DevKitC-1). GPIO 15 is the PSRAM chip select on
+  // modules with PSRAM, 19 the flash supply (VDD_SPI). Boot mode: GPIO 28.
+  v.push_back(Chip{
+      "esp32c5", "ESP32-C5",
+      range(0, 28),
+      0, 0,
+      {1, 2, 3, 4, 5, 6}, false,
+      1, 6,
+      {
+          {range(15, 22), kAnyRole, "is wired to the flash and PSRAM inside the module (GPIO 15-22)"},
+          {pins({13, 14}), kAnyRole, kUsbJtag},
+          {pins({28}), kIn,
+           "cannot be an input: a device holding it low while the node starts puts the ESP32-C5 into "
+           "download mode, so it does not start (use another pin)"},
+      },
+      {
+          {pins({2, 3, 7, 25, 26, 27, 28}), kAnyRole, kStrapping},
+          {pins({11, 12}), kAnyRole, kConsole},
+      }});
+
+  // ESP32-C6 (WROOM-1 / MINI-1, DevKitC-1). GPIO 27 is the flash supply (VDD_SPI).
+  v.push_back(Chip{
+      "esp32c6", "ESP32-C6",
+      range(0, 30),
+      0, 0,
+      {0, 1, 2, 3, 4, 5, 6}, false,
+      1, 6,
+      {
+          {range(24, 30), kAnyRole, "is wired to the SPI flash (GPIO 24-30)"},
+          {pins({12, 13}), kAnyRole, kUsbJtag},
+          {pins({9}), kIn,
+           "cannot be an input: a device holding it low while the node starts puts the ESP32-C6 into "
+           "download mode, so it does not start (use another pin)"},
+      },
+      {
+          {pins({4, 5, 8, 9, 15}), kAnyRole, kStrapping},
+          {pins({16, 17}), kAnyRole, kConsole},
+      }});
+
+  return v;
+}
+
+const PinRule* first_match(const std::vector<PinRule>& rules, int g, PinRole role) {
+  for (const PinRule& r : rules)
+    if (has(r.pins, g) && (r.roles & role_bit(role))) return &r;
+  return nullptr;
+}
+
+}  // namespace
 
 const char* role_name(PinRole r) {
   switch (r) {
@@ -24,58 +202,59 @@ bool role_from_name(const char* s, PinRole* out) {
   return false;
 }
 
-bool gpio_exists(int g) {
-  if (g < 0 || g > 39) return false;
-  return !(g == 20 || g == 24 || (g >= 28 && g <= 31));
+const std::vector<Chip>& chips() {
+  static const std::vector<Chip> v = build();
+  return v;
 }
 
-bool gpio_on_module(int g) { return gpio_exists(g) && g != 37 && g != 38; }
-bool gpio_is_flash(int g) { return g >= 6 && g <= 11; }
-bool gpio_input_only(int g) { return g >= 34 && g <= 39; }
-bool gpio_is_strapping(int g) { return g == 0 || g == 2 || g == 5 || g == 12 || g == 15; }
-bool gpio_is_console(int g) { return g == 1 || g == 3; }
-
-int adc1_channel(int g) {
-  switch (g) {
-    case 36: return 0;
-    case 37: return 1;
-    case 38: return 2;
-    case 39: return 3;
-    case 32: return 4;
-    case 33: return 5;
-    case 34: return 6;
-    case 35: return 7;
-    default: return -1;
-  }
+const Chip* find_chip(const std::string& name) {
+  for (const Chip& c : chips())
+    if (name == c.name) return &c;
+  return nullptr;
 }
 
-std::string check_pin(int g, PinRole role, std::string* warning) {
-  if (!gpio_exists(g)) return "GPIO " + std::to_string(g) + " does not exist on the ESP32";
-  if (gpio_is_flash(g))
-    return "GPIO " + std::to_string(g) + " is reserved for the SPI flash (GPIO 6-11)";
-  if (!gpio_on_module(g))
-    return "GPIO " + std::to_string(g) +
-           " is not brought out on the ESP32-WROOM-32 module (DevKitC has no pin for it)";
-  // Strapping pins that a connected device can drive while the chip starts:
-  // the level there decides how it starts, so they are refused for inputs.
-  if (g == 0 && role == PinRole::Input)
-    return "GPIO 0 cannot be an input: a device holding it low while the node starts "
-           "puts the ESP32 into download mode, so it does not start (use another pin)";
-  if (g == 12 && (role == PinRole::Input || role == PinRole::Io))
-    return "GPIO 12 cannot be an input: a device or pull-up holding it high while the node "
-           "starts selects 1.8 V for the flash, so the node does not start (use another pin)";
-  if ((role == PinRole::Output || role == PinRole::Io) && gpio_input_only(g))
-    return "GPIO " + std::to_string(g) + " is input-only (GPIO 34-39) and cannot be an output";
-  if (role == PinRole::Analog && adc1_channel(g) < 0)
-    return "GPIO " + std::to_string(g) +
-           " has no ADC1 channel (use GPIO 32-36 or 39; ADC2 does not work while WiFi is on)";
-  if (warning) {
-    if (gpio_is_strapping(g))
-      *warning = "GPIO " + std::to_string(g) +
-                 " is a strapping pin; external pull-ups/downs can stop the node from booting";
-    else if (gpio_is_console(g))
-      *warning = "GPIO " + std::to_string(g) + " is the USB serial console (UART0)";
+bool gpio_exists(const Chip& c, int g) { return has(c.gpios, g); }
+bool gpio_input_only(const Chip& c, int g) { return has(c.input_only, g); }
+bool gpio_no_pulls(const Chip& c, int g) { return has(c.no_pulls, g); }
+
+int adc1_channel(const Chip& c, int g) {
+  for (size_t ch = 0; ch < c.adc1.size(); ++ch)
+    if (c.adc1[ch] == g) return int(ch);
+  return -1;
+}
+
+std::string pin_list(PinSet s) {
+  std::vector<std::string> parts;
+  for (int g = 0; g < 64; ++g) {
+    if (!has(s, g)) continue;
+    int last = g;
+    while (last + 1 < 64 && has(s, last + 1)) ++last;
+    parts.push_back(last > g ? std::to_string(g) + "-" + std::to_string(last) : std::to_string(g));
+    g = last;
   }
+  std::string out;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i > 0) out += i + 1 == parts.size() ? " or " : ", ";
+    out += parts[i];
+  }
+  return out;
+}
+
+std::string check_pin(const Chip& c, int g, PinRole role, std::string* warning) {
+  std::string gpio = "GPIO " + std::to_string(g);
+  if (!gpio_exists(c, g)) return gpio + " does not exist on the " + c.title;
+  if (const PinRule* r = first_match(c.errors, g, role)) return gpio + " " + r->why;
+  if ((role == PinRole::Output || role == PinRole::Io) && gpio_input_only(c, g))
+    return gpio + " is input-only (GPIO " + pin_list(c.input_only) + ") and cannot be an output";
+  if (role == PinRole::Analog && adc1_channel(c, g) < 0) {
+    PinSet usable = 0;
+    for (int a : c.adc1)
+      if (!first_match(c.errors, a, PinRole::Analog)) usable |= PinSet(1) << a;
+    return gpio + " has no ADC1 channel (use GPIO " + pin_list(usable) +
+           (c.has_adc2 ? "; ADC2 does not work while WiFi is on)" : ")");
+  }
+  if (warning)
+    if (const PinRule* r = first_match(c.warnings, g, role)) *warning = gpio + " " + r->why;
   return "";
 }
 
