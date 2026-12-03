@@ -252,6 +252,25 @@ body.conn-lost .live-badge{visibility:hidden}
 .modal.small{width:min(440px,100%)}
 .keypad .disp{font-family:var(--f-num);font-size:52px;font-weight:600;text-align:right;padding:8px 14px;border-radius:var(--r-sm);background:var(--panel-2);border:1px solid var(--line);min-height:76px;font-variant-numeric:tabular-nums}
 .keypad .disp small{font-size:20px;color:var(--muted);margin-left:6px}
+/* the touchscreen's own keyboard (ui/keyboard, D49) */
+.modal.kbd{width:min(1240px,100%)}
+.kbd-field{display:flex;gap:8px;align-items:stretch}
+.kbd-field input,.kbd-field textarea{flex:1;min-width:0;min-height:56px;font-size:24px;border:1px solid var(--accent);border-radius:var(--r-sm);background:var(--panel-2);padding:6px 14px;color:var(--fg)}
+.kbd-field textarea{min-height:96px;resize:none;font-size:20px}
+.kbd-extra{display:flex;flex-wrap:wrap;gap:6px}
+.kbd-extra button{min-height:44px;min-width:48px;padding:0 10px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--panel-2);font-size:17px;cursor:pointer}
+.kbd-extra button.chan{color:var(--accent)}
+.kbd-keys{display:flex;flex-direction:column;gap:7px;user-select:none;-webkit-user-select:none}
+.kbd-row{display:flex;gap:7px}
+.kbd-row button{flex:1 1 0;min-width:0;min-height:60px;font-size:24px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--panel-2);color:var(--fg);cursor:pointer;touch-action:manipulation}
+.kbd-row button:active{background:var(--accent-soft)}
+.kbd-row button.fn{flex:1.4 1 0;font-size:18px;background:var(--panel)}
+.kbd-row button.fn.on{background:var(--accent-soft);border-color:var(--accent)}
+.kbd-row button.fn.lock{background:var(--accent);color:#fff}
+.kbd-row button.wide{flex:2 1 0}
+.kbd-row button.space{flex:6 1 0;font-size:16px;color:var(--muted)}
+.kbd-row button.pri{background:var(--accent);color:#fff;border-color:var(--accent)}
+@media (max-width:700px){.kbd-row{gap:4px}.kbd-row button{min-height:46px;font-size:18px}.kbd-row button.fn{font-size:14px}}
 .keys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .keys button{min-height:64px;font-family:var(--f-num);font-size:28px;font-weight:600;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--panel-2);cursor:pointer}
 .keys button.fn{font-size:18px;font-family:var(--f-ui)}

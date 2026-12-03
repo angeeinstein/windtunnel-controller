@@ -14,11 +14,22 @@
         name: chromium-browser
         state: present
 
-- name: Install the on-screen keyboard
+- name: Check the keyboard settings
+  ansible.builtin.assert:
+    that:
+      - wt_kiosk_keyboard in ['app', 'system', 'none']
+      - wt_kiosk_keyboard_layout in ['qwertz', 'qwerty']
+    fail_msg: >-
+      wt_kiosk_keyboard must be app, system or none (it was true/false before: true is now
+      system, the desktop's Squeekboard), and wt_kiosk_keyboard_layout qwertz or qwerty.
+      Fix it in config/local.yml.
+    quiet: true
+
+- name: Install the desktop's on-screen keyboard (wt_kiosk_keyboard system)
   ansible.builtin.apt:
     name: squeekboard
     state: present
-  when: wt_kiosk_keyboard | bool
+  when: wt_kiosk_keyboard == 'system'
 
 - name: Check for the login manager (Raspberry Pi OS with desktop)
   ansible.builtin.stat:
@@ -64,6 +75,20 @@
     src: kiosk
     dest: /opt/windtunnel/bin/kiosk
     mode: "0755"
+
+# Touch as touch, not as mouse clicks (D49): labwc's <touch mouseEmulation> in the desktop
+# user's rc.xml. A signal makes the running labwc read it again. Run from the checkout, so a
+# dry run (./windtunnel plan) works before anything is installed.
+- name: Let the touchscreen send touch (labwc)
+  ansible.builtin.command:
+    argv: "{{ ['/usr/bin/python3', role_path ~ '/files/kiosk-touch',
+               'yes' if wt_kiosk_touch_mouse_emulation | bool else 'no', wt_home, wt_user]
+              + (['--check'] if ansible_check_mode else []) }}"
+  register: kiosk_touch
+  changed_when: kiosk_touch.stdout == 'changed'
+  check_mode: false
+  notify: Reload labwc
+  when: wt_kiosk | bool
 
 - name: Create Chromium's policy directory
   ansible.builtin.file:

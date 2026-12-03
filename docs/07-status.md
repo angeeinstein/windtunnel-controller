@@ -24,7 +24,7 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 ## On-site checklist (first install)
 
 1. **Flash the SSD** with Raspberry Pi OS (64-bit, desktop, Trixie), connect the phone (USB tethering) or a USB WiFi stick, and run the installer (see [deployment-guide.md](deployment-guide.md)). Restart when asked. The first restart loads the PWM overlay; the backend finds the PWM chip by itself.
-2. **Touchscreen:** the kiosk starts on the UI. Check the on-screen keyboard in text fields (run names). `./windtunnel info` shows the AP passphrase and the admin PIN.
+2. **Touchscreen:** the kiosk starts on the UI. Check the UI's own keyboard in text fields (run names, a formula) and that a swipe over a plot scrolls the page and two fingers zoom it (touch, not mouse clicks). `./windtunnel info` shows the AP passphrase and the admin PIN.
 3. **Nodes:** flash both ESP32s from the Nodes screen (USB to the Pi), adopt them with the Pitot and Force-balance templates. **Check the HX711 pin mapping** (which cell is lift front/rear/drag) and the SDP address (0x26 for SDP811).
 4. **Fan output, with the cabinet switched to external setpoint:** System → Calibration → Fan → **Measure output voltage**: a multimeter at the BNC input, the voltage at a few fan powers; saving corrects the output so that x % gives x % of 10 V. This also answers the open question about saturation near 20 m/s (module potentiometer or the drive's current limit). Then **Measure the fan curve** (about 3 minutes, test section empty) and use it: the airspeed controller's feedforward then matches this fan.
 5. **Zero and tare** with the fan off. Then check the airspeed against the handheld PCE-PDA at a few speeds; recalibrate in the UI if needed.

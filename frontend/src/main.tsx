@@ -14,6 +14,7 @@ import './styles/global.css';
 import { App } from './App';
 import { connection } from './store/connection';
 import { useLive } from './store/live';
+import { installAppKeyboard } from './ui/keyboard/kiosk';
 import type { Display } from './api/models';
 
 /** Theme via data-theme on <html>; automatic = no attribute (follows the system). */
@@ -29,6 +30,7 @@ useLive.subscribe((s, p) => {
 });
 
 connection.start();
+installAppKeyboard(); // the touchscreen's own keyboard, when the kiosk asks for it (D49)
 
 if (import.meta.env.DEV) {
   // for performance checks from the browser console / Playwright in development
