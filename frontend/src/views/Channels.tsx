@@ -313,7 +313,7 @@ function FormulaDialog({ close, row, names, onSaved }: { close: Close; row: Form
           <label className="label" htmlFor="f-expr">
             Formula
           </label>
-          <input id="f-expr" className="mono" value={expr} onChange={(e) => setExpr(e.target.value)} spellCheck={false} />
+          <input id="f-expr" className="mono" value={expr} onChange={(e) => setExpr(e.target.value)} spellCheck={false} data-keyboard="formula" />
         </div>
         <div className="muted" style={{ fontSize: 14 }}>
           Names you can use, with their units:{' '}

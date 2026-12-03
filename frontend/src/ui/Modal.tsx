@@ -14,10 +14,12 @@ export interface ModalProps {
   /** What closing would lose, as a question ("Discard 7 captured points?"), or null when
       nothing would be lost. Asked before the X, Cancel or Escape close the dialog. Implies form. */
   unsaved?: string | null;
+  /** An extra class for the dialog box (e.g. "kbd": the keyboard's width). */
+  className?: string;
 }
 
 /** The mockup's modal: header with title and close button, scrolling body, footer actions. */
-export function Modal({ title, close, wide, footer, children, bodyStyle, form, unsaved }: ModalProps) {
+export function Modal({ title, close, wide, footer, children, bodyStyle, form, unsaved, className }: ModalProps) {
   const id = useContext(OverlayId);
   const [asking, setAsking] = useState(false);
   const holdsInput = form || unsaved !== undefined;
@@ -42,7 +44,7 @@ export function Modal({ title, close, wide, footer, children, bodyStyle, form, u
         if (e.target === e.currentTarget && !holdsInput) dismiss();
       }}
     >
-      <div className={`modal ${wide ? 'wide' : ''}`}>
+      <div className={['modal', wide ? 'wide' : '', className ?? ''].filter(Boolean).join(' ')}>
         <div className="mh">
           <h2>{title}</h2>
           <span style={{ flex: 1 }} />
