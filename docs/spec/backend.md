@@ -116,13 +116,13 @@ It publishes new samples to subscribers (Deriver, Recorder, UiHub, Controller).
   v = sign(Δp_cal) · √(2·|Δp_cal| / ρ)
   ```
   This produces the channels `dp` (calibrated Pa), `q` (= Δp_cal), `rho` and `airspeed`. Below 3 m/s, samples carry a *low-confidence* flag in the metadata; the value itself stays valid.
-* **Balance** (`physics.py`, D50): `[lift, drag, M_rod] = C · (raw − zero)`, one row per output and one column per load cell. `C` is fitted by least squares from known loads (weights at entered places along the chord: lift −m·g and moment m·g·x about the rod; pulls over a pulley: drag m·g), so crosstalk such as drag tilting the lift cells is part of it. No calibration, no forces (status not computable). The moment channel is moved to the quarter chord: `M_c/4 = M_rod + L·d·cos α + D·d·sin α`, `d = chord/4 − pivot`. A different balance (six-axis included) needs only its inputs and a matrix. Details: [../hardware/force-balance.md](../hardware/force-balance.md).
+* **Balance** (`physics.py`, D50): `[lift, drag, M_rod] = C · (raw − zero)`, one row per output and one column per load cell. `C` is fitted by least squares from known loads (weights at entered places along the chord: lift −m·g and moment m·g·x about the rod; pulls over a pulley: drag m·g), so crosstalk such as drag tilting the lift cells is part of it. No calibration, no forces (status not computable). The moment channel is moved to the model's reference point: `M_ref = M_rod + L·d·cos α + D·d·sin α`, `d = ref_offset` (an airfoil: `chord/4 − pivot`). A different balance (six-axis included) needs only its inputs and a matrix. Details: [../hardware/force-balance.md](../hardware/force-balance.md).
 * **Formula channels** (`derive/formula.py`):
-  * Expressions over channel keys and **named constants** (`area`, `chord`, `span`, `pivot`, `aoa`, `p_amb`, …).
+  * Expressions over channel keys and **named constants** (`area`, `chord` (reference length), `span`, `pivot`, `ref_offset`, `aoa`, `p_amb`).
   * Parsed once into an AST with a strict whitelist: numbers, names, `+ - * / ^`, parentheses, and the functions `sqrt abs min max sin cos tan exp log pi`. **No `eval`.**
   * A cycle check runs at definition time.
   * The presets C_L = `lift / (q * area)`, C_D = `drag / (q * area)` and L/D = `lift / drag` ship as defaults.
-* **Constants** (model name, its airfoil-library number, AoA by hand, chord, span, rod position `pivot`, p_amb) can be edited without the PIN (D37). Every change is logged as an event and snapshotted into the active run. Choosing a library airfoil (`PATCH /api/constants {airfoil}`) sets name, chord, span and pivot from the library; setting any of those directly makes the model its own (`airfoil` empty). The **airfoil library** (table `airfoils`: number `tag` written on the part, name, chord, span, pivot, note) is open to everyone like the constants; a change to the airfoil in the tunnel carries over to the constants.
+* **Constants** (D51: model name, its library number `model_tag`, `kind` airfoil or other, section `shape`, AoA by hand, `chord`, `span`, `pivot`, `area`, `ref_offset`, p_amb) can be edited without the PIN (D37). Every change is logged as an event and snapshotted into the active run. For an airfoil the reference values follow from chord, span and pivot (area = chord · span, ref_offset = chord/4 − pivot); another model has area, chord (reference length) and ref_offset entered (`library.reference`). Choosing a library model (`PATCH /api/constants {model_tag}`) sets them from the library; setting any of them directly makes the model its own (`model_tag` empty). The **model library** (table `models`: number `tag` written on the part, kind, name, shape JSON, the dimensions, note) is open to everyone like the constants; a change to the model in the tunnel carries over to the constants. Shapes: `{}`, `{kind: naca, code}` (4 or 5 digits) or `{kind: points, name, points}` (8–400 points in chord fractions).
 
 ## 7. Storage
 
@@ -139,7 +139,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 | `runs` | id, name, notes, t0, t1 (NULL while open), `meta` JSON (model constants, AoA, sequence), `keep` flag |
 | `events` | t, kind (`control.mode`, `control.stop`, `alarm`, `sequence.step`, `node.online`, `calibration.changed`, `constant.changed` …), data JSON |
 | `calibrations` | id, kind (`airspeed`, `balance`), created, active flag, data JSON (airspeed: coefficients, points, reference, notes; balance: inputs, zero, matrix, points, residuals) |
-| `airfoils` | id, tag (the number written on the airfoil, unique), name, chord, span, pivot, note |
+| `models` | id, tag (the number written on the model, unique), kind (airfoil, other), name, shape JSON, chord, span, pivot, area, ref_offset, note |
 | `nodes` | device_id, name, adopted_at, config JSON, config_hash, catalog_hash, last_seen, fw |
 | `catalogs` | catalog_hash → driver catalogue JSON |
 | `formulas` | key, label, unit, expression, digits |
@@ -227,7 +227,7 @@ immediately, so it never shows stale state.
 | `snapshot` | On connect | Everything the UI needs: control state, channels (metadata, latest value, 5 s statistics), nodes, active run, sequence, alarms, system flags (uplink, update available, demo mode), admin-unlock remaining, display settings |
 | `state` | 10 Hz | Changes since the last frame: control (mode, target, effective setpoint, output, controller state), latest values + statistics of all channels, node status deltas |
 | `samples` | ≤ 20 Hz | New samples of the channels this client subscribed to for live plots (batched per channel) |
-| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed`, `airfoils.changed`, `channels.changed` (a channel appeared, changed or was removed: reload `/api/channels`), `clock.changed`, `pin.changed` (the PIN's length and demo hint) (the snapshot carries their state at connect) |
+| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed`, `models.changed`, `channels.changed` (a channel appeared, changed or was removed: reload `/api/channels`), `clock.changed`, `pin.changed` (the PIN's length and demo hint) (the snapshot carries their state at connect) |
 
 | Message (client → server) | Purpose |
 |---|---|
@@ -255,7 +255,7 @@ sample there, not over the buckets.
 | Runs | `GET /api/runs` · `POST /api/runs` (start, or create from a range) · `POST /api/runs/end` (ends the open run) · `PATCH /api/runs/{id}` · `DELETE /api/runs/{id}` (label only) |
 | Data | `GET /api/history` · `GET /api/stats` · `GET /api/channels` · `GET /api/storage` |
 | Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, raw, iso_time, decimal, layout, device}` → job · `POST /api/export/preview` (same body) · `GET /api/export/download` (same fields as query, streamed CSV) |
-| Constants & formulas | `GET/PATCH /api/constants` · `GET/POST /api/airfoils` · `PUT/DELETE /api/airfoils/{id}` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
+| Constants & formulas | `GET/PATCH /api/constants` · `GET/POST /api/models` · `PUT/DELETE /api/models/{id}` · `GET /api/formulas` · 🔒 `POST/PUT/DELETE /api/formulas/{key}` · `POST /api/formulas/test` |
 | Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` (both need the fan stopped and still air; the fan cannot be started during their 2 s measurement, shown as `control.hold`) · 🔒 `POST /api/calibrations` (airspeed, from captured points) · 🔒 `POST /api/calibrations/balance {zero, points, save}` (fits the matrix; `save: false` only shows the result) · 🔒 `POST /api/calibration/capture {kind, load}` (a 5 s average inside the calibration wizards, which need the PIN anyway; for the balance with the fan held off, and in a demo the simulated balance carries the described `load`) |
 | Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
 | Nodes | `GET /api/nodes` · `POST /api/nodes/{id}/identify` · `POST /api/nodes/{id}/action {component, action}` · 🔒 `POST /api/nodes/{id}/adopt` · 🔒 `PUT /api/nodes/{id}/config` · 🔒 `POST /api/nodes/{id}/reboot` · 🔒 `POST /api/nodes/ota {ids}` · 🔒 `GET /api/serial-ports` · 🔒 `POST /api/nodes/flash {port}` |
