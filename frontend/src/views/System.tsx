@@ -5,6 +5,7 @@ import { api, errorMessage } from '../api/client';
 import type { Display, Job, NetworkInfo, SystemInfo, UpdateInfo } from '../api/models';
 import { uplinkName } from '../ui/uplink';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
+import { chipName } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { newestJob, setLive, useLive } from '../store/live';
 import { adminAction, changePin, confirmDialog, infoDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
@@ -199,7 +200,7 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
             {sys?.mode && sys.mode !== 'hardware' ? <span className="pill warn" style={{ marginLeft: 8 }}>{sys.mode} mode</span> : null}
           </dd>
           <dt>Node firmware</dt>
-          <dd>{sys?.firmware?.version ? `${sys.firmware.version} bundled` : 'no image installed'}</dd>
+          <dd>{sys?.firmware?.version ? `${sys.firmware.version} bundled, for ${(sys.firmware.chips ?? []).map(chipName).join(', ')}` : 'no image installed'}</dd>
           <dt>Internet</dt>
           <dd>
             {uplink?.state === 'internet' ? (

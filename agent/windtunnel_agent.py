@@ -1042,12 +1042,42 @@ def serial_list(_args):
     return {"ports": serial_ports()}
 
 
-@action("serial.flash", required=("port", "images"), optional=("baud",))
-def serial_flash(args):
+def known_port(args):
     port = text_arg(args, "port", r"/dev/[A-Za-z0-9/_.:+-]+", 300)
     known = {p["port"] for p in serial_ports()} | {p["by_id"] for p in serial_ports() if p["by_id"]}
     if port not in known:
         raise Refused(f"{port} is not a serial port here (see serial.list)", "not_found")
+    if not os.access(ESPTOOL, os.X_OK):
+        raise Refused("esptool is not installed (it comes with the tunnel profile)", "unavailable")
+    return port
+
+
+# esptool's chip names, lower case without the dash: what the firmware calls them (CONFIG_IDF_TARGET).
+CHIP = re.compile(r"^esp32[a-z0-9]{0,4}$")
+
+
+@action("serial.detect", required=("port",))
+def serial_detect(args):
+    """Which chip is on the port (esptool connects, reads its MAC and resets it): the backend
+    picks that chip's firmware build."""
+    port = known_port(args)
+    # No reset afterwards: a chip on its own USB port (S2, and the USB-Serial-JTAG of S3/C3/C5/C6)
+    # leaves the bus while it resets, and the flash that follows would find no port. It stays in
+    # its loader instead; the flash resets it when done.
+    code, output = run([ESPTOOL, "--chip", "auto", "--port", port, "--baud", "115200", "--after", "no-reset", "read-mac"],
+                       timeout=40)
+    found = re.search(r"Connected to (ESP[0-9A-Za-z-]+) on ", output)
+    if not found:
+        last = output.strip().splitlines()[-1] if output.strip() else f"esptool exited with {code}"
+        raise Refused(f"No ESP32 answers on {port}: {last}", "failed")
+    return {"chip": found.group(1).lower().replace("-", ""), "name": found.group(1)}
+
+
+@action("serial.flash", required=("port", "chip", "images"), optional=("baud",))
+def serial_flash(args):
+    port = known_port(args)
+    # The chip serial.detect found: esptool refuses a different one (a board swapped meanwhile).
+    chip = text_arg(args, "chip", CHIP.pattern, 12)
     images = args.get("images")
     if not isinstance(images, list) or not 1 <= len(images) <= 8:
         raise Refused("images must be a list of 1 to 8 {offset, path}")
@@ -1062,8 +1092,6 @@ def serial_flash(args):
         if offset % 0x1000:
             raise Refused("offsets must be multiples of 0x1000 (a flash sector)")
         checked.append((offset, image["path"]))
-    if not os.access(ESPTOOL, os.X_OK):
-        raise Refused("esptool is not installed (it comes with the tunnel profile)", "unavailable")
     folder, pairs = stage_images(checked)
     # Clear the node's settings area first: a board that ran other firmware before keeps its old
     # entries there, which can leave too little room for the node's config. Then write; at a
@@ -1071,8 +1099,9 @@ def serial_flash(args):
     tries = [baud] + ([115200] if baud != 115200 else [])
     script = "\n".join([
         "for b in " + " ".join(str(b) for b in tries) + "; do",
-        "  " + shlex.join([ESPTOOL, "--chip", "auto", "--port", port, "--baud", "BAUD", "erase-region", "0x9000", "0x6000"]).replace("BAUD", '"$b"')
-        + " && " + shlex.join([ESPTOOL, "--chip", "auto", "--port", port, "--baud", "BAUD", "write-flash", *pairs]).replace("BAUD", '"$b"')
+        "  " + shlex.join([ESPTOOL, "--chip", chip, "--port", port, "--baud", "BAUD", "--after", "no-reset",
+                     "erase-region", "0x9000", "0x6000"]).replace("BAUD", '"$b"')
+        + " && " + shlex.join([ESPTOOL, "--chip", chip, "--port", port, "--baud", "BAUD", "write-flash", *pairs]).replace("BAUD", '"$b"')
         + " && exit 0",
         '  echo "Flashing at $b baud did not work."',
         "done",

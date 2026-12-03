@@ -1,0 +1,4 @@
+# Windtunnel node firmware: settings for the esp32 only (see sdkconfig.defaults).
+
+# Dual-core chip: the task watchdog also watches core 1 (acquisition and actuation).
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y

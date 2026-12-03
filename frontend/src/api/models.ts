@@ -102,6 +102,16 @@ export interface NodeComponent {
   status: string;
 }
 
+/** What a node's chip allows (firmware core/board.cpp, hello hw.pins): the GPIOs each pin role may
+    use, and remarks ("is a strapping pin; …") with the pins they are about. */
+export interface PinMap {
+  input: number[];
+  output: number[];
+  io: number[];
+  analog: number[];
+  notes: { pins: number[]; text: string }[];
+}
+
 export interface NodeSummary {
   device_id: string;
   name: string;
@@ -110,6 +120,10 @@ export interface NodeSummary {
   adopted: boolean;
   online: boolean;
   fw: string | null;
+  /** the chip the node reported when it last connected (esp32, esp32s3, …) */
+  chip?: string | null;
+  /** the pins its chip allows per role, and remarks about some (firmware 1.0.5 on; null before) */
+  pins?: PinMap | null;
   ip?: string | null;
   rssi?: number | null;
   uptime_s?: number | null;
@@ -274,11 +288,10 @@ export interface LastJob {
   agent_job: string | null;
 }
 
+/** The node firmware on this system: one build per chip (esp32, esp32s3, esp32c3, …). */
 export interface Firmware {
-  version?: string;
-  app?: string;
-  size?: number;
-  sha256?: string;
+  version?: string | null;
+  chips?: string[];
   simulated?: boolean;
 }
 
@@ -329,7 +342,8 @@ export interface DriverDesc {
 export interface NodesResponse {
   nodes: NodeSummary[];
   firmware: Firmware;
-  templates: Record<string, { title: string }>;
+  /** chips: the chips whose pins the template uses (the tunnel's are classic ESP32); null for any */
+  templates: Record<string, { title: string; chips?: string[] | null }>;
 }
 
 export interface AirspeedCalibration {

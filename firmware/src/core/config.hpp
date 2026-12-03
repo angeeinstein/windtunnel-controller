@@ -78,6 +78,7 @@ struct ValidationResult {
 };
 
 struct ValidateOptions {
+  const board::Chip& chip;   // pin rules and peripheral counts of this node's chip
   int status_led_gpio = -1;  // a component using this pin disables the LED (warning)
 };
 

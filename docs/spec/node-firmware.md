@@ -15,8 +15,8 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 |---|---|
 | Framework | **ESP-IDF v5.x**, built with PlatformIO (`framework = espidf`) or the plain `idf.py` CMake build; CI uses the same toolchain. |
 | Language | **C++17** (driver classes and registry). C APIs from IDF are used directly. |
-| Target hardware | ESP32 (ESP-WROOM-32 DevKitC, 4 MB flash) first. Board pin capability tables keep ESP32-S3/C3/C6 support possible. |
-| Libraries | IDF components only, plus managed components from the Espressif registry: `esp_websocket_client`, `mdns`, `cbor`. Drivers are our own code; small and testable. |
+| Target hardware | ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5 and ESP32-C6, each with 4 MB flash or more (the chips with WiFi and enough memory; not the H2/P4, which have no WiFi, nor the C2). The same source is built once per chip; a pin table per chip decides which pins a config may use ([firmware README → Supported chips](../../firmware/README.md#supported-chips), [Pin rules per chip](../../firmware/README.md#pin-rules-per-chip)). `hello` reports the chip (`hw.chip`) and its number of cores (`hw.cores`); the server picks the image for that chip. |
+| Libraries | IDF components only, plus managed components from the Espressif registry: `esp_websocket_client`, `mdns`, `led_strip` (RGB status LED). Drivers are our own code; small and testable. |
 
 ## Architecture
 
@@ -36,11 +36,17 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 │  sampler   per-channel lock-free ring buffers → batcher task → link           │
 │  actuate   setpoint intake, limits, rate limits, failsafe timers              │
 │  ota       esp_https_ota, verify, pending-verify confirm on welcome           │
-│  status    LED patterns, state snapshot, logs → link (rate-limited)           │
+│  status    LED patterns (plain or RGB LED), state snapshot, logs → link       │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Tasks and timing
+
+The cores below are those of the dual-core chips (ESP32, ESP32-S3). The
+single-core chips (S2, C3, C5, C6) run every task on core 0; the priorities
+then decide, with the WiFi and lwIP tasks above all of these. The HX711's
+critical section of about 70 µs then also delays WiFi interrupts, at most
+80 times a second per HX711, which WiFi tolerates.
 
 | Task | Core | Priority | Notes |
 |---|---|---|---|
@@ -96,7 +102,8 @@ are not attached to a node use backend source adapters instead.
 ### Config templates for the existing hardware
 
 These ship with the backend and are applied at adoption. Pins are taken from
-the legacy firmware.
+the legacy firmware; they are ESP32 pins, so these templates are for ESP32
+nodes (on another chip the same GPIO numbers may be flash or USB pins).
 
 * **Pitot node:**
   * `i2c_bus` (SDA 16, SCL 5, 100 kHz: the ESP32's internal pull-ups are weak and the SDP811 has none, so faster edges are marginal on a cable);
@@ -105,7 +112,12 @@ the legacy firmware.
   Note: GPIO5 is a strapping pin. It works here, but new wiring should avoid it.
 * **Force-balance node:** three `hx711` components (lift front, lift rear and drag; the mapping of pins 16/4, 17/5, 18/19 to cells is to be confirmed on the balance). An AoA servo can be added later on the same node with a separate servo power supply, because servo current spikes disturb the HX711.
 
-## Flash layout (ESP32, 4 MB, indicative)
+## Flash layout (4 MB, every chip)
+
+The same partition table on every chip; a chip with more flash uses the first
+4 MB. Only the bootloader's offset differs: `0x1000` on the ESP32 and S2,
+`0x0` on the S3, C3 and C6, `0x2000` on the C5 (always taken from the build's
+`flasher_args.json`, which the release's `manifest.json` repeats per chip).
 
 | Partition | Type | Offset | Size | Purpose |
 |---|---|---|---|---|
@@ -124,7 +136,7 @@ over plain HTTP is allowed (`CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP`, local AP only).
 
 1. In the UI, **Nodes → Add node**.
 2. **Flash.** It writes the bootloader, partition table, app image and a **provisioning NVS image**. The backend generates that image with `esp-idf-nvs-partition-gen`; it holds the AP credentials, server host and node token.
-   The ESP32 is plugged into the Pi: the backend lists the serial ports, detects the chip and flashes it with `esptool` (first clearing the node's settings area, at a lower speed if the fast one fails). This works from any browser, including the touchscreen. Flashing from a laptop through Web Serial (D28) is not built.
+   The node is plugged into the Pi: the backend lists the serial ports, detects the chip (esptool prints e.g. `Connected to ESP32-S3`; the chip key is that name in lower case without the dash, `esp32s3`) and flashes that chip's images from the release with `esptool`, at the offsets its `manifest.json` gives for that chip (first clearing the node's settings area, at a lower speed if the fast one fails). This works from any browser, including the touchscreen. Flashing from a laptop through Web Serial (D28) is not built.
 3. The node boots, joins the AP, connects and sends `hello`. It appears as a **new node**.
 4. The admin adopts it: they give it a name and choose a template (pitot, force balance, empty), or build a config in the generic form editor that is generated from the catalogue.
 5. From now on, firmware updates and config changes go over the air.
@@ -135,14 +147,20 @@ A fallback setup AP on the node is a possible later addition, not part of v1.
 
 ## Status LED
 
-| Pattern | Meaning |
-|---|---|
-| Fast blink | Connecting to WiFi |
-| Double blink | WiFi OK, server not connected |
-| Slow pulse | Connected, adopted, running |
-| Solid | Not adopted (new node) |
-| Rapid flash | `node.identify` |
-| Short-long | Error (component failure, failsafe active, or safe mode) |
+A plain LED on a GPIO (the ESP32 default: GPIO 2, as on many DevKitC-style
+boards), the addressable RGB LED (WS2812) of Espressif's S2/S3/C3/C5/C6
+DevKits, or none; chosen per build in menuconfig, with defaults per chip
+([firmware README → Status LED](../../firmware/README.md#status-led)). An RGB
+LED shows the same patterns in a colour:
+
+| Pattern | Colour (RGB LED) | Meaning |
+|---|---|---|
+| Fast blink | blue | Connecting to WiFi |
+| Double blink | yellow | WiFi OK, server not connected |
+| Slow pulse | green | Connected, adopted, running |
+| Solid | cyan | Not adopted (new node) |
+| Rapid flash | white | `node.identify` |
+| Short-long | red | Error (component failure, failsafe active, or safe mode) |
 
 ## Testing
 

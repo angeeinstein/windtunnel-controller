@@ -1,13 +1,14 @@
-// HX711 load-cell ADC. One acquisition task per component on core 1, woken
-// by the DOUT falling edge (data ready). Every wait has a timeout: a missing
-// data-ready gives a sample with status "timeout", never a hang. Reads come
-// at most at 1.5 x rate_hz, whatever DOUT does.
+// HX711 load-cell ADC. One acquisition task per component on the acquisition
+// core (tasks::kCoreAcq), woken by the DOUT falling edge (data ready). Every
+// wait has a timeout: a missing data-ready gives a sample with status
+// "timeout", never a hang. Reads come at most at 1.5 x rate_hz, whatever DOUT does.
 #include <algorithm>
 #include <cmath>
 
 #include "board.hpp"
 #include "clock.hpp"
 #include "codecs.hpp"
+#include "device.hpp"
 #include "driver/gpio.h"
 #include "drivers.hpp"
 #include "esp_log.h"
@@ -46,9 +47,9 @@ class Hx711 : public Driver {
     gpio_config_t in = {};
     in.pin_bit_mask = 1ULL << dout_;
     in.mode = GPIO_MODE_INPUT;
-    // Pull-up: an unconnected DOUT reads high -> timeout, not 0. GPIO 34-39
-    // have none (config validation warns to fit an external one).
-    in.pull_up_en = board::gpio_input_only(dout_) ? GPIO_PULLUP_DISABLE : GPIO_PULLUP_ENABLE;
+    // Pull-up: an unconnected DOUT reads high -> timeout, not 0. Some pins
+    // have none (ESP32 GPIO 34-39; config validation warns to fit one).
+    in.pull_up_en = board::gpio_no_pulls(device::chip(), dout_) ? GPIO_PULLUP_DISABLE : GPIO_PULLUP_ENABLE;
     in.intr_type = GPIO_INTR_NEGEDGE;
     gpio_config(&in);
     gpio_intr_disable(dout_);
@@ -124,6 +125,13 @@ class Hx711 : public Driver {
   // 80 SPS the HX711 may start its next conversion in it, so the bits after
   // the pause would come from another conversion. SCK stays high about 1 us
   // per pulse (above 60 us the HX711 powers down).
+  //
+  // On a single-core chip (ESP32-S2, C3, C5, C6) the WiFi and lwIP
+  // interrupts and tasks share this core, so they wait up to these 70 us,
+  // at most 80 times a second per HX711 (under 0.6 % of the time). That is
+  // acceptable: the WiFi hardware buffers frames in DMA for far longer than
+  // that, the 1 ms tick is late but not lost, and the interrupt watchdog
+  // allows 300 ms.
   int32_t read_conversion() {
     uint32_t v = 0;
     portENTER_CRITICAL(&mux_);

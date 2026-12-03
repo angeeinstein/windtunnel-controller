@@ -50,7 +50,7 @@ class Driver {
   virtual void stop() {}
 
   // Polled drivers return their period; poll() then runs on the shared
-  // acq_poll task (core 1). 0 = not polled. poll() runs outside the layer
+  // acq_poll task (acquisition core). 0 = not polled. poll() runs outside the layer
   // lock, so it may overlap add_status() and health(): state they share must
   // be atomic. It never overlaps configure(), start() or stop().
   virtual int64_t poll_period_us() const { return 0; }
@@ -60,7 +60,7 @@ class Driver {
   virtual Status action(const std::string& name, const Params& args, cJSON* result);
 
   // Actuators. set_output() takes an already limited value; it returns
-  // false for an unknown channel. actuate() runs at 100 Hz on core 1; it
+  // false for an unknown channel. actuate() runs at 100 Hz on the acquisition core; it
   // schedules by `mono_us` (monotonic) and timestamps samples with `unix_us`,
   // which can step when the clock is set.
   virtual bool set_output(const std::string& channel, float value) {

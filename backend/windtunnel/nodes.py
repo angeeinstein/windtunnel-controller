@@ -35,8 +35,10 @@ CLOCK_SLACK_OFF_US = 100_000  # once shifting, until the offset is below this (n
 log = logging.getLogger("windtunnel.nodes")
 
 TEMPLATES: dict[str, dict[str, Any]] = {
+    # The tunnel's nodes are classic ESP32 boards (WROOM-32): their pins exist only there. Other
+    # chips start from "empty" and get their pins in Configure.
     "pitot": {
-        "title": "Pitot node", "alias": "pitot",
+        "title": "Pitot node", "alias": "pitot", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [
             # 100 kHz: the ESP32's internal pull-ups are weak and the SDP811 has none, so 400 kHz
             # edges are marginal on a cable (hardware review). A reading takes ~1 ms either way.
@@ -46,7 +48,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         ]},
     },
     "balance": {
-        "title": "Force-balance node", "alias": "balance",
+        "title": "Force-balance node", "alias": "balance", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [
             {"id": "lift_front", "driver": "hx711", "pins": {"dout": 16, "sck": 4}, "params": {"gain": 128, "rate_hz": 10}},
             {"id": "lift_rear", "driver": "hx711", "pins": {"dout": 18, "sck": 19}, "params": {"gain": 128, "rate_hz": 10}},
@@ -54,7 +56,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         ]},
     },
     "aoa": {
-        "title": "AoA servo node", "alias": "aoa",
+        "title": "AoA servo node", "alias": "aoa", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [
             {"id": "aoa", "driver": "servo_pwm", "pins": {"signal": 25},
              "params": {"min_us": 1000, "max_us": 2000, "min_deg": -15, "max_deg": 25, "max_rate_deg_s": 10},
@@ -63,6 +65,11 @@ TEMPLATES: dict[str, dict[str, Any]] = {
     },
     "empty": {"title": "Empty (configure later)", "alias": "node", "config": {"schema": 1, "batch_ms": 100, "components": []}},
 }
+
+
+def chip_name(chip: str) -> str:
+    """esp32s3 → ESP32-S3: how esptool and the boards name the chip."""
+    return f"ESP32-{chip[5:].upper()}" if chip.startswith("esp32") and len(chip) > 5 else chip.upper() or "unknown chip"
 
 
 def canonical(o: Any) -> Any:
@@ -162,8 +169,43 @@ def _clean_hello(hello: dict) -> dict:
     out["fw"] = hello["fw"] if isinstance(hello.get("fw"), dict) else {}
     for k in ("catalog_hash", "config_hash"):
         out[k] = hello[k] if isinstance(hello.get(k), str) else None
-    out["hw"] = hello["hw"] if isinstance(hello.get("hw"), (str, dict)) else None
+    out["hw"] = _clean_hw(hello.get("hw"))
     out["simulated"] = hello.get("simulated") is True
+    return out
+
+
+CHIP = re.compile(r"^esp32[a-z0-9]{0,4}$")
+PIN_ROLES = ("input", "output", "io", "analog")
+
+
+def _clean_hw(hw: Any) -> dict:
+    """The node's hardware as the server uses it: its chip ("esp32s3") and the pins it allows per
+    role with their remarks (hw.pins, firmware 1.0.5 on), each None when missing or malformed."""
+    hw = hw if isinstance(hw, dict) else {}
+    chip = hw.get("chip") if isinstance(hw.get("chip"), str) and CHIP.match(hw["chip"]) else None
+    return {"chip": chip, "pins": _clean_pins(hw.get("pins"))}
+
+
+def _clean_pins(p: Any) -> dict | None:
+    def gpios(v: Any) -> list[int] | None:
+        ok = isinstance(v, list) and len(v) <= 64 and all(isinstance(g, int) and not isinstance(g, bool) and 0 <= g < 64 for g in v)
+        return list(v) if ok else None
+    if not isinstance(p, dict):
+        return None
+    out: dict[str, Any] = {}
+    for role in PIN_ROLES:
+        out[role] = gpios(p.get(role))
+        if out[role] is None:
+            return None
+    notes = p.get("notes", [])
+    if not isinstance(notes, list) or len(notes) > 16:
+        return None
+    out["notes"] = []
+    for n in notes:
+        pins = gpios(n.get("pins")) if isinstance(n, dict) else None
+        if pins is None or not isinstance(n.get("text"), str) or len(n["text"]) > 200:
+            return None
+        out["notes"].append({"pins": pins, "text": n["text"]})
     return out
 
 
@@ -246,6 +288,7 @@ class NodeHub:
             if did not in rows:
                 out.append({"device_id": did, "name": "New node", "alias": None, "adopted": False,
                             "online": did in self.sessions, "fw": (p.get("fw") or {}).get("version"),
+                            "chip": (p.get("hw") or {}).get("chip"), "pins": (p.get("hw") or {}).get("pins"),
                             "simulated": bool(p.get("simulated")), "components": [], "state": {}})
         return out
 
@@ -263,6 +306,8 @@ class NodeHub:
         return {
             "device_id": did, "name": r["name"], "alias": r["alias"], "template": r.get("template"),
             "adopted": True, "online": s is not None, "fw": (s.hello.get("fw", {}).get("version") if s else r.get("fw")),
+            # what the node said when it last connected (kept in the database while it is offline)
+            **{k: ((s.hello if s else r.get("info") or {}).get("hw") or {}).get(k) for k in ("chip", "pins")},
             "ip": (s.ws.client.host if s and s.ws.client else None), "rssi": st.get("rssi"),
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
             # the node crashed (firmware 1.0.2) or browned out (1.0.3) repeatedly and started without
@@ -334,8 +379,10 @@ class NodeHub:
         if row:
             if row["config"] and config_hash(row["config"]) != hello.get("config_hash"):
                 welcome["config"] = row["config"]
-            self.db.execute("UPDATE nodes SET last_seen=?, fw=?, catalog_hash=? WHERE device_id=?",
-                            (now_us(), hello["fw"].get("version"), hello.get("catalog_hash"), did))
+            # Its hardware is kept, so the setup screen knows its chip and pins while it is offline.
+            self.db.execute("UPDATE nodes SET last_seen=?, fw=?, catalog_hash=?, info=? WHERE device_id=?",
+                            (now_us(), hello["fw"].get("version"), hello.get("catalog_hash"),
+                             json.dumps({"hw": hello["hw"]}), did))
             self._define_channels(did)
         else:
             self.pending_nodes[did] = {k: hello.get(k) for k in ("fw", "hw", "catalog_hash", "simulated")}
@@ -559,6 +606,10 @@ class NodeHub:
         cfg = {**tpl["config"], "name": name}
         s = self.sessions.get(device_id)
         hello = s.hello if s else {"fw": {}}
+        chip = (hello.get("hw") or {}).get("chip")
+        if tpl.get("chips") and chip and chip not in tpl["chips"]:  # unknown while offline: the node checks the pins
+            raise NodeError("invalid_args", f"The {tpl['title']} template uses the pins of a classic ESP32 board, and this node "
+                                            f"is an {chip_name(chip)}. Start from Empty and set its pins in Configure.")
         if s:  # the node takes the config first: if it refuses, the node stays unadopted
             await self.command(device_id, "config.set", {"config": cfg})
             if self.node_rows().get(device_id):
@@ -566,10 +617,10 @@ class NodeHub:
         # The alias is chosen only now, with no await before the insert: two adoptions at the same
         # time must not both take "pitot" (their channels and recorded data would mix).
         alias = self._unique_alias(tpl["alias"])
-        self.db.execute("INSERT INTO nodes(device_id,name,alias,template,adopted_at,config,config_hash,catalog_hash,last_seen,fw) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        self.db.execute("INSERT INTO nodes(device_id,name,alias,template,adopted_at,config,config_hash,catalog_hash,last_seen,fw,info) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (device_id, name, alias, template, now_us(), json.dumps(cfg), config_hash(cfg),
-                         hello.get("catalog_hash"), now_us(), hello["fw"].get("version")))
+                         hello.get("catalog_hash"), now_us(), hello["fw"].get("version"), json.dumps({"hw": hello.get("hw") or {}})))
         self.pending_nodes.pop(device_id, None)
         self.db.event("node.adopted", {"device_id": device_id, "name": name, "template": template})
         current = self.sessions.get(device_id)  # the node may have reconnected while it answered

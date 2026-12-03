@@ -69,3 +69,6 @@ export function cssVar(name: string): string {
   if (!name.startsWith('--')) return name || '#888';
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
 }
+
+/** esp32s3 → ESP32-S3: how the boards and esptool name a chip. */
+export const chipName = (chip: string) => (chip.startsWith('esp32') && chip.length > 5 ? `ESP32-${chip.slice(5).toUpperCase()}` : chip.toUpperCase());

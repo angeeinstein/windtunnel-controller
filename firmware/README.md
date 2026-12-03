@@ -7,32 +7,100 @@ the node link; adding a sensor needs no reflash. Specs:
 [node-protocol](../docs/spec/node-protocol.md) (protocol v1),
 [network-and-time](../docs/spec/network-and-time.md).
 
-* ESP-IDF 5.5.3 through PlatformIO (`espressif32@6.13.0`, env `esp32dev`), C++17
-* Target: ESP32 (ESP-WROOM-32 DevKitC, 4 MB flash)
+* ESP-IDF 5.5.3 through PlatformIO (platform `espressif32@9.0.0` with ESP-IDF 5.5.3
+  pinned, see [`platformio.ini`](platformio.ini)), C++17
+* Chips: ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, ESP32-C6, each with 4 MB
+  flash or more; one PlatformIO environment per chip, named by the chip
 * Version: [`VERSION`](VERSION) (reported as `fw.version`)
+
+## Supported chips
+
+The same firmware is built for every chip; what differs is in the chip's pin
+table ([`src/core/board.cpp`](src/core/board.cpp)), its
+`sdkconfig.defaults.<chip>` and the status LED default.
+
+| Chip (environment) | Board it is set up for | Cores | Status LED (default) | I²C buses | Servo outputs | ADC1 pins |
+|---|---|---|---|---|---|---|
+| `esp32` | ESP32-DevKitC (ESP-WROOM-32) and clones | 2 | plain LED, GPIO 2 | 2 | 8 | 32-36, 39 |
+| `esp32s2` | ESP32-S2-Saola-1 | 1 | RGB, GPIO 18 | 2 | 8 | 1-10 |
+| `esp32s3` | ESP32-S3-DevKitC-1 | 2 | RGB, GPIO 38 | 2 | 8 | 1-10 |
+| `esp32c3` | ESP32-C3-DevKitM-1 | 1 | RGB, GPIO 8 | 1 | 6 | 0-4 |
+| `esp32c5` | ESP32-C5-DevKitC-1 | 1 | RGB, GPIO 27 | 1 | 6 | 1-6 |
+| `esp32c6` | ESP32-C6-DevKitC-1 | 1 | RGB, GPIO 8 | 1 | 6 | 0-6 |
+
+Not supported: the ESP32-H2 and P4 (no WiFi) and the ESP32-C2 (too little
+memory). The ESP32-S3-DevKitC-1 has its RGB LED on GPIO 38 from board version
+1.1 on and on GPIO 48 before; set 48 in menuconfig for a v1.0 board. The C5
+always uses 2.4 GHz WiFi only (the tunnel's access point is 2.4 GHz). The
+bootloader needs ESP32-C5 revision v1.0 or later and ESP32-C3 v0.3 or later:
+early engineering samples of the C5 DevKit do not start. On the ESP32-S2 the
+ADC's millivolt values need the calibration stored in the chip; a chip without
+it reports its `mv` samples as invalid.
 
 ## Build
 
 ```sh
 uv tool install platformio        # or: pip install --user platformio
 cd firmware
-pio run -e esp32dev
+pio run -e esp32s3                # one chip
+pio run                           # every chip, one after the other
 ```
 
-The first build downloads the toolchain, ESP-IDF and the managed components
-(`espressif/esp_websocket_client`, `espressif/mdns`; versions locked in
-`dependencies.lock`). Outputs in `.pio/build/esp32dev/`:
+The first build of a chip downloads its toolchain (Xtensa for the ESP32,
+S2 and S3, RISC-V for the C3, C5 and C6), ESP-IDF and the managed components
+(`espressif/esp_websocket_client`, `espressif/mdns`, `espressif/led_strip`;
+versions locked in `dependencies.lock.<chip>`, one file per chip because the
+component manager records the chip in it). Outputs in `.pio/build/<chip>/`:
 
 | File | Flash offset | What |
 |---|---|---|
-| `bootloader.bin` | `0x1000` | Bootloader (with app rollback) |
+| `bootloader.bin` | `0x1000` (ESP32, S2), `0x0` (S3, C3, C6), `0x2000` (C5) | Bootloader (with app rollback) |
 | `partitions.bin` | `0x8000` | Partition table ([`partitions.csv`](partitions.csv)) |
 | `ota_data_initial.bin` | `0xF000` | Empty OTA selection: boot `ota_0` |
 | `firmware.bin` | `0x20000` | The app; this same file is the OTA image |
 
+`flasher_args.json` in the same folder has the offsets ESP-IDF chose; tools
+read them from there instead of assuming them.
+
 Settings that differ from the ESP-IDF defaults are in
-[`sdkconfig.defaults`](sdkconfig.defaults). `sdkconfig.esp32dev` is generated
-from it and is not committed.
+[`sdkconfig.defaults`](sdkconfig.defaults) (every chip) and
+`sdkconfig.defaults.<chip>` (one chip: the second core's watchdog on the
+ESP32 and S3, the log on the chip's own USB port on the S3, C3, C5 and C6).
+`sdkconfig.<chip>` is generated from them on the first build and is not
+committed; delete it after changing the defaults, otherwise the old values stay.
+
+### Release package
+
+```sh
+pio run && python3 tools/package_release.py --out dist
+```
+
+builds every chip and writes `dist/node-firmware-<version>.zip` and
+`dist/SHA256SUMS`. The zip holds the four images of each chip with the chip
+as prefix (`esp32s3-bootloader.bin`, `esp32s3-partitions.bin`,
+`esp32s3-ota_data_initial.bin`, `esp32s3-firmware.bin`) and `manifest.json`:
+
+```jsonc
+{"version": "1.0.5",
+ "chips": {
+   "esp32s3": {
+     "flash_settings": {"flash_mode": "dio", "flash_size": "4MB", "flash_freq": "80m"},
+     "images": [  // flash order: bootloader first, partition table second, app last
+       {"role": "bootloader", "file": "esp32s3-bootloader.bin", "offset": "0x0", "size": 20912, "sha256": "…"},
+       {"role": "partition-table", "file": "esp32s3-partitions.bin", "offset": "0x8000", …},
+       {"role": "otadata", "file": "esp32s3-ota_data_initial.bin", "offset": "0xf000", …},
+       {"role": "app", "file": "esp32s3-firmware.bin", "offset": "0x20000", …}],
+     "app": {"file": "esp32s3-firmware.bin", "size": 1115360, "sha256": "…"},  // the OTA image
+     "partitions": [{"label": "nvs", "type": "data", "subtype": 2, "offset": "0x9000", "size": 24576}, …]},
+   "esp32": {…}, …}}
+```
+
+The script takes offsets and flash settings from each chip's
+`flasher_args.json` and checks that the images are for that chip, do not
+overlap, have the same flash settings in bootloader and app, that the app
+fits its slot, and that every chip has the same partition table. The release
+workflow (`.github/workflows/firmware-release.yml`) runs exactly this; CI runs
+it on every pull request that touches the firmware.
 
 ### Host unit tests
 
@@ -55,6 +123,9 @@ ESP-IDF package that `pio run` installs; set `CJSON_DIR` to use another copy.
 (handy for the backend's simulated nodes).
 
 ## Flash layout
+
+The same layout on every chip. It fills 4 MB; a chip with more flash uses
+only the first 4 MB.
 
 | Partition | Type | Offset | Size | Content |
 |---|---|---|---|---|
@@ -101,51 +172,65 @@ python -m esp_idf_nvs_partition_gen generate prov.csv prov.bin 0x6000
 
 ### First flash (new node)
 
+Find out which chip the board has: `esptool.py -p /dev/ttyUSB0 chip_id`
+prints e.g. `Connected to ESP32-S3 on /dev/ttyUSB0:`; the environment is that
+name in lower case without the dash (`esp32s3`). Then, with the bootloader
+offset and flash speed of that chip (from `.pio/build/<chip>/flasher_args.json`,
+or the release's `manifest.json`):
+
 ```sh
-B=.pio/build/esp32dev
-esptool.py --chip esp32 -p /dev/ttyUSB0 -b 460800 \
+B=.pio/build/esp32s3
+esptool.py --chip esp32s3 -p /dev/ttyACM0 -b 460800 \
   --before default_reset --after hard_reset \
-  write_flash --flash_mode dio --flash_freq 40m --flash_size 4MB \
-  0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin 0xF000 $B/ota_data_initial.bin \
+  write_flash --flash_mode dio --flash_freq 80m --flash_size 4MB \
+  0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xF000 $B/ota_data_initial.bin \
   0x20000 $B/firmware.bin 0x3A0000 prov.bin
 ```
 
-(esptool 5 also accepts `write-flash`.) To re-provision only, write
-`0x3A0000 prov.bin`. To start from a blank chip, run `esptool.py erase_flash`
-first; that also erases the provisioning.
+For the ESP32: `--chip esp32`, `--flash_freq 40m` and the bootloader at
+`0x1000`; ESP32-S2 `0x1000`, C5 `0x2000`, S3/C3/C6 `0x0`. Boards with
+the chip's own USB port (S3, C3, C5, C6) show up as `/dev/ttyACM0` there, a
+USB-serial chip as `/dev/ttyUSB0`. (esptool 5 also accepts `write-flash`.)
+To re-provision only, write `0x3A0000 prov.bin`. To start from a blank chip,
+run `esptool.py erase_flash` first; that also erases the provisioning.
 
 A node without provisioning logs, every 30 s, that it is not provisioned and
 how to fix it, and keeps running its stored config (no fallback AP in v1).
 
 ### Development without a provisioning image
 
-`pio run -e esp32dev -t menuconfig` → *Windtunnel node* has `WT_DEV_SSID`,
+`pio run -e <chip> -t menuconfig` → *Windtunnel node* has `WT_DEV_SSID`,
 `WT_DEV_PSK`, `WT_DEV_SERVER`, `WT_DEV_TOKEN`. They are used only when the
 `prov` partition has no SSID, are empty by default and end up only in the
-git-ignored `sdkconfig.esp32dev`. Never put real credentials in
-`sdkconfig.defaults`. The same menu sets the status LED GPIO (default 2: the
-blue LED of many DevKitC-style clone boards; Espressif's own DevKitC has none,
-so wire one with a resistor to GND) and the board name reported in `hello`.
+git-ignored `sdkconfig.<chip>`. Never put real credentials in
+`sdkconfig.defaults`. The same menu sets the status LED (below) and the board
+name reported in `hello`.
 
 ## Source layout
 
 ```
 src/main.cpp        start-up order
-src/core/           pure C++ (host-tested): catalogue, config validation, canonical JSON,
+src/core/           pure C++ (host-tested): catalogue, config validation, pin tables of every
+                    chip (board), canonical JSON,
                     sha256, batch encoder, sample ring, lease/rate limit, codecs, sim generator,
                     boot_guard (crash and brownout counts, when to boot in safe mode)
 src/app/            ESP-IDF modules: link (WebSocket, discovery, session), commands, net (WiFi,
                     mDNS), timesync (SNTP), config_service, components (component layer,
-                    acq_poll), actuate, sampler (link_tx), ota, node_status (LED, state),
+                    acq_poll), actuate, sampler (link_tx), ota, node_status (LED patterns,
+                    state), status_led (plain or RGB LED),
                     safe_mode (boot-loop guard), watchdog (time limits of link and
                     link_rx), logfwd, prov, store, device
 src/drivers/        driver interface, registry and one file per driver
 test_host/          host unit tests
+tools/              package_release.py (the release zip of every chip)
 ```
 
 Tasks: WiFi/lwIP (pinned to core 0)/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
 events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
-(polled drivers) and `actuate` (100 Hz) on core 1. All long-running tasks are
+(polled drivers) and `actuate` (100 Hz) on core 1. On the single-core chips
+(S2, C3, C5, C6) all of them run on core 0, ordered by their priorities
+([`src/app/tasks.hpp`](src/app/tasks.hpp)); the HX711 then holds the core for
+its 70 µs read, which WiFi tolerates. All long-running tasks are
 watched by the task watchdog: a task that hangs restarts the node (reset
 reason `task_wdt`). The time limit is 10 s, except for `link` and `link_rx`,
 which can legitimately wait longer (connecting and waiting for `welcome` take
@@ -192,10 +277,14 @@ As in the spec, with these details:
   running.
 * `fw.build` is the compile time as `YYYY-MM-DDTHH:MM:SSZ`; `fw.idf` e.g.
   `"v5.5.3"`; `fw.partition` `"ota_0"`/`"ota_1"`.
-* `hw.rev` is the chip's major revision (3 for ESP32 v3.x); `hw.board` comes
-  from Kconfig (`esp32-devkitc`).
+* `hw.chip` is the chip (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c5`,
+  `esp32c6`: the name of its image in the release), `hw.cores` its number of
+  cores (1 or 2), `hw.rev` its major revision (3 for ESP32 v3.x); `hw.board`
+  comes from Kconfig (e.g. `esp32-devkitc`, `esp32-s3-devkitc-1`).
 * `reset_reason`: `poweron`, `external`, `software`, `panic`, `int_wdt`,
-  `task_wdt`, `wdt`, `deepsleep`, `brownout`, `sdio`, `unknown`.
+  `task_wdt`, `wdt`, `deepsleep`, `brownout`, `sdio`, `usb` (reset through
+  the chip's own USB port, e.g. by esptool), `jtag`, `efuse`, `power_glitch`,
+  `cpu_lockup`, `unknown`.
 * `time_synced` is true only after an SNTP sync.
 
 ### welcome
@@ -292,17 +381,15 @@ are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
   `name` ≤ 64 chars; at most 16 components; `id` is 1–32 chars, a letter then
   letters/digits/`_` (no `.` or `-`: channels are `<node>.<id>.<channel>`, and formulas refer to them by name);
   unknown pins, params and `uses` keys are errors; unknown other fields are
-  warnings; `version`, if given, must equal the driver's version; pins must
-  exist on the ESP32-WROOM-32 module (0–19, 21–23, 25–27, 32–36, 39; 37 and
-  38 have no pin on it), `analog` pins must be on ADC1 (32–36, 39); GPIO 0 is
-  refused as an `input` pin (a device holding it low at reset starts the
-  ESP32 in download mode) and GPIO 12 as an `input` or `io` pin (a device or
-  pull-up holding it high at reset selects 1.8 V for the flash, and the node
-  does not start); duplicate I²C address on one bus; at most 2 `i2c_bus` and 8
-  `servo_pwm`. Warnings: other uses of the strapping pins (0, 2, 5, 12, 15), console pins (1,
-  3), the status LED pin (the LED is then switched off), an actuator without
+  warnings; `version`, if given, must equal the driver's version; pins are
+  checked against the node's chip ([pin rules](#pin-rules-per-chip));
+  duplicate I²C address on one bus; at most as many `i2c_bus` and
+  `servo_pwm` as the chip has I²C controllers and LED PWM channels
+  ([Supported chips](#supported-chips)). Warnings: strapping pins, console
+  pins, the status LED pin (the LED is then switched off), an actuator without
   `failsafe` (default `{"timeout_ms": 1000, "action": "hold"}`), HX711 `dout`
-  on GPIO 34–39 (no internal pull-up: fit an external one).
+  on a pin without internal pull-up (ESP32 GPIO 34–39, ESP32-S2 GPIO 46: fit an
+  external one).
 * `failsafe` is only allowed on drivers with an output channel:
   `timeout_ms` 50–600000 (default 1000), `action` `hold|value|disable`,
   `value` required for `value` (servo: within min_deg..max_deg; gpio_out: 0 or 1).
@@ -361,9 +448,9 @@ chip by software after a brownout, so the memory survives that too.
 
 | Reset (`reset_reason`) | Crashes | Brownouts |
 |---|---|---|
-| `panic` (exception, abort, stack overflow), `int_wdt`, `task_wdt`, `wdt` | + 1 | unchanged |
-| `brownout` | unchanged | + 1 |
-| `poweron` (also the EN button and esptool), `software` (OTA, `node.reboot`, `node.factory_reset`), `deepsleep` | back to 0 | back to 0 |
+| `panic` (exception, abort, stack overflow), `cpu_lockup`, `int_wdt`, `task_wdt`, `wdt` | + 1 | unchanged |
+| `brownout`, `power_glitch` (C5/C6: the same kind of supply dip) | unchanged | + 1 |
+| `poweron` (also the EN button and esptool), `external`, `usb`, `jtag` (esptool through the chip's own USB port), `software` (OTA, `node.reboot`, `node.factory_reset`), `deepsleep` | back to 0 | back to 0 |
 | anything else | unchanged | unchanged |
 
 Both counts go back to 0 once the config has run **60 s with a session to
@@ -405,12 +492,48 @@ safe mode:
   one and get this one sent again with every `welcome`, a loop the guard
   would never see.
 
+### Pin rules per chip
+
+A config's pins are checked against the table of the node's chip
+([`src/core/board.cpp`](src/core/board.cpp), from the ESP-IDF chip headers
+and the datasheets). Pins that some module variants wire to flash or PSRAM
+are refused on every variant, so a config that works on one board works on
+all boards with that chip.
+
+| Chip | Refused (any use) | Refused as input (boot mode) | Refused as input/io (flash voltage) | Input-only | Warnings: strapping / console |
+|---|---|---|---|---|---|
+| ESP32 | 6–11 (flash), 37, 38 (not on WROOM-32) | 0 | 12 | 34–39 (no pulls) | 0, 2, 5, 12, 15 / 1, 3; 16, 17 (wired inside WROVER and PICO modules) |
+| ESP32-S2 | 27–32 (flash), 26 (PSRAM on WROVER) | 0 | 45 | 46 (no pulls) | 0, 45, 46 / 43, 44; 19, 20 (USB) |
+| ESP32-S3 | 26–32 (flash, PSRAM), 33–37 (octal PSRAM or flash on N8R8, N16R8 and similar), 19, 20 (USB) | 0 | 45 | – | 0, 3, 45, 46 / 43, 44; 47, 48 (1.8 V on the "V" modules) |
+| ESP32-C3 | 11 (flash supply), 12–17 (flash), 18, 19 (USB) | 9 | – | – | 2, 8, 9 / 20, 21 |
+| ESP32-C5 | 15–22 (flash, PSRAM), 13, 14 (USB) | 28 | – | – | 2, 3, 7, 25–28 / 11, 12 |
+| ESP32-C6 | 24–30 (flash), 12, 13 (USB) | 9 | – | – | 4, 5, 8, 9, 15 / 16, 17 |
+
+"Boot mode": a device holding the pin low while the node starts puts the chip
+into download mode. "Flash voltage": a device or pull-up holding it high
+selects 1.8 V for the flash, and the node does not start. An `io` pin (I²C)
+may be a boot-mode pin: the pull-ups hold it high, the normal level. The USB
+pins of the S3, C3, C5 and C6 are those of the port the node is flashed and
+logs through; a device on them would cut it. `analog` pins must be on ADC1
+(ADC2, where the chip has one, does not work while WiFi is on).
+
+The tunnel's existing node templates use ESP32 pins; they are for ESP32
+nodes. GPIO 16 and 17 of the classic ESP32 are only a warning, not refused:
+the tunnel's nodes (WROOM-32) use them, while WROVER modules and PICO boards
+wire them to PSRAM or flash.
+
+`hello` reports what this table allows (`hw.pins`: the GPIOs each role may
+use, and the remarks with their pins), so the setup screen offers exactly
+those pins for the node's chip.
+
 ### Catalogue
 
 Shape as in the spec, plus:
 
 * pin `role`: `input`, `output`, `io` (bidirectional/open-drain, e.g. I²C;
-  needs an output-capable pin) or `analog` (ADC1 pin);
+  needs an output-capable pin) or `analog` (ADC1 pin). The catalogue is the
+  same on every chip; which pins fit a role depends on the chip
+  ([pin rules](#pin-rules-per-chip));
 * `uses`: `[{"name": "bus", "driver": "i2c_bus", "required": true}]`, present
   only on drivers that reference another component;
 * param/arg `type`: `int`, `float`, `bool`, `enum` (`values` are numbers or
@@ -540,16 +663,27 @@ with them. If it gets a `welcome` within 60 s, they become permanent;
 otherwise (also across a reboot) they are dropped and the node goes back to
 the old network.
 
-### Status LED (GPIO 2)
+### Status LED
 
-| Pattern | Meaning |
-|---|---|
-| Fast blink (100/100 ms) | Connecting to WiFi, or not provisioned |
-| Double blink | WiFi OK, server not connected |
-| Short flash every 2 s | Connected, adopted, running |
-| Solid | Connected, not adopted |
-| Rapid flash (50/50 ms) | `node.identify` |
-| Short-long | Component error, failsafe active, or safe mode |
+Set in menuconfig (*Windtunnel node* → *Status LED*): a plain LED on a GPIO,
+an addressable RGB LED (WS2812, as on Espressif's S2/S3/C3/C5/C6 boards,
+driven by the RMT through Espressif's `led_strip` component), or none. The
+defaults per chip are in [Supported chips](#supported-chips). A plain LED
+shows the blink pattern, an RGB LED the same pattern in a colour (dimmed; a
+WS2812 at full power is glaring):
+
+| Pattern | Colour | Meaning |
+|---|---|---|
+| Fast blink (100/100 ms) | blue | Connecting to WiFi, or not provisioned |
+| Double blink | yellow | WiFi OK, server not connected |
+| Short flash every 2 s | green | Connected, adopted, running |
+| Solid | cyan | Connected, not adopted |
+| Rapid flash (50/50 ms) | bright white | `node.identify` |
+| Short-long | red | Component error, failsafe active, or safe mode |
+
+A config may use the LED's pin for a component (with a warning): the LED is
+then switched off and its pin released (an RGB LED is set dark first, since
+a WS2812 keeps its colour), and taken back when the pin is free again.
 
 ## Drivers
 
@@ -578,8 +712,9 @@ Driver behaviour:
   without touching the bus. The `i2c.master` log tag is silenced so a stuck
   bus does not flood the serial console.
 * **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
-  module reads as timeout, not 0; GPIO 34–39 need an external one), 24 bits
-  and the gain pulses per `gain` clocked out in one critical section (about
+  module reads as timeout, not 0; pins without one, ESP32 GPIO 34–39 and
+  ESP32-S2 GPIO 46, need an external one), 24 bits and the gain pulses per
+  `gain` clocked out in one critical section (about
   70 µs, SCK high about 1 µs per bit) so a read never spans two conversions. No
   data-ready within max(100 ms, 3 periods) gives `null` with `st` 2 and a
   component error (after a 1 s start-up grace). DOUT still low after a read
@@ -587,16 +722,27 @@ Driver behaviour:
   error, retried once per period; reads never come faster than 1.5 ×
   `rate_hz`. `raw` = counts (the mean of `avg` conversions); 0x7FFFFF/0x800000 are sent
   with `st` 5 (saturated). The first conversion after start is discarded.
-* **adc**: ADC1 oneshot, 12 bit, line-fitting calibration (`default_vref`
-  1100 mV when the eFuse has none); a raw value of 4095 is sent with `st` 5.
+* **adc**: ADC1 oneshot at the chip's full resolution (12 bit; 13 bit on the
+  ESP32-S2), with the calibration the chip has: line fitting on the ESP32
+  (`default_vref` 1100 mV when the eFuse has none) and S2, curve fitting on
+  the S3, C3, C5 and C6. The highest raw value (4095; 8191 on the S2) is sent
+  with `st` 5. The `mv` range of an attenuation differs a little per chip.
 * Nodes report raw values only. Zero, tare and every other calibration are data
   on the server (versioned, with their measurement points), so there is one
   place that defines what a raw value means.
 
 ## Not tested here
 
-Built and host-tested only; nothing ran on an ESP32 yet. To check on
-hardware: WiFi/discovery/reconnect against the real backend, HX711 timing
+Built and host-tested only; nothing ran on an ESP32 yet, and none of the
+S2, S3, C3, C5 and C6 builds. To check on each chip: that it boots and
+connects (the C5 on the 2.4 GHz access point), the status LED (plain on the
+ESP32, RGB colours on the DevKits, and that a component on the LED pin takes
+it over and gives it back), the log on UART0 and on the chip's own USB port,
+the pin table against the actual boards (especially the S3 module variants
+and the S2's GPIO 46), the ADC calibration and its `mv` values, servo pulses
+at 14-bit resolution, HX711 reads at 80 SPS on a single-core chip while WiFi
+is busy, and that the boot-loop counts survive a brownout reset on every
+chip. Also on hardware: WiFi/discovery/reconnect against the real backend, HX711 timing
 (10 and 80 SPS), data-ready timeouts with a disconnected module and the
 error with DOUT held low, pins floating after a component is removed, a servo
 that keeps driving while another component's config changes, SDP810/811

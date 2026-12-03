@@ -6,8 +6,6 @@
 #include "clock.hpp"
 #include "components.hpp"
 #include "config_service.hpp"
-#include "driver.hpp"
-#include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
@@ -17,7 +15,7 @@
 #include "net.hpp"
 #include "ota.hpp"
 #include "safe_mode.hpp"
-#include "sdkconfig.h"
+#include "status_led.hpp"
 #include "tasks.hpp"
 #include "timesync.hpp"
 
@@ -26,62 +24,56 @@ namespace {
 
 enum class Pattern { FastBlink, DoubleBlink, SlowPulse, Solid, RapidFlash, ShortLong };
 
-// On/off durations in ms, starting with "on". {0} = solid.
+using status_led::Colour;
+
+// On/off durations in ms, starting with "on". {0} = solid. A plain LED
+// shows the timing only; an RGB LED also the colour (dim: a WS2812 at full
+// power is glaring).
 struct Steps {
   int n;
   int ms[4];
+  Colour colour;
 };
 const Steps kSteps[] = {
-    {2, {100, 100}},             // FastBlink: connecting to WiFi
-    {4, {100, 150, 100, 650}},   // DoubleBlink: WiFi ok, server not connected
-    {2, {150, 1850}},            // SlowPulse: connected, adopted, running
-    {1, {0}},                    // Solid: not adopted
-    {2, {50, 50}},               // RapidFlash: node.identify
-    {4, {150, 250, 600, 500}},   // ShortLong: component error, failsafe or safe mode
+    {2, {100, 100}, {0, 0, 40}},             // FastBlink, blue: connecting to WiFi
+    {4, {100, 150, 100, 650}, {40, 24, 0}},  // DoubleBlink, yellow: WiFi ok, server not connected
+    {2, {150, 1850}, {0, 40, 0}},            // SlowPulse, green: connected, adopted, running
+    {1, {0}, {0, 32, 32}},                   // Solid, cyan: not adopted
+    {2, {50, 50}, {120, 120, 120}},          // RapidFlash, bright white: node.identify
+    {4, {150, 250, 600, 500}, {48, 0, 0}},   // ShortLong, red: component error, failsafe or safe mode
 };
-
-#ifdef CONFIG_WT_STATUS_LED_ACTIVE_LOW
-constexpr bool kLedActiveLow = true;
-#else
-constexpr bool kLedActiveLow = false;
-#endif
+constexpr Colour kOff = {0, 0, 0};
 
 constexpr int kTickMs = 10;
 constexpr int64_t kStateEveryUs = 5000000;
 constexpr int64_t kStateMinGapUs = 250000;
 
-int g_led = -1;
 // The LED pin may be handed to a component (gpio_out on GPIO 2, say). The
 // status task checks and writes under this lock, and the hand-over takes it,
 // so once led_enable(false) has returned the status task no longer touches
 // the pin.
 std::mutex g_led_mu;
 bool g_led_enabled = false;  // guarded by g_led_mu
-bool g_led_on = false;       // guarded by g_led_mu
+Colour g_led_colour = kOff;  // guarded by g_led_mu; what the LED shows (or would)
 std::atomic<bool> g_dirty{true};
 std::atomic<int64_t> g_identify_until{0};
 
-int led_level(bool on) { return (on != kLedActiveLow) ? 1 : 0; }
-
-void led_set(bool on) {
+void led_set(Colour c) {
   std::lock_guard<std::mutex> l(g_led_mu);
-  g_led_on = on;
-  if (g_led_enabled) gpio_set_level(gpio_num_t(g_led), led_level(on));
+  if (c == g_led_colour) return;
+  g_led_colour = c;
+  if (g_led_enabled) status_led::show(c);
 }
 
 void led_enable(bool en) {
-  if (g_led < 0) return;
+  if (status_led::gpio() < 0) return;
   std::lock_guard<std::mutex> l(g_led_mu);
   if (en && !g_led_enabled) {
-    gpio_set_level(gpio_num_t(g_led), led_level(g_led_on));  // level first, then drive
-    gpio_config_t c = {};
-    c.pin_bit_mask = 1ULL << g_led;
-    c.mode = GPIO_MODE_OUTPUT;  // no pulls
-    gpio_config(&c);
+    status_led::attach(g_led_colour);
     g_led_enabled = true;
   } else if (!en && g_led_enabled) {
     g_led_enabled = false;
-    release_pin(g_led);  // floating, like any released pin (gpio_reset_pin would pull it up)
+    status_led::detach();
   }
 }
 
@@ -143,13 +135,13 @@ void status_task(void*) {
     }
     const Steps& st = kSteps[int(pat)];
     if (st.ms[0] == 0) {
-      led_set(true);
+      led_set(st.colour);
     } else {
       left_ms -= kTickMs;
       if (left_ms <= 0) {
         step = (step + 1) % st.n;
         left_ms = st.ms[step];
-        led_set(step % 2 == 0);
+        led_set(step % 2 == 0 ? st.colour : kOff);
       }
     }
 
@@ -165,13 +157,12 @@ void status_task(void*) {
 
 }  // namespace
 
-void init(int led_gpio) {
-  g_led = led_gpio;
+void init() {
   led_enable(true);
   xTaskCreatePinnedToCore(status_task, "status", 4096, nullptr, tasks::kPrioStatus, nullptr, tasks::kCoreNet);
 }
 
-int led_gpio() { return g_led; }
+int led_gpio() { return status_led::gpio(); }
 void led_claimed_by_config(bool claimed) { led_enable(!claimed); }
 
 void identify(int seconds) {

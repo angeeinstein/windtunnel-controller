@@ -23,7 +23,7 @@ class AgentClient:
     def __init__(self, socket_path: str) -> None:
         self.path = socket_path
 
-    LONG = {"uplink.join", "uplink.list", "update.check", "serial.list", "usb.mount", "usb.eject", "ap.set"}
+    LONG = {"uplink.join", "uplink.list", "update.check", "serial.list", "serial.detect", "usb.mount", "usb.eject", "ap.set"}
 
     async def call(self, action: str, args: dict | None = None, timeout: float = 30.0) -> Any:
         if action in self.LONG:
@@ -212,9 +212,11 @@ class SimulatedAgent:
             name = "usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
             return {"ports": [{"port": "/dev/ttyUSB0", "by_id": f"/dev/serial/by-id/{name}", "description": name,
                                "usb_id": "10c4:ea60"}]}
+        if action == "serial.detect":
+            return {"chip": "esp32", "name": "ESP32"}
         if action == "serial.flash":
             return self._job("serial-flash", f"Flash the node on {Path(str(args.get('port', ''))).name}",
-                             ["esptool.py v4.8 (simulated)", "Connecting....", "Chip is ESP32-D0WD-V3",
+                             ["esptool v5.7 (simulated)", "Connecting....", "Connected to ESP32 on /dev/ttyUSB0:",
                               "Writing bootloader…", "Writing partition table…", "Writing app…", "Writing provisioning…",
                               "Hash of data verified.", "Hard resetting via RTS pin…"])
         if action == "time.set":

@@ -22,7 +22,7 @@ OBJS := $(patsubst $(CORE)/%.cpp,build/core_%.o,$(CORE_SRCS)) build/tests.o buil
 all: test
 
 ifeq ($(CJSON_DIR),)
-$(error cJSON not found: run `pio run -e esp32dev` once or set CJSON_DIR)
+$(error cJSON not found: run `pio run -e esp32` once or set CJSON_DIR)
 endif
 
 build:
@@ -49,6 +49,10 @@ test: build/tests
 	  if [ "$$a" != "$$b" ]; then echo "config_hash mismatch for $$f: $$a vs $$b"; exit 1; fi; \
 	  echo "config_hash matches Python: $$f $$a"; \
 	done
+	@# The simulated nodes report the ESP32's pins as the firmware does (backend/windtunnel/sim).
+	@./build/tests --pins esp32 | python3 -c "import json,sys; sys.exit(json.load(sys.stdin) != json.load(open('../../backend/windtunnel/sim/pins_esp32.json')))" \
+	  || { echo "backend/windtunnel/sim/pins_esp32.json differs from the firmware: ./build/tests --pins esp32 > it"; exit 1; }
+	@echo "sim/pins_esp32.json matches the firmware"
 
 clean:
 	rm -rf build

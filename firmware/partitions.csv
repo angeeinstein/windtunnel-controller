@@ -1,4 +1,4 @@
-# Windtunnel node flash layout (ESP32, 4 MB), see docs/spec/node-firmware.md
+# Windtunnel node flash layout (4 MB, the same on every chip), see docs/spec/node-firmware.md
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x6000
 otadata,  data, ota,      0xF000,   0x2000

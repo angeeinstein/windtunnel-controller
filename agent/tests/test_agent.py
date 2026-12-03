@@ -105,7 +105,7 @@ class ProtocolTest(AgentTest):
             "ping", "update.check", "update.install", "apply", "rollback",
             "uplink.list", "uplink.join", "uplink.forget", "uplink.status",
             "ap.get", "ap.set", "ap.confirm", "usb.list", "usb.mount", "usb.eject",
-            "serial.list", "serial.flash", "time.set", "system.reboot", "system.shutdown",
+            "serial.list", "serial.detect", "serial.flash", "time.set", "system.reboot", "system.shutdown",
             "job.status", "job.log",
         }
         self.assertLessEqual(expected, set(agent.ACTIONS))
@@ -305,8 +305,8 @@ class JobTest(AgentTest):
         self.assertIn("cli apply agent=1", status["log_tail"])
         self.assertEqual(self.request("rollback")["code"], "not_found")
 
-    def fake_esptool(self, script):
-        path = os.path.join(self.tmp, "esptool")
+    def fake_esptool(self, script, name="esptool"):
+        path = os.path.join(self.tmp, name)
         with open(path, "w") as file:
             file.write("#!/bin/sh\n" + script)
         os.chmod(path, 0o755)
@@ -321,25 +321,45 @@ class JobTest(AgentTest):
         ports = [{"port": port, "by_id": None, "description": "ttyUSB7"}]
         with mock.patch.object(agent, "serial_ports", lambda: ports), mock.patch.object(agent, "ESPTOOL", fake_esptool):
             bad = [
-                {"port": "/dev/ttyUSB9", "images": [{"offset": 0x1000, "path": image}]},
-                {"port": port, "images": [{"offset": 0x1001, "path": image}]},
-                {"port": port, "images": [{"offset": 0x1000, "path": "/etc/passwd"}]},
-                {"port": port, "images": [{"offset": 0x1000, "path": image, "x": 1}]},
-                {"port": port, "images": []},
-                {"port": port, "images": [{"offset": 0x1000, "path": image}], "baud": 12345},
+                {"port": "/dev/ttyUSB9", "chip": "esp32", "images": [{"offset": 0x1000, "path": image}]},
+                {"port": port, "chip": "esp32", "images": [{"offset": 0x1001, "path": image}]},
+                {"port": port, "chip": "esp32", "images": [{"offset": 0x1000, "path": "/etc/passwd"}]},
+                {"port": port, "chip": "esp32", "images": [{"offset": 0x1000, "path": image, "x": 1}]},
+                {"port": port, "chip": "esp32", "images": []},
+                {"port": port, "chip": "esp32", "images": [{"offset": 0x1000, "path": image}], "baud": 12345},
+                {"port": port, "images": [{"offset": 0x1000, "path": image}]},
+                {"port": port, "chip": "esp32; reboot", "images": [{"offset": 0x1000, "path": image}]},
+                {"port": port, "chip": "auto", "images": [{"offset": 0x1000, "path": image}]},
             ]
             for args in bad:
                 with self.subTest(args=args):
                     self.assertFalse(self.request("serial.flash", args)["ok"])
-            reply = self.request("serial.flash", {"port": port, "images": [{"offset": "0x10000", "path": image}]})
+            reply = self.request("serial.flash", {"port": port, "chip": "esp32s3", "images": [{"offset": "0x10000", "path": image}]})
             self.assertTrue(reply["ok"], reply)
             status = self.wait_for_job(reply["result"]["job"])
+        self.assertIn(f"--chip esp32s3 --port {port}", status["log_tail"])
         # esptool gets a copy in the agent's own folder, removed when the job has ended.
         copy = status["log_tail"].split("write-flash 0x10000 ")[1].split()[0]
         self.assertIn(f"--port {port} --baud 460800 write-flash 0x10000 ", status["log_tail"])
         self.assertTrue(copy.startswith(agent.flash_dir() + os.sep), copy)
         self.assertFalse(os.path.exists(os.path.dirname(copy)))
         self.assertEqual(os.listdir(agent.flash_dir()), [])
+
+    def test_serial_detect(self):
+        """The chip as the firmware names it (esptool's name, lower case, no dash)."""
+        port = "/dev/ttyACM0"
+        ports = [{"port": port, "by_id": None, "description": "ttyACM0"}]
+        answers = self.fake_esptool('echo "esptool v5.7.0"\necho "Connected to ESP32-S3 on $4:"\necho "MAC: 00:11"\n')
+        silent = self.fake_esptool('echo "A fatal error occurred: Failed to connect to Espressif device"\nexit 2\n', "esptool-silent")
+        with mock.patch.object(agent, "serial_ports", lambda: ports):
+            with mock.patch.object(agent, "ESPTOOL", answers):
+                reply = self.request("serial.detect", {"port": port})
+                self.assertEqual(reply["result"], {"chip": "esp32s3", "name": "ESP32-S3"}, reply)
+                self.assertEqual(self.request("serial.detect", {"port": "/dev/ttyUSB9"})["code"], "not_found")
+            with mock.patch.object(agent, "ESPTOOL", silent):
+                reply = self.request("serial.detect", {"port": port})
+                self.assertFalse(reply["ok"])
+                self.assertIn("Failed to connect", reply["error"])
 
     def test_serial_flash_reads_the_image_once(self):
         """The backend swaps a checked image for a link to a root-only file after asking:
@@ -355,7 +375,7 @@ class JobTest(AgentTest):
         provisioning = self.write(os.path.join(self.data, "provisioning.bin"), b"real provisioning")
         ports = [{"port": port, "by_id": None, "description": "ttyUSB7"}]
         with mock.patch.object(agent, "serial_ports", lambda: ports), mock.patch.object(agent, "ESPTOOL", fake_esptool):
-            reply = self.request("serial.flash", {"port": port, "images": [{"offset": 0x3A0000, "path": provisioning}]})
+            reply = self.request("serial.flash", {"port": port, "chip": "esp32", "images": [{"offset": 0x3A0000, "path": provisioning}]})
             self.assertTrue(reply["ok"], reply)
             os.remove(provisioning)
             os.symlink(secret, provisioning)
@@ -364,7 +384,7 @@ class JobTest(AgentTest):
             self.assertIn("real provisioning", status["log_tail"])
             self.assertNotIn("secret", status["log_tail"])
             # A link at the time of asking is refused right away, nothing is copied.
-            reply = self.request("serial.flash", {"port": port, "images": [{"offset": 0x10000, "path": firmware},
+            reply = self.request("serial.flash", {"port": port, "chip": "esp32", "images": [{"offset": 0x10000, "path": firmware},
                                                                          {"offset": 0x3A0000, "path": provisioning}]})
             self.assertFalse(reply["ok"])
             self.assertIn("links are not followed", reply["error"])

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
 import secrets
@@ -55,6 +54,25 @@ def _secret(settings: Settings, db: Database, name: str, make: Callable[[], str]
         val = make()
         db.set_setting(key, val)
     return val
+
+
+def _chip_build(folder: Path, build: Any) -> dict | None:
+    """One chip's build from manifest.json, or None when it is malformed, a file is missing, an
+    image a first flash needs is not there, or it has no `prov` partition (the provisioning
+    image's place): that chip is left out, the others are used."""
+    def offset(v: Any) -> int:
+        return int(v, 0) if isinstance(v, str) else int(v)
+    try:
+        app = build["app"]
+        prov = next((p for p in build.get("partitions", []) if p.get("label") == "prov"), None)
+        images = [{"offset": offset(i["offset"]), "file": str(i["file"]), "role": i.get("role")} for i in build["images"]]
+        if (not prov or {"bootloader", "partition-table", "app"} - {i["role"] for i in images}
+                or not all((folder / i["file"]).is_file() for i in images) or not (folder / app["file"]).is_file()):
+            return None
+        return {"app": str(app["file"]), "size": int(app["size"]), "sha256": str(app["sha256"]),
+                "images": [{"offset": i["offset"], "file": i["file"]} for i in images], "prov_offset": offset(prov["offset"])}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 class Core:
@@ -154,7 +172,8 @@ class Core:
     def firmware_info(self) -> dict:
         """Node firmware under firmware_dir/<version>/manifest.json (release zip, see firmware-release.yml):
         exactly the version the checkout pins (so a rollback also rolls the nodes back), or the
-        newest installed one when none is pinned (development)."""
+        newest installed one when none is pinned (development). One build per chip:
+        {version, dir, chips: {chip: {app, size, sha256, images, prov_offset}}}."""
         if time.monotonic() - self._fw_cache[0] < 30:
             return self._fw_cache[1]
         best: dict = {}
@@ -163,46 +182,44 @@ class Core:
             for m in sorted(d.glob("*/manifest.json")):
                 try:
                     man = json.loads(m.read_text())
-                    app = man["app"]
-                    app_file = app["file"] if isinstance(app, dict) else str(app)
-                except (ValueError, KeyError, TypeError):
+                    ver = str(man["version"])
+                    chips = {chip: _chip_build(m.parent, build) for chip, build in man["chips"].items()}
+                except (ValueError, KeyError, TypeError, AttributeError):
                     continue
-                app_path = m.parent / app_file
-                if not app_path.exists():
-                    continue
-                ver = str(man.get("version", m.parent.name))
+                chips = {chip: b for chip, b in chips.items() if b}
                 pinned = self.settings.firmware_version
-                if (pinned and ver != pinned) or (not pinned and best and _vkey(ver) <= _vkey(best["version"])):
+                if not chips or (pinned and ver != pinned) or (not pinned and best and _vkey(ver) <= _vkey(best["version"])):
                     continue
-                prov = next((p for p in man.get("partitions", []) if p.get("label") == "prov"), None)
-                best = {"version": ver, "app": app_file, "dir": str(m.parent), "size": app_path.stat().st_size,
-                        "sha256": (app.get("sha256") if isinstance(app, dict) else None)
-                        or hashlib.sha256(app_path.read_bytes()).hexdigest(),
-                        "images": man.get("images", []), "prov_offset": int(prov["offset"], 0) if prov else 0x3A0000}
+                best = {"version": ver, "dir": str(m.parent), "chips": chips}
         if not best and self.settings.simulated:
-            best = {"version": "1.1.0", "app": "firmware.bin", "dir": "", "size": 1_200_000, "sha256": "0" * 64,
-                    "images": [], "prov_offset": 0x3A0000, "simulated": True}
+            best = {"version": "1.1.0", "dir": "", "simulated": True,
+                    "chips": {"esp32": {"app": "esp32-firmware.bin", "size": 1_200_000, "sha256": "0" * 64,
+                                        "images": [], "prov_offset": 0x3A0000}}}
         self._fw_cache = (time.monotonic(), best)
         return best
+
+    def firmware_summary(self) -> dict:
+        """What the screens show: the version and the chips it is built for."""
+        fw = self.firmware_info()
+        return {"version": fw.get("version"), "chips": sorted(fw.get("chips", {})), "simulated": bool(fw.get("simulated"))}
 
     def prov_path(self, job_id: str) -> Path:
         """The provisioning image of one flash job (one file per job: two flashes at once must not
         overwrite or delete each other's)."""
         return self.settings.data_dir / "provisioning" / f"provisioning-{job_id}.bin"
 
-    def flash_images(self, fw: dict, name: str, prov_path: Path) -> list[dict]:
-        """Images for a first flash, including a freshly generated provisioning NVS partition."""
+    def flash_images(self, fw: dict, chip: str, name: str, prov_path: Path) -> list[dict]:
+        """Images of the chip's build for a first flash, and a freshly generated provisioning NVS
+        partition."""
         if fw.get("simulated") or not fw.get("dir"):
             return []
         from .provision import make_provisioning_image
         # Not under firmware_dir: that folder is served at /firmware without a login.
         ssid, psk, server = self.node_network()
         make_provisioning_image(prov_path, ssid=ssid, psk=psk, server=server, token=self.node_token, name=name)
-        images = []
-        for img in fw.get("images", []):
-            off = img["offset"]
-            images.append({"offset": int(off, 0) if isinstance(off, str) else int(off), "path": str(Path(fw["dir"]) / img["file"])})
-        images.append({"offset": fw["prov_offset"], "path": str(prov_path)})
+        build = fw["chips"][chip]
+        images = [{"offset": img["offset"], "path": str(Path(fw["dir"]) / img["file"])} for img in build["images"]]
+        images.append({"offset": build["prov_offset"], "path": str(prov_path)})
         return images
 
     def node_network(self) -> tuple[str, str, str]:

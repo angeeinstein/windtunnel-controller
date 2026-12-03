@@ -73,7 +73,9 @@ need it. Unknown `t` or `op` values are answered with
   "t": "hello", "proto": 1,
   "device_id": "wt-246f28aabbcc", "token": "…",
   "fw": { "version": "1.0.0", "build": "2027-01-10T12:00:00Z", "idf": "v5.3", "partition": "ota_0" },
-  "hw": { "chip": "esp32", "rev": 3, "flash_mb": 4, "board": "esp32-devkitc" },
+  "hw": { "chip": "esp32", "cores": 2, "rev": 3, "flash_mb": 4, "board": "esp32-devkitc",
+          "pins": { "input": [1, 2, 3, 4, …], "output": [0, 1, 2, …], "io": [0, 1, 2, …], "analog": [32, 33, 34, 35, 36, 39],
+                    "notes": [{ "pins": [0, 2, 5, 12, 15], "text": "is a strapping pin; …" }] } },
   "encodings": ["json", "cbor"],
   "catalog_hash": "sha256:…",
   "config_hash": "sha256:…",
@@ -81,6 +83,9 @@ need it. Unknown `t` or `op` values are answered with
   "time_synced": true
 }
 ```
+
+* `hw.chip` is the chip (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6`): updates send the build for it.
+* `hw.pins` (firmware 1.0.5 on) lists the GPIOs the chip allows for each pin role of the catalogue (`input`, `output`, `io`, `analog`) and remarks about some (`text` follows "GPIO <n> "). It is the node's own pin table (firmware `core/board.cpp`), so the setup screen offers exactly the pins a config may use. The server keeps the last one it got, for the screen while the node is offline.
 
 ### welcome
 
@@ -264,7 +269,7 @@ when a batch fills up:
 1. The backend sends `ota.start` with an image URL on the server (`/firmware/…`), its SHA-256 and its size.
 2. The node downloads it with `esp_https_ota` (plain HTTP is allowed on the AP). It verifies size and hash, writes the inactive OTA slot, emits progress, replies, and reboots.
 3. The new image boots in the *pending verify* state. Once it has kept a session with the server (after `welcome`) for **45 s** without a break, it calls `esp_ota_mark_app_valid_cancel_rollback()`; if that has not happened within **150 s** of booting, it reboots and the bootloader **rolls back** to the previous image. `state.ota` says which: `pending_verify`, then `valid`. The backend's update job is done only at `valid`.
-4. Node images ship with each backend release (manifest: version, file, sha256, min/max protocol). The UI offers "update all nodes", and shows per-node version and progress.
+4. Node images come from the firmware release the checkout pins, one build per chip; the backend sends each node the build for its `hw.chip`. The UI offers "update all nodes", and shows per-node version and progress.
 
 ## Errors
 

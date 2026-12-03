@@ -26,7 +26,7 @@ from .control import measure_fan
 from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, make_writer, preview, write_csv
 from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
-from .nodes import TEMPLATES, NodeError
+from .nodes import TEMPLATES, NodeError, chip_name
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
 
@@ -781,8 +781,8 @@ async def _node(coro: Any) -> Any:
 
 @router.get("/nodes")
 def nodes(c: Core = Depends(core)) -> dict:
-    return {"nodes": c.hub.summary(), "firmware": c.firmware_info(),
-            "templates": {k: {"title": v["title"]} for k, v in TEMPLATES.items()}}
+    return {"nodes": c.hub.summary(), "firmware": c.firmware_summary(),
+            "templates": {k: {"title": v["title"], "chips": v.get("chips")} for k, v in TEMPLATES.items()}}
 
 
 @router.get("/nodes/{device_id}/catalog")
@@ -868,14 +868,19 @@ async def ota(body: OtaBody, c: Core = Depends(core)) -> dict:
     async def run(job: Any) -> dict:
         for i, did in enumerate(body.ids):
             c.jobs.update(job, i / max(1, len(body.ids)), f"Updating {did} to {fw['version']}…")
-            # A path, not a URL: the node resolves it against the server it is connected to. The
-            # browser's Host header (localhost on the kiosk) would point the node at itself.
-            url = f"/firmware/{fw['version']}/{fw['app']}"
             # Only a session after the update counts: the one before may still be there for a moment
             # and already run that version (installing the same version again).
             old = c.hub.sessions.get(did)
+            # Each node gets the build for its chip (it says which in hello).
+            chip = str(((old.hello if old else {}).get("hw") or {}).get("chip") or "")
+            build = fw["chips"].get(chip)
+            if not build:
+                raise RuntimeError(f"{did}: there is no firmware {fw['version']} for its chip ({chip_name(chip) if chip else 'unknown'})")
+            # A path, not a URL: the node resolves it against the server it is connected to. The
+            # browser's Host header (localhost on the kiosk) would point the node at itself.
+            url = f"/firmware/{fw['version']}/{build['app']}"
             # The node replies only after download and verification (firmware/README.md): allow minutes.
-            await c.hub.command(did, "ota.start", {"url": url, "sha256": fw["sha256"], "size": fw["size"], "version": fw["version"]},
+            await c.hub.command(did, "ota.start", {"url": url, "sha256": build["sha256"], "size": build["size"], "version": fw["version"]},
                                 timeout=600)
             # Done once the new image has confirmed itself (state.ota "valid"): it does so after 45 s
             # with the server, and the bootloader rolls it back if that has not happened within 150 s
@@ -923,11 +928,26 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
         raise fail(409, "no_firmware", "No node firmware image is installed on this system.")
 
     async def run(job: Any) -> dict:
-        prov = c.prov_path(job.id)
-        # Makes the provisioning image with a subprocess (1-2 s on the Pi): not on the event loop.
-        images = await asyncio.to_thread(c.flash_images, fw, body.name, prov)
+        # Which chip is plugged in decides which build is flashed (esp32, esp32s3, esp32c3, …).
         try:
-            res = await c.agent.call("serial.flash", {"port": body.port, "images": images})
+            found = await c.agent.call("serial.detect", {"port": body.port})
+        except AgentError as e:
+            raise RuntimeError(f"{e} Check the cable; if it still does not answer, hold BOOT while it connects.") from e
+        chip = found["chip"]
+        c.jobs.update(job, line=f"Found an {found['name']}.")
+        if chip in fw.get("chips", {}):
+            prov = c.prov_path(job.id)
+            # Makes the provisioning image with a subprocess (1-2 s on the Pi): not on the event loop.
+            images = await asyncio.to_thread(c.flash_images, fw, chip, body.name, prov)
+        elif c.agent.simulated and not fw.get("version"):
+            prov, images = c.prov_path(job.id), []  # a demo without firmware: the simulated agent "flashes"
+        else:
+            built = ", ".join(chip_name(k) for k in sorted(fw.get("chips", {})))
+            no_wifi = " It has no Wi-Fi, which a node needs." if chip.startswith(("esp32h", "esp32p")) else ""
+            raise RuntimeError(f"The {found['name']} is not supported.{no_wifi} Node firmware {fw.get('version')} is built "
+                               f"for {built}.")
+        try:
+            res = await c.agent.call("serial.flash", {"port": body.port, "chip": chip, "images": images})
             code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
         finally:
             prov.unlink(missing_ok=True)  # it holds the AP passphrase and the node token
@@ -943,7 +963,7 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
 # ---------------------------------------------------------------- system
 @router.get("/system")
 def system(c: Core = Depends(core)) -> dict:
-    return {**c.system_flags(), "mode": c.settings.mode, "version": c.version(), "firmware": c.firmware_info()}
+    return {**c.system_flags(), "mode": c.settings.mode, "version": c.version(), "firmware": c.firmware_summary()}
 
 
 async def _agent(c: Core, action: str, args: dict | None = None) -> Any:

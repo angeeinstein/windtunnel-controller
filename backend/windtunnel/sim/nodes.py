@@ -27,6 +27,8 @@ FW_VERSION = "1.0.3"
 CATALOG: list[dict[str, Any]] = json.loads((Path(__file__).parent / "catalog.json").read_text())
 CATALOG_TEXT = json.dumps(CATALOG, separators=(",", ":"), ensure_ascii=False)
 CATALOG_HASH = "sha256:" + hashlib.sha256(CATALOG_TEXT.encode()).hexdigest()
+# The pins an ESP32 allows per role, as the firmware reports them (`tests --pins esp32`).
+PINS: dict[str, Any] = json.loads((Path(__file__).parent / "pins_esp32.json").read_text())
 
 
 def config_hash(config: dict | None) -> str | None:
@@ -72,7 +74,7 @@ class SimNode:
         await ws.send(json.dumps({
             "t": "hello", "proto": 1, "device_id": self.device_id, "token": self.token,
             "fw": {"version": self.fw, "build": "simulated", "idf": "sim", "partition": "ota_0"},
-            "hw": {"chip": "esp32", "rev": 3, "flash_mb": 4, "board": "simulated"},
+            "hw": {"chip": "esp32", "cores": 2, "rev": 3, "flash_mb": 4, "board": "simulated", "pins": PINS},
             "encodings": ["json"], "catalog_hash": CATALOG_HASH, "config_hash": config_hash(self.config),
             "reset_reason": "poweron", "time_synced": True, "simulated": True,
         }))

@@ -2,20 +2,52 @@ menu "Windtunnel node"
 
     config WT_BOARD_NAME
         string "Board name reported in hello"
-        default "esp32-devkitc"
+        default "esp32-devkitc" if IDF_TARGET_ESP32
+        default "esp32-s2-saola-1" if IDF_TARGET_ESP32S2
+        default "esp32-s3-devkitc-1" if IDF_TARGET_ESP32S3
+        default "esp32-c3-devkitm-1" if IDF_TARGET_ESP32C3
+        default "esp32-c5-devkitc-1" if IDF_TARGET_ESP32C5
+        default "esp32-c6-devkitc-1" if IDF_TARGET_ESP32C6
+        default "unknown"
 
-    config WT_STATUS_LED_GPIO
-        int "Status LED GPIO (-1: none)"
-        range -1 39
-        default 2
+    choice WT_STATUS_LED
+        prompt "Status LED"
+        default WT_STATUS_LED_GPIO if IDF_TARGET_ESP32
+        default WT_STATUS_LED_RGB
         help
-            Espressif's own ESP32-DevKitC has only a red power LED; many
-            DevKitC-style clone boards have a blue LED on GPIO2. On a board
-            without one, wire an LED with a resistor (about 330 ohm) from
-            this GPIO to GND, or set -1.
+            The default is what Espressif's development board for this chip
+            has: an addressable RGB LED (WS2812) on the ESP32-S2, S3, C3, C5
+            and C6 boards; for the ESP32, the plain LED of many DevKitC-style
+            clone boards (Espressif's own ESP32-DevKitC has none).
+
+        config WT_STATUS_LED_GPIO
+            bool "Plain LED on a GPIO"
+        config WT_STATUS_LED_RGB
+            bool "Addressable RGB LED (WS2812), driven by the RMT"
+        config WT_STATUS_LED_NONE
+            bool "None"
+    endchoice
+
+    config WT_STATUS_LED_PIN
+        int "Status LED GPIO"
+        depends on !WT_STATUS_LED_NONE
+        range 0 48
+        default 2 if IDF_TARGET_ESP32
+        default 18 if IDF_TARGET_ESP32S2
+        default 38 if IDF_TARGET_ESP32S3
+        default 8 if IDF_TARGET_ESP32C3
+        default 27 if IDF_TARGET_ESP32C5
+        default 8 if IDF_TARGET_ESP32C6
+        help
+            ESP32: GPIO 2, the blue LED of many DevKitC-style clone boards; on
+            a board without one, wire an LED with a resistor (about 330 ohm)
+            from this GPIO to GND. ESP32-S2-Saola-1: 18. ESP32-S3-DevKitC-1:
+            38 on board version 1.1, 48 on version 1.0. ESP32-C3-DevKitM-1
+            and ESP32-C6-DevKitC-1: 8. ESP32-C5-DevKitC-1: 27.
 
     config WT_STATUS_LED_ACTIVE_LOW
         bool "Status LED is active low"
+        depends on WT_STATUS_LED_GPIO
         default n
 
     config WT_DEV_SSID

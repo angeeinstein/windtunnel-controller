@@ -47,8 +47,10 @@ boot_guard::ResetKind classify(esp_reset_reason_t r) {
     case ESP_RST_USB:
     case ESP_RST_JTAG: return K::Fresh;
     // A weak supply, or a servo or ESC that draws too much current at
-    // start-up: counted apart from crashes, with a higher limit.
-    case ESP_RST_BROWNOUT: return K::Brownout;
+    // start-up: counted apart from crashes, with a higher limit. The power
+    // glitch detector of the ESP32-C5 reports the same kind of dip.
+    case ESP_RST_BROWNOUT:
+    case ESP_RST_PWR_GLITCH: return K::Brownout;
     // A cause unknown: says nothing about the config, so the counts stay as they are.
     default: return K::Neutral;
   }
