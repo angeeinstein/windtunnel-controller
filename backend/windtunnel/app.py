@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import secrets
+import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -73,6 +74,11 @@ def _chip_build(folder: Path, build: Any) -> dict | None:
                 "images": [{"offset": i["offset"], "file": i["file"]} for i in images], "prov_offset": offset(prov["offset"])}
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
+
+
+# The node's settings area (firmware partitions.csv: nvs): cleared when a node is flashed, so
+# entries of a firmware that ran on the board before do not fill it.
+NVS_OFFSET, NVS_SIZE = 0x9000, 0x6000
 
 
 class Core:
@@ -206,6 +212,33 @@ class Core:
         """What the screens show: the version and the chips it is built for."""
         fw = self.firmware_info()
         return {"version": fw.get("version"), "chips": sorted(fw.get("chips", {})), "simulated": bool(fw.get("simulated"))}
+
+    def addresses(self) -> list[dict]:
+        """The IPv4 addresses this machine is reachable at, per network interface (the access
+        point, the uplink: a phone's hotspot, a LAN), for the System screen."""
+        try:
+            out = subprocess.run(["ip", "-j", "-4", "addr", "show", "scope", "global"], capture_output=True, text=True,
+                                 timeout=3, check=True).stdout
+            return [{"iface": i["ifname"], "ip": a["local"]} for i in json.loads(out) for a in i.get("addr_info", [])
+                    if a.get("family") == "inet" and a.get("local")]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            return []
+
+    def browser_flash_images(self, chip: str, name: str) -> list[dict]:
+        """What a browser writes to a node it flashes itself (Web Serial, D54): the chip's build,
+        the node's settings area cleared (0xFF, as the agent's erase-region does), and a freshly
+        made provisioning image. {offset, data} with the bytes."""
+        fw = self.firmware_info()
+        build = fw["chips"][chip]
+        images = [{"offset": i["offset"], "data": (Path(fw["dir"]) / i["file"]).read_bytes()} for i in build["images"]]
+        images.append({"offset": NVS_OFFSET, "data": b"\xff" * NVS_SIZE})
+        prov = self.prov_path(f"browser-{secrets.token_hex(4)}")
+        try:
+            self.flash_images(fw, chip, name, prov)  # makes the provisioning image (flash_images lists it last)
+            images.append({"offset": build["prov_offset"], "data": prov.read_bytes()})
+        finally:
+            prov.unlink(missing_ok=True)  # it holds the network passphrase and the node token
+        return images
 
     def prov_path(self, job_id: str) -> Path:
         """The provisioning image of one flash job (one file per job: two flashes at once must not

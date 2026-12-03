@@ -18,6 +18,8 @@
       - iproute2
       # The system language and formats (a minimal Debian container has none).
       - locales
+      # The self-signed HTTPS certificate (app role, D54).
+      - openssl
       - python3-apt
       - python3-venv
       # Deploying the backend and frontend from the checkout (app role).

@@ -308,13 +308,14 @@ cmd_info() {
   echo "Addresses:  ${addresses:-none}"
   if [[ "$(profile)" == tunnel ]]; then
     echo "Open:       http://localhost/ on the touchscreen, http://10.42.0.1/ or http://windtunnel.local/ on its Wi-Fi"
+    echo "            (https:// too: flashing nodes from a laptop's browser needs it; accept the warning once)"
     if [[ -r /etc/windtunnel/ap.json ]]; then
       ap_ssid="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ssid"])' /etc/windtunnel/ap.json 2>/dev/null || true)"
     fi
     ap_psk="$(as_root cat /etc/windtunnel/secrets/ap_psk 2>/dev/null || true)"
     echo "Wi-Fi:      ${ap_ssid:-windtunnel}, passphrase ${ap_psk:-(not made yet; run ./windtunnel apply)}"
   else
-    echo "Open:       http://<one of the addresses above>/"
+    echo "Open:       http://<one of the addresses above>/ (or https:// to flash nodes from a laptop's browser)"
   fi
   # The PIN is kept as it is in the backend's settings (D46): this shows the current one.
   pin="$(as_backend python3 -I -c '

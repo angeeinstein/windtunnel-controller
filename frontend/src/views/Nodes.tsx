@@ -7,6 +7,7 @@ import { chipName, dur, fmt } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
+import { flashFromBrowser, webSerialProblem } from '../lib/webflash';
 import { adminAction, confirmDialog, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -822,6 +823,12 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
   const [known] = useState(() => new Set(useLive.getState().nodes.filter((n) => !n.adopted).map((n) => n.device_id)));
   const newNode = nodes.find((n) => !n.adopted && n.online && !known.has(n.device_id)) ?? null;
   const fw = info?.firmware.version;
+  // Where the ESP32 is plugged in: the Pi (its agent flashes it), or the computer showing this page
+  // (the browser flashes it with Web Serial, D54). Not offered on the touchscreen: that is the Pi.
+  const onPi = ['localhost', '127.0.0.1'].includes(location.hostname);
+  const [where, setWhere] = useState<'pi' | 'here'>('pi');
+  const [local, setLocal] = useState<{ state: 'running' | 'done' | 'failed'; lines: string[]; pct: number; error?: string } | null>(null);
+  const hereProblem = webSerialProblem();
 
   const load = () =>
     adminAction(async () => {
@@ -842,7 +849,23 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
   useEffect(load, []);
 
   // 0 port · 1 flashing · 2 waiting for the node · 3 adopt
-  const phase = step === 0 ? 0 : job?.state !== 'done' ? 1 : newNode ? 3 : 2;
+  const flashed = where === 'pi' ? job?.state === 'done' : local?.state === 'done';
+  const phase = step === 0 ? 0 : !flashed ? 1 : newNode ? 3 : 2;
+
+  const flashHere = () =>
+    adminAction(async () => {
+      setLocal({ state: 'running', lines: [], pct: 0 });
+      setStep(1);
+      try {
+        await flashFromBrowser('', {
+          line: (t) => setLocal((l) => l && { ...l, lines: [...l.lines.slice(-300), t] }),
+          percent: (pct) => setLocal((l) => l && { ...l, pct }),
+        });
+        setLocal((l) => l && { ...l, state: 'done', pct: 100 });
+      } catch (e) {
+        setLocal((l) => l && { ...l, state: 'failed', error: errorMessage(e) });
+      }
+    }, 'Adding a node needs the admin PIN.');
 
   const flash = () =>
     adminAction(async () => {
@@ -856,7 +879,40 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
   return (
     <Modal title="Add node" close={close} form>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {phase === 0 ? (
+        {phase === 0 && !onPi ? (
+          <div className="seg" role="group" aria-label="Where the ESP32 is plugged in">
+            <button className={where === 'pi' ? 'on' : ''} onClick={() => setWhere('pi')}>
+              Plugged into the Pi
+            </button>
+            <button className={where === 'here' ? 'on' : ''} onClick={() => setWhere('here')}>
+              Plugged into this computer
+            </button>
+          </div>
+        ) : null}
+        {phase === 0 && where === 'here' ? (
+          <>
+            <p style={{ margin: 0 }}>
+              <b>1. Connect</b> the new ESP32 with a USB cable (a data cable: some only charge) to this computer. The browser then lists its serial
+              ports: choose the ESP32.
+            </p>
+            {hereProblem ? (
+              <div className="note warn">
+                {hereProblem}
+                {!window.isSecureContext ? (
+                  <>
+                    {' '}
+                    Open <a href={`https://${location.hostname}${location.pathname}#nodes`}>{`https://${location.hostname}`}</a> and accept the browser&apos;s
+                    warning once (the Pi&apos;s own certificate).
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            <button className="btn pri" disabled={!!hereProblem} onClick={flashHere}>
+              Choose the port and flash {fw ?? ''}
+            </button>
+          </>
+        ) : null}
+        {phase === 0 && where === 'pi' ? (
           <>
             <p style={{ margin: 0 }}>
               <b>1. Connect</b> the new ESP32 with a USB cable to one of the Pi&apos;s USB ports.
@@ -904,11 +960,25 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
               <b>2. Flashing:</b> it finds out which chip the board has (ESP32, ESP32-S3, ESP32-C3, …), then writes the firmware for it and the network
               settings (tunnel network, Pi address, node key)…
             </p>
-            <div className={`bar ${job?.state === 'running' ? 'ind' : ''}`}>
-              <i style={{ width: job?.state === 'done' ? '100%' : '0%' }} />
-            </div>
-            <JobLog job={job} />
-            {job?.state === 'failed' ? (
+            {where === 'pi' ? (
+              <>
+                <div className={`bar ${job?.state === 'running' ? 'ind' : ''}`}>
+                  <i style={{ width: job?.state === 'done' ? '100%' : '0%' }} />
+                </div>
+                <JobLog job={job} />
+              </>
+            ) : (
+              <>
+                <div className="bar">
+                  <i style={{ width: `${local?.pct ?? 0}%` }} />
+                </div>
+                <div className="log" style={{ height: 140 }} data-testid="job-log">
+                  {(local?.lines ?? []).join('\n')}
+                  {local?.error ? `\nError: ${local.error}` : ''}
+                </div>
+              </>
+            )}
+            {(where === 'pi' ? job?.state : local?.state) === 'failed' ? (
               <button className="btn" onClick={() => setStep(0)}>
                 Try again
               </button>

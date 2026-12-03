@@ -300,6 +300,19 @@ export interface SystemInfo extends SystemFlags {
   mode: string;
   version: { backend: string; commit?: string; branch?: string; built?: string; [k: string]: unknown };
   firmware: Firmware;
+  /** where the UI can be opened (D54): this machine's name, its IPv4 addresses per network
+      interface, the HTTP port, and the HTTPS port (null: no certificate, HTTP only) */
+  hostname: string;
+  addresses: { iface: string; ip: string }[];
+  port: number;
+  https_port: number | null;
+}
+
+/** The images a browser writes to a node it flashes itself (Web Serial, D54), data in base64. */
+export interface BrowserFlashImages {
+  version: string;
+  chip: string;
+  images: { offset: number; data: string }[];
 }
 
 export interface Display {

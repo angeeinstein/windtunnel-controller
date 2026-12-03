@@ -31,6 +31,7 @@ export function SystemView() {
           <CalibrationPanel />
           <UpdatePanel sys={sys} reload={reloadSys} />
           <NetworkPanel net={net} reload={reloadNet} />
+          <OpenPanel sys={sys} />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <DisplayPanel />
@@ -352,6 +353,45 @@ function restartBlocked(): string | null {
   if (sequence) return `Stop the program “${sequence.name}” first: the tunnel software restarts, and that stops the fan in the middle of the program.`;
   if (control && control.mode !== 'stopped') return 'Stop the fan first: the tunnel software restarts, and that stops the fan.';
   return null;
+}
+
+/** Where else this page can be opened (D54): the machine's name and each address, by network, over
+    http:// and https://. Full control from any of them, as on the tunnel's own network. */
+function OpenPanel({ sys }: { sys: SystemInfo | null }) {
+  const uplink = useLive((s) => s.system?.uplink ?? null);
+  if (!sys) return null;
+  const http = (host: string) => `http://${host}${sys.port === 80 ? '' : `:${sys.port}`}`;
+  const https = (host: string) => (sys.https_port ? `https://${host}${sys.https_port === 443 ? '' : `:${sys.https_port}`}` : null);
+  const where = (a: { iface: string; ip: string }) =>
+    a.ip === '10.42.0.1' ? 'Tunnel network' : uplink?.device === a.iface ? uplinkName(uplink) : a.iface;
+  const rows = [{ key: 'name', label: 'By name', host: `${sys.hostname}.local` }, ...sys.addresses.map((a) => ({ key: a.ip, label: where(a), host: a.ip }))];
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Open on other devices</h2>
+      </div>
+      <div className="pb">
+        <dl className="kv" style={{ margin: 0 }}>
+          {rows.map((r) => (
+            <div key={r.key} style={{ display: 'contents' }}>
+              <dt>{r.label}</dt>
+              <dd className="mono">
+                {http(r.host)}
+                {https(r.host) ? <span className="muted"> · {https(r.host)}</span> : null}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <p className="muted" style={{ fontSize: 13, margin: '10px 0 0' }}>
+          A laptop or phone on any of these networks can open the tunnel and run it, as on the touchscreen.
+          {sys.https_port
+            ? ' https:// is only needed to flash nodes plugged into a laptop (Chrome or Edge): the browser warns once about the Pi’s own certificate; choose “Advanced”, then “Proceed”.'
+            : ''}{' '}
+          If a name ending in .local does not open (some phones and company networks), use the address.
+        </p>
+      </div>
+    </section>
+  );
 }
 
 function NetworkPanel({ net, reload }: { net: NetworkInfo | null; reload: () => void }) {

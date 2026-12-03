@@ -66,6 +66,7 @@ interface ResponseMap {
   'get /api/serial-ports': { ports: M.SerialPort[] };
   'put /api/nodes/{device_id}/config': { ok: boolean; applied: boolean };
   'post /api/nodes/flash': M.Job;
+  'post /api/nodes/flash-images': M.BrowserFlashImages;
   'get /api/system': M.SystemInfo;
   'post /api/system/update/check': M.UpdateInfo;
   'post /api/system/update/install': M.Job;

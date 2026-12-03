@@ -9,6 +9,9 @@ frontend_dir = "/opt/windtunnel/app/frontend"
 firmware_dir = "/var/lib/windtunnel-firmware"   # root's own; the backend reads it
 firmware_version = "{{ app_firmware_pinned }}"   # from firmware/VERSION of this checkout
 secrets_dir = "/etc/windtunnel/secrets"
+https_port = 443                       # the same UI over HTTPS (D54), beside port 80
+tls_cert = "/etc/windtunnel/tls/cert.pem"
+tls_key = "/etc/windtunnel/tls/key.pem"
 agent_socket = "/run/windtunnel-agent/agent.sock"
 # Agent actions simulated here (a demo: what this machine does not have); empty on the tunnel.
 agent_simulate = {{ app_agent_simulate | to_json }}

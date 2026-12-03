@@ -761,6 +761,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/flash-images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Browser Flash Images
+         * @description The images a browser flashes onto a node plugged into the laptop (Web Serial, D54): the build
+         *     for the chip the browser found, and the provisioning image with the network passphrase and the
+         *     node token (hence the admin PIN).
+         */
+        post: operations["browser_flash_images_api_nodes_flash_images_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/flash": {
         parameters: {
             query?: never;
@@ -1289,6 +1311,16 @@ export interface components {
              * @default 0
              */
             position_mm?: number;
+        };
+        /** BrowserFlashBody */
+        BrowserFlashBody: {
+            /** Chip */
+            chip: string;
+            /**
+             * Name
+             * @default
+             */
+            name?: string;
         };
         /** CalibrationBody */
         CalibrationBody: {
@@ -3398,6 +3430,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    browser_flash_images_api_nodes_flash_images_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserFlashBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

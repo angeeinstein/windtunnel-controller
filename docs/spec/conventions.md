@@ -29,6 +29,7 @@ docs/               Documentation and specs
 | `/opt/windtunnel/bin/pwm-off` | Script that sets the fan PWM to 0. Used by `ExecStopPost`. |
 | `/etc/windtunnel/config.toml` | Backend configuration (below), written by Ansible |
 | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`. Mode 0640, group `windtunnel`. |
+| `/etc/windtunnel/tls/` | `cert.pem` (0644), `key.pem` (0640, group `windtunnel`): the self-signed HTTPS certificate for `<hostname>.local`, `10.42.0.1` and the machine's address at the install, made once (D54). |
 | `/var/lib/windtunnel/` | Database, exports in demo mode, the provisioning image while a node is flashed. Owner `windtunnel`. Nothing running as root writes, chmods or chowns anything in it. |
 | `/var/lib/windtunnel-firmware/` | Node firmware, `<version>/` with `manifest.json` and the images of one build per chip (`esp32-firmware.bin`, `esp32s3-firmware.bin`, …). Owner root, mode 0755 (files 0644): written by apply, read and served by the backend. |
 | `/var/lib/windtunnel-agent/` | The agent's job records and logs (`jobs/`), copies of images being flashed (`flash/`). Root only. |
