@@ -74,6 +74,7 @@ with validated arguments:
 | `time.set` | Set the clock by hand when it was never synced (RTC battery empty) |
 | `serial.detect` | Which chip the node connected to the Pi's USB has (esptool) |
 | `serial.flash` | Flash a node connected to the Pi's USB (esptool) with its chip's build and the generated provisioning image |
+| `serial.monitor`, `job.stop` | Read the console of the node just flashed, for the Add node dialog's step 3; stop reading it |
 
 Long actions run as **jobs in their own transient systemd unit**
 (`systemd-run`). A job therefore survives the backend and agent restarting

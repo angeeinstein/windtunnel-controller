@@ -53,7 +53,7 @@ the access point change and revert, and an update from the UI (07-status, steps 
 | No PWM, the fan does not react | `pinctrl get 12`, `ls /sys/class/pwm/`; was the Pi restarted after the install? The backend log names the PWM it found. |
 | The ESP32 does not appear in *Add node* | Another cable (charge-only cables are common). `ls /dev/serial/by-id/`. `./windtunnel logs agent`. |
 | Flashing fails | The flash log in the dialog. It already retries at a lower speed by itself. If it cannot connect to the chip: hold BOOT, tap EN, let go of BOOT, flash again. |
-| The node stays offline after flashing | Its LED (fast blink: no Wi-Fi; double blink: no server). `nmcli connection show wt-ap`. Its console: `sudo /opt/windtunnel/agent/venv/bin/python -m serial.tools.miniterm /dev/ttyUSB0 115200`. |
+| The node stays offline after flashing | Step 3 of *Add node* reads its console and says which step hangs and why; *The node's console* there shows the lines. Its LED (fast blink: no Wi-Fi; double blink: no server). `nmcli connection show wt-ap`. |
 | A load cell or the Δp stays flat | The pins in the node's config (Nodes → the node → Configure); the wiring above. |
 | Zero or tare is refused | The fan has not stopped yet, or the tubes are swapped (airspeed negative). |
 | Undervoltage in `./windtunnel info` | The supply: only the official 27 W one; the touchscreen on its own supply. |

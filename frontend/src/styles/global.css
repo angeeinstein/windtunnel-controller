@@ -311,6 +311,14 @@ a{color:var(--accent)}
 .note .spin{flex:none;width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
 .banner.disc .spin{flex:none;width:16px;height:16px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* Steps that report progress (Add node, step 3) */
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:15px}
+.steps li{display:flex;gap:10px;align-items:center}
+.steps li.wait{color:var(--muted)}
+.steps svg{flex:none;width:18px;height:18px}
+.steps svg.ok{color:var(--ok)} .steps svg.bad{color:var(--crit)}
+.steps .spin{flex:none;width:16px;height:16px;margin:1px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
+.steps .dot{flex:none;width:12px;height:12px;margin:3px;border:2px solid var(--line);border-radius:50%}
 .toast.err{background:var(--crit);color:#fff}
 .chip.demo{background:var(--warn-soft);border-color:var(--warn);color:var(--warn);font-weight:600}
 .err-text{color:var(--crit)}

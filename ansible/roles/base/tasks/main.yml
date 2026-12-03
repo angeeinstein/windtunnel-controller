@@ -30,13 +30,14 @@
       - whiptail
     state: present
 
-# chrony serves time to the nodes on the access point. A container takes its time from
-# the host and cannot set the clock, so it gets no time service of its own.
+# chrony serves time to the nodes: on the access point, and in a demo that tries real nodes
+# (a bench test). A container cannot set its clock (it has the host's); Debian's chrony then
+# starts with -x by itself, which leaves the clock alone and still serves it to the nodes.
 - name: Install chrony (time from the internet, served to the nodes)
   ansible.builtin.apt:
     name: chrony
     state: present
-  when: wt_profile == 'tunnel'
+  when: wt_profile == 'tunnel' or wt_demo_real_nodes | bool
 
 - name: Create the group of the wind tunnel services (backend; may use the agent)
   ansible.builtin.group:
@@ -98,13 +99,13 @@
   community.general.timezone:
     name: "{{ wt_timezone }}"
 
-- name: Configure chrony (internet pools; time for the nodes on the access point)
+- name: Configure chrony (internet pools; time for the nodes)
   ansible.builtin.template:
     src: chrony.conf.j2
     dest: /etc/chrony/conf.d/windtunnel.conf
     mode: "0644"
   notify: Restart chrony
-  when: wt_profile == 'tunnel'
+  when: wt_profile == 'tunnel' or wt_demo_real_nodes | bool
 
 # Debian steps the clock only in chrony's first three updates. The Pi may run for hours on
 # the RTC (or a wrong clock if its battery is empty) before the uplink brings internet

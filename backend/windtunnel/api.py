@@ -950,6 +950,7 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
         raise fail(409, "no_firmware", "No node firmware image is installed on this system.")
 
     async def run(job: Any) -> dict:
+        await c.stop_console()  # a console still read from an earlier try holds the port
         # Which chip is plugged in decides which build is flashed (esp32, esp32s3, esp32c3, …).
         try:
             found = await c.agent.call("serial.detect", {"port": body.port})
@@ -980,6 +981,37 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
         return {"ok": True}
 
     return c.jobs.start("flash", "Flash a new node", run).as_dict()
+
+
+class ConsoleBody(Body):
+    port: str = Field(max_length=300)
+
+
+@router.post("/nodes/console", dependencies=ADMIN)
+async def node_console(body: ConsoleBody, c: Core = Depends(core)) -> dict:
+    """Reads the console of the node just flashed on the Pi's USB, as a job whose log is the
+    console: the Add node dialog shows from it how the node joins the network, and why not. Ends
+    after two minutes, or with POST /nodes/console/stop."""
+    await c.stop_console()
+
+    async def run(job: Any) -> dict:
+        res = await c.agent.call("serial.monitor", {"port": body.port, "seconds": 120})
+        c.console_job = res["job"]
+        try:
+            await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
+        finally:
+            if c.console_job == res["job"]:
+                c.console_job = None
+        return {"ok": True}
+
+    return c.jobs.start("console", "Read the node's console", run).as_dict()
+
+
+# Without the PIN: it only stops reading (the dialog may close after the PIN ran out).
+@router.post("/nodes/console/stop")
+async def node_console_stop(c: Core = Depends(core)) -> dict:
+    await c.stop_console()
+    return {"stopped": True}
 
 
 # ---------------------------------------------------------------- system

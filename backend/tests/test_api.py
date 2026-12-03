@@ -336,6 +336,33 @@ def test_bench_test_shows_the_nodes_network_and_keeps_the_ap_away_from_them(tmp_
         assert "HomeWiFi" in r.json()["error"]["message"]
 
 
+def test_node_console_streams_and_stops(client):
+    """After a flash on the Pi, the dialog reads the node's console as a job (simulated agent
+    here); it can be stopped, and the job log says how many lines it has in all."""
+    import time as _t
+
+    assert client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0"}).status_code == 403
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0"}).json()
+    assert job["kind"] == "console" and job["lines"] == 0
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if any("got IP" in line for line in j["log"]):
+            break
+        _t.sleep(0.1)
+    assert any("connecting to WiFi 'windtunnel'" in line for line in j["log"]), j
+    assert j["lines"] == len(j["log"])
+    client.post("/api/auth/lock")
+    assert client.post("/api/nodes/console/stop").json() == {"stopped": True}  # no PIN needed to stop
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "done", j
+    assert client.app.state.core.console_job is None
+
+
 def test_update_check_has_the_agents_shape(client):
     client.post("/api/auth/unlock", json={"pin": "1234"})
     r = client.post("/api/system/update/check").json()

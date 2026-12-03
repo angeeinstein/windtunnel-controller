@@ -104,6 +104,8 @@ nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
 | `usb.mount` · `usb.eject` | `{device}` | `{mountpoint}` (at `/run/windtunnel/usb/<label>`, owned by `windtunnel`) · `{ejected}` |
 | `serial.list` | – | `{ports: [{port, by_id, description, usb_id}]}` |
 | `serial.detect` | `{port}` | `{chip, name}`: which chip is on the port (esptool connects and reads its MAC), e.g. `esp32s3`, `ESP32-S3` |
+| `serial.monitor` | `{port, seconds?}` (10–300, default 120) | `{job}`: the node's console as the job's log (115200 baud, in esptool's environment for pyserial). A board behind a USB-serial adapter is restarted first, so its console starts from the top; one on the chip's own USB (vendor `303a`) is read again when it comes back after restarting. |
+| `job.stop` | `{job}` | `{stopping}`: ends a `serial.monitor` job early; any other job is refused (a flash or an update stopped halfway would leave it half written). |
 | `serial.flash` | `{port, chip, images: [{offset, path}]}` | `{job}` (esptool, with `--chip` the detected chip: a different board on the port is refused). Each `path` is in `firmware_dir`, or a file the backend made in `data_dir` (owned by `windtunnel`, one link). No link is followed; esptool flashes copies taken when the request arrives. |
 | `time.set` | `{iso}` | `{time}`; only when NTP is not synced |
 | `system.reboot` · `system.shutdown` | – | `{in_seconds}`: delayed by 3 s |

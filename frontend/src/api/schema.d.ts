@@ -800,6 +800,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/console": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Node Console
+         * @description Reads the console of the node just flashed on the Pi's USB, as a job whose log is the
+         *     console: the Add node dialog shows from it how the node joins the network, and why not. Ends
+         *     after two minutes, or with POST /nodes/console/stop.
+         */
+        post: operations["node_console_api_nodes_console_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/console/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Node Console Stop */
+        post: operations["node_console_stop_api_nodes_console_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/system": {
         parameters: {
             query?: never;
@@ -895,6 +934,8 @@ export interface paths {
         /**
          * Network
          * @description Access point, internet uplink and connected nodes. The AP passphrase only for the admin.
+         *     `bench`: the network the nodes join instead of the access point (config.toml [nodes], a
+         *     bench test), or null.
          */
         get: operations["network_api_system_network_get"];
         put?: never;
@@ -1370,6 +1411,11 @@ export interface components {
             config: {
                 [key: string]: unknown;
             };
+        };
+        /** ConsoleBody */
+        ConsoleBody: {
+            /** Port */
+            port: string;
         };
         /** ConstantsBody */
         ConstantsBody: {
@@ -3500,6 +3546,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    node_console_api_nodes_console_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsoleBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    node_console_stop_api_nodes_console_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };

@@ -123,6 +123,7 @@ class Core:
         self.sim_spawn: Callable[[str], None] | None = None
         self.tasks: list[asyncio.Task] = []
         self.ap_restore_task: asyncio.Task | None = None
+        self.console_job: str | None = None  # the agent job reading a new node's console (Add node)
         self._fw_cache: tuple[float, dict] = (0.0, {})
 
     def _after_stop(self) -> None:
@@ -415,6 +416,19 @@ class Core:
             self.db.set_setting("ap_rollback", None)
 
         self.ap_restore_task = asyncio.get_running_loop().create_task(restore())
+
+    async def stop_console(self) -> None:
+        """Ends reading a node's console (it holds the serial port, and the agent runs one job at a
+        time): before a flash, and when the Add node dialog no longer needs it."""
+        jid, self.console_job = self.console_job, None
+        if not jid:
+            return
+        with contextlib.suppress(AgentError):
+            await self.agent.call("job.stop", {"job": jid})
+            for _ in range(40):  # it ends within a read (0.5 s); the port is free once it has
+                if (await self.agent.call("job.status", {"job": jid})).get("state") != "running":
+                    break
+                await asyncio.sleep(0.25)
 
     def cancel_node_restore(self) -> None:
         if self.ap_restore_task:
