@@ -41,10 +41,20 @@ function setValue(el: Field, v: string): void {
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
+/** The decimals a number written as text needs (also for "1e-7"), at most 8. */
+function decimals(text: string): number {
+  const n = Number(text);
+  if (!text || !Number.isFinite(n)) return 0;
+  const fixed = n.toFixed(8).replace(/0+$/, '');
+  return Math.min(8, fixed.length - fixed.indexOf('.') - 1);
+}
+
 function open(el: Field): void {
   if (el instanceof HTMLInputElement && el.type === 'number') {
+    // Decimals: as many as the step has; with step "any" at least 3, and never fewer than the
+    // value has now (0.0004 must not show as 0 and be written back so).
     const step = el.step && el.step !== 'any' ? el.step : '';
-    const dig = step.includes('.') ? step.split('.')[1].length : step ? 0 : 3;
+    const dig = step.includes('.') ? step.split('.')[1].length : step ? 0 : Math.max(3, decimals(el.value));
     keypad({
       title: title(el),
       value: el.value === '' ? null : Number(el.value),
