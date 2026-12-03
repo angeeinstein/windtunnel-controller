@@ -46,11 +46,18 @@ async function restart(transport: EspTransport, nativeUsb: boolean): Promise<voi
   if (nativeUsb) await sleep(200);
 }
 
+/** The board just flashed, for BrowserConsole: its port (closed), and the other ports this page
+    could use just before it was restarted (a board on its own USB comes back as a new one). */
+export interface FlashedBoard {
+  port: SerialPort;
+  others: SerialPort[];
+}
+
 /** Asks for the port (the browser shows its list: this must come first, while the click still
-    counts), flashes, restarts the board, and returns the port (closed) for BrowserConsole. Throws
+    counts), flashes, restarts the board, and returns it for BrowserConsole. Throws
     with a plain message when something fails; an expired admin PIN comes back as the server's
     ApiError, so the caller can ask for it again. */
-export async function flashFromBrowser(nodeName: string, p: FlashProgress): Promise<SerialPort> {
+export async function flashFromBrowser(nodeName: string, p: FlashProgress): Promise<FlashedBoard> {
   let port: SerialPort;
   try {
     port = await navigator.serial.requestPort();
@@ -105,9 +112,10 @@ export async function flashFromBrowser(nodeName: string, p: FlashProgress): Prom
         calculateMD5Hash: (image) => SparkMD5.ArrayBuffer.hash(image.slice().buffer),
       });
       p.line('Done. Restarting the node…');
+      const others = (await navigator.serial.getPorts()).filter((q) => q !== port);
       // Written and checked: a board on its own USB may leave the bus halfway through its restart.
       await restart(transport, nativeUsb).catch(() => undefined);
-      return port;
+      return { port, others };
     } catch (e) {
       // The board is restarted so it does not stay in its download mode. The PIN ran out (the
       // caller asks for it), the chip cannot be a node, or the slower speed failed too: give up.
@@ -130,24 +138,31 @@ export class BrowserConsole {
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private stopped = false;
   private rest = '';
-  /** The ports this page could use when the board left USB (null while it is there). */
-  private before: Set<SerialPort> | null = null;
+  /** The other ports this page could use while the board was last there: after it left USB, only
+      a port not among them can be the board coming back. */
+  private others: Set<SerialPort>;
 
   constructor(
-    port: SerialPort,
+    board: FlashedBoard,
     private readonly onLine: (text: string) => void,
   ) {
-    this.port = port;
-    this.info = port.getInfo();
+    this.port = board.port;
+    this.info = board.port.getInfo();
+    this.others = new Set(board.others);
   }
 
+  /** Reads until stopped, or for three minutes (also while a read waits for a silent board). */
   async run(): Promise<void> {
-    const end = performance.now() + 180_000;
-    while (!this.stopped && performance.now() < end) {
-      if (await this.open()) await this.read();
-      else await sleep(500);
+    const timer = window.setTimeout(() => void this.stop(), 180_000);
+    try {
+      while (!this.stopped) {
+        if (await this.open()) await this.read();
+        else await sleep(500);
+      }
+    } finally {
+      window.clearTimeout(timer);
+      await this.port.close().catch(() => undefined);
     }
-    await this.port.close().catch(() => undefined);
   }
 
   /** Restarts the board (EN pulled low and released, IO0 left high), so it starts its firmware. */
@@ -167,6 +182,7 @@ export class BrowserConsole {
       if (!this.port.readable) await this.port.open({ baudRate: 115200 });
       // Both released: the auto-reset circuit neither holds the board in reset nor in its download mode.
       await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
+      this.others = new Set((await navigator.serial.getPorts()).filter((q) => q !== this.port));
       return true;
     } catch {
       await this.port.close().catch(() => undefined);
@@ -176,18 +192,14 @@ export class BrowserConsole {
       // this page may also use was there before), and the only one: otherwise keep waiting.
       const ports = await navigator.serial.getPorts();
       if (this.info.usbVendorId === ESPRESSIF_USB && !ports.includes(this.port)) {
-        this.before ??= new Set(ports);
         const fresh = ports.filter(
           (q) =>
-            !this.before?.has(q) &&
+            !this.others.has(q) &&
             !q.readable &&
             q.getInfo().usbVendorId === this.info.usbVendorId &&
             q.getInfo().usbProductId === this.info.usbProductId,
         );
-        if (fresh.length === 1) {
-          this.port = fresh[0];
-          this.before = null;
-        }
+        if (fresh.length === 1) this.port = fresh[0];
       }
       return false;
     }

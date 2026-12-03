@@ -8,7 +8,7 @@ import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
 import { ConsoleWatch, diagnosis, type StepState } from '../lib/nodeconsole';
-import { BrowserConsole, flashFromBrowser, webSerialProblem } from '../lib/webflash';
+import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard } from '../lib/webflash';
 import { adminAction, confirmDialog, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -819,8 +819,7 @@ function AdoptDialog({ close, deviceId, info, onDone }: { close: Close; deviceId
   );
 }
 
-type WebSerialPort = Awaited<ReturnType<typeof flashFromBrowser>>;
-type ConsoleSource = { kind: 'pi'; port: string } | { kind: 'here'; port: WebSerialPort } | null;
+type ConsoleSource = { kind: 'pi'; port: string } | { kind: 'here'; board: FlashedBoard } | null;
 
 /** Lines of the agent's console job that are its own, not the node's. */
 const AGENT_LINE = /^(\$ |Finished\.$|Failed \(exit code|Reading the node's console\.$|The board left USB)/;
@@ -847,6 +846,7 @@ function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online
   const [jobId, setJobId] = useState<string | null>(null);
   const job = useLive((s) => (jobId ? (s.jobs[jobId] ?? null) : null));
   const seen = useRef(0);
+  const [hereDone, setHereDone] = useState(false); // the browser's reading has ended (three minutes)
 
   const feed = (line: string) => {
     if (AGENT_LINE.test(line)) return;
@@ -860,12 +860,12 @@ function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online
   useEffect(() => {
     if (!source) return;
     if (source.kind === 'here') {
-      const con = new BrowserConsole(source.port, (line) => {
+      const con = new BrowserConsole(source.board, (line) => {
         feed(line);
         bump();
       });
       restartRef.current = () => con.restart();
-      void con.run();
+      void con.run().finally(() => setHereDone(true));
       return () => void con.stop();
     }
     const start = (restart: boolean) =>
@@ -915,7 +915,7 @@ function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online
     }
   }, [online, watch.download, watch.started, elapsedS]);
 
-  const reading = source?.kind === 'here' || (job ? job.state === 'running' : !!jobId || !note);
+  const reading = source?.kind === 'here' ? !hereDone : job ? job.state === 'running' : !!jobId || !note;
   // Silence only means something while the console is read.
   const d = diagnosis(watch, online, reading ? quietS : 0);
   return (
@@ -980,7 +980,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
   const onPi = ['localhost', '127.0.0.1'].includes(location.hostname);
   const [where, setWhere] = useState<'pi' | 'here'>('pi');
   const [local, setLocal] = useState<{ state: 'running' | 'done' | 'failed'; lines: string[]; pct: number; error?: string } | null>(null);
-  const [herePort, setHerePort] = useState<WebSerialPort | null>(null);
+  const [herePort, setHerePort] = useState<FlashedBoard | null>(null);
   const hereProblem = webSerialProblem();
   const httpsPort = useLive((s) => s.system?.https_port ?? null);
 
@@ -1166,7 +1166,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
             </p>
             <JoinWatch
               key={where === 'pi' ? `pi-${jobId}` : 'here'}
-              source={where === 'pi' ? { kind: 'pi', port } : herePort ? { kind: 'here', port: herePort } : null}
+              source={where === 'pi' ? { kind: 'pi', port } : herePort ? { kind: 'here', board: herePort } : null}
               online={!!newNode}
               onDevice={setConsoleId}
             />
