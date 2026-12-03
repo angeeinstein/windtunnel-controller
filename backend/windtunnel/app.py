@@ -124,6 +124,8 @@ class Core:
         self.tasks: list[asyncio.Task] = []
         self.ap_restore_task: asyncio.Task | None = None
         self.console_job: str | None = None  # the agent job reading a new node's console (Add node)
+        # Starting and stopping that reading take turns: a stop waits for a start under way, then ends it.
+        self.console_lock = asyncio.Lock()
         self._fw_cache: tuple[float, dict] = (0.0, {})
 
     def _after_stop(self) -> None:
@@ -420,7 +422,8 @@ class Core:
     async def stop_console(self) -> None:
         """Ends reading a node's console (it holds the serial port, and the agent runs one job at a
         time): before a flash, and when the Add node dialog no longer needs it."""
-        jid, self.console_job = self.console_job, None
+        async with self.console_lock:
+            jid, self.console_job = self.console_job, None
         if not jid:
             return
         with contextlib.suppress(AgentError):

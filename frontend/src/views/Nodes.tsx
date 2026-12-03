@@ -868,18 +868,18 @@ function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online
       void con.run();
       return () => void con.stop();
     }
-    const start = () =>
+    const start = (restart: boolean) =>
       api
-        .post('/api/nodes/console', { body: { port: source.port } })
+        .post('/api/nodes/console', { body: { port: source.port, restart } })
         .then((j) => {
           useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
           seen.current = 0;
           setJobId(j.id);
         })
         .catch((e) => setNote(`The console cannot be read: ${errorMessage(e)}`));
-    // A new reading on the Pi restarts a board behind a USB-serial adapter (the agent does it).
-    restartRef.current = start;
-    void start();
+    // A new reading on the Pi, with the board restarted first.
+    restartRef.current = () => start(true);
+    void start(false);
     return () => void api.post('/api/nodes/console/stop').catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind]);

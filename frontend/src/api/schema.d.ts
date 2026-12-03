@@ -813,7 +813,8 @@ export interface paths {
          * Node Console
          * @description Reads the console of the node just flashed on the Pi's USB, as a job whose log is the
          *     console: the Add node dialog shows from it how the node joins the network, and why not. Ends
-         *     after two minutes, or with POST /nodes/console/stop.
+         *     after two minutes, or with POST /nodes/console/stop. restart: restart the board first (the
+         *     dialog's Restart the node; a board behind a USB-serial adapter is restarted anyway).
          */
         post: operations["node_console_api_nodes_console_post"];
         delete?: never;
@@ -1416,6 +1417,11 @@ export interface components {
         ConsoleBody: {
             /** Port */
             port: string;
+            /**
+             * Restart
+             * @default false
+             */
+            restart?: boolean;
         };
         /** ConstantsBody */
         ConstantsBody: {

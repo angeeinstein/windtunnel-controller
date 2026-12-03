@@ -987,18 +987,21 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
 
 class ConsoleBody(Body):
     port: str = Field(max_length=300)
+    restart: bool = False  # restart the board first (also one on the chip's own USB)
 
 
 @router.post("/nodes/console", dependencies=ADMIN)
 async def node_console(body: ConsoleBody, c: Core = Depends(core)) -> dict:
     """Reads the console of the node just flashed on the Pi's USB, as a job whose log is the
     console: the Add node dialog shows from it how the node joins the network, and why not. Ends
-    after two minutes, or with POST /nodes/console/stop."""
+    after two minutes, or with POST /nodes/console/stop. restart: restart the board first (the
+    dialog's Restart the node; a board behind a USB-serial adapter is restarted anyway)."""
     await c.stop_console()
 
     async def run(job: Any) -> dict:
-        res = await c.agent.call("serial.monitor", {"port": body.port, "seconds": 120})
-        c.console_job = res["job"]
+        async with c.console_lock:  # a stop meanwhile waits for this, then ends the reading
+            res = await c.agent.call("serial.monitor", {"port": body.port, "seconds": 120, "restart": body.restart})
+            c.console_job = res["job"]
         try:
             await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))
         finally:

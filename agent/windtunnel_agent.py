@@ -1118,17 +1118,21 @@ def serial_flash(args):
     return {"job": job_id}
 
 
-@action("serial.monitor", required=("port",), optional=("seconds",))
+@action("serial.monitor", required=("port",), optional=("seconds", "restart"))
 def serial_monitor(args):
     """Reads the node's console after it was flashed, as a job (its log is the console), so the
     Add node dialog can show how the node joins the network and say why when it does not. Ends
-    after `seconds`, or earlier with job.stop."""
+    after `seconds`, or earlier with job.stop. restart: restart the board first, whatever it is."""
     port = known_port(args)
     seconds = int_arg(args, "seconds", 10, 300, default=120)
+    restart = args.get("restart", False)
+    if not isinstance(restart, bool):
+        raise Refused("restart must be true or false")
     usb_id = next((p.get("usb_id", "") for p in serial_ports() if port in (p["port"], p["by_id"])), "")
-    # A board on the chip's own USB (Espressif's vendor id) leaves the bus when it restarts: it is
-    # not restarted again here. One behind a USB-serial adapter is, so its console starts from the top.
-    reset = "0" if usb_id.startswith("303a:") else "1"
+    # A board behind a USB-serial adapter is restarted, so its console starts from the top. One on
+    # the chip's own USB (Espressif's vendor id) leaves the bus when it restarts, and esptool has
+    # just restarted it: only when asked (it is read again once it is back).
+    reset = "1" if restart or not usb_id.startswith("303a:") else "0"
     python = os.path.join(os.path.dirname(ESPTOOL), "python")  # esptool's environment has pyserial
     argv = [python, os.path.abspath(__file__), "monitor", port, str(seconds), reset]
     return {"job": job_start("serial-monitor", f"Read the node's console on {os.path.basename(port)}", argv)}

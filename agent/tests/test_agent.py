@@ -373,6 +373,7 @@ class JobTest(AgentTest):
              mock.patch.object(agent, "known_port", lambda args: port), \
              mock.patch.object(agent, "ESPTOOL", os.path.join(venv, "esptool")):
             self.assertFalse(self.request("serial.monitor", {"port": port, "seconds": 5000})["ok"])
+            self.assertFalse(self.request("serial.monitor", {"port": port, "restart": "yes"})["ok"])
             reply = self.request("serial.monitor", {"port": port, "seconds": 60})
             self.assertTrue(reply["ok"], reply)
             job_id = reply["result"]["job"]

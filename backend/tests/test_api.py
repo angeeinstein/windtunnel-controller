@@ -364,6 +364,39 @@ def test_node_console_streams_and_stops(client):
     assert client.app.state.core.console_job is None
 
 
+def test_a_console_stop_during_its_start_ends_it(client):
+    """The dialog closes while the agent is still starting the reading: the stop waits for it
+    and ends it, so no reading is left holding the port and the agent's one job (Codex P2)."""
+    import time as _t
+
+    c = client.app.state.core
+    calls: list = []
+
+    async def fake_call(action, args=None, timeout=30.0):
+        calls.append((action, args))
+        if action == "serial.monitor":
+            await asyncio.sleep(0.5)  # the agent starts the job
+            return {"job": "m1"}
+        if action == "job.status":
+            return {"state": "done" if ("job.stop", {"job": "m1"}) in calls else "running", "exit": 0, "log_tail": ""}
+        if action == "job.log":
+            return {"text": "", "offset": 0}
+        return {}
+
+    c.agent.call = fake_call
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/console", json={"port": "/dev/ttyACM0", "restart": True}).json()
+    _t.sleep(0.1)
+    assert client.post("/api/nodes/console/stop").json() == {"stopped": True}
+    assert ("job.stop", {"job": "m1"}) in calls, calls
+    assert ("serial.monitor", {"port": "/dev/ttyACM0", "seconds": 120, "restart": True}) in calls
+    for _ in range(50):
+        if client.get(f"/api/jobs/{job['id']}").json()["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert c.console_job is None
+
+
 def test_update_check_has_the_agents_shape(client):
     client.post("/api/auth/unlock", json={"pin": "1234"})
     r = client.post("/api/system/update/check").json()
