@@ -198,6 +198,7 @@ class Session:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     lags: deque[int] = field(default_factory=lambda: deque(maxlen=LAG_WINDOW))
     shift_us: int = 0  # added to this node's sample times (its clock offset, see CLOCK_SLACK_US)
+    sync_offset: int | None = None  # the correction of the node's last time sync (state.time_offset_us)
 
     async def send(self, msg: dict) -> None:
         async with self.send_lock:
@@ -378,6 +379,11 @@ class NodeHub:
         elif t == "data":
             self._ingest(s, msg)
         elif t == "state":
+            off = msg.get("time_offset_us")
+            if isinstance(off, (int, float)):
+                if s.sync_offset is not None and int(off) != s.sync_offset and abs(off) > CLOCK_SLACK_OFF_US:
+                    self._move_lags(s, -int(off))  # the node stepped its clock since its last state
+                s.sync_offset = int(off)
             if isinstance(msg.get("ts"), (int, float)):
                 self._clock_offset(s, int(msg["ts"]))
             old_rates = _rates(s.state)
@@ -420,6 +426,24 @@ class NodeHub:
     def _clock_offset(s: Session, node_now: int) -> None:
         """Takes the node's clock at sending a message (see LAG_WINDOW) and updates its shift."""
         s.lags.append(now_us() - node_now)
+        NodeHub._update_shift(s)
+
+    @staticmethod
+    def _move_lags(s: Session, by_us: int) -> None:
+        """One of the two clocks stepped: the gaps measured before move with it, so the offset is
+        right at once instead of after the window (20 s) has passed."""
+        s.lags = deque((v + by_us for v in s.lags), maxlen=LAG_WINDOW)
+        NodeHub._update_shift(s)
+
+    def pi_clock_stepped(self, by_us: int) -> None:
+        """The Pi's clock stepped by by_us (Core.check_clock): every node's offset moves with it."""
+        for s in self.sessions.values():
+            self._move_lags(s, by_us)
+
+    @staticmethod
+    def _update_shift(s: Session) -> None:
+        if not s.lags:
+            return
         offset = min(s.lags)
         if offset < 0 or offset > (CLOCK_SLACK_OFF_US if s.shift_us else CLOCK_SLACK_US):
             s.shift_us = offset  # the node's clock is ahead (negative lag) or clearly behind

@@ -78,6 +78,8 @@ class PwmSysfs:
         self.ch: Path | None = None
         self._next_try = 0.0
         self.last_duty = 0  # ns, the last duty written successfully
+        self._denied_since = 0.0  # since when writing the PWM files is refused (0: not refused)
+        self._denied_logged = False
         self._init()
 
     def _find_chip(self) -> Path | None:
@@ -112,8 +114,14 @@ class PwmSysfs:
             self.ch, self.ok, self.last_duty = ch, True, 0
             log.info("Fan PWM on %s (%s), %d Hz", ch, base.resolve().parent.name, int(1e9 / self.period_ns))
         except PermissionError:
-            # The udev rule fixes the permissions right after the export: try again shortly.
-            self._next_try = time.monotonic() + 0.5
+            # The udev rule fixes the permissions right after the export: try again shortly. Said
+            # once if it lasts (the rule missing or broken), so "see the log" finds something.
+            now = time.monotonic()
+            self._denied_since = self._denied_since or now
+            if now - self._denied_since > 5 and not self._denied_logged:
+                log.error("No permission to use the fan PWM %s after 5 s: is the udev rule installed? Retrying.", ch)
+                self._denied_logged = True
+            self._next_try = now + 0.5
         except OSError as e:
             log.error("PWM init failed (%s); retrying every 5 s", e)
 

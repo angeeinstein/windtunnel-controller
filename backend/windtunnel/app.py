@@ -108,7 +108,9 @@ class Core:
             return
         now = now_us()
         run = self.runs.open_run()
-        if run and run["t0"] < last and now - last > 600 * US:
+        # Also when the clock now is before that sample (it is wrong): the run would otherwise
+        # span the downtime once the time is set right.
+        if run and run["t0"] < last and (now - last > 600 * US or now < last - 60 * US):
             self.db.execute("UPDATE runs SET t1=? WHERE id=?", (last, run["id"]))
             self.db.event("run.ended", {"id": run["id"], "reason": "the controller was off"})
             log.info("run %s ended at the last stored sample: the controller was off since then", run["id"])
@@ -366,6 +368,10 @@ class Core:
         stepping a wrong boot time once the Pi is online) would leave live samples in the future,
         where they stay "fresh": the live buffers are reset so a stale airspeed cannot be used."""
         offset = time.time() - time.monotonic()
+        if self._clock_offset is not None and abs(offset - self._clock_offset) > 0.1:
+            # Any step (chrony may step it at any time, makestep 1 -1): the nodes' clock offsets
+            # move with it at once, or their values would count as stale until the next estimate.
+            self.hub.pi_clock_stepped(round((offset - self._clock_offset) * US))
         if self._clock_offset is not None and offset < self._clock_offset - 1.0:
             step = round(offset - self._clock_offset, 1)
             log.warning("wall clock stepped back by %.1f s: live buffers reset", -step)

@@ -20,8 +20,13 @@ constexpr int kMaxPerSecond = 10;
 // is built with debug as its most detailed level (sdkconfig.defaults).
 const char* const kNames[] = {"none", "error", "warn", "info", "debug"};
 constexpr int kLevels = sizeof kNames / sizeof kNames[0];
-// Tags kept silent on the console and the server.
+// Tags kept silent on the console and the server (the I2C driver logs every
+// failed transfer; the sensor driver reports them in plain words).
 const char* const kQuietTags[] = {"i2c.master"};
+// Tags kept at info even with `log.level debug`: they log every frame sent at
+// debug level, which would fill the forwarding limit with the node's own
+// sending (each forwarded line is sent, and logged, again).
+const char* const kInfoTags[] = {"transport_ws", "websocket_client", "transport_base", "wifi"};
 
 struct Line {
   int level;  // 1..4
@@ -50,6 +55,8 @@ int level_of(char c) {
 void apply_esp_levels(int remote) {
   esp_log_level_set("*", remote >= ESP_LOG_DEBUG ? ESP_LOG_DEBUG : ESP_LOG_INFO);  // "*" clears per-tag levels
   for (const char* tag : kQuietTags) esp_log_level_set(tag, ESP_LOG_NONE);
+  if (remote >= ESP_LOG_DEBUG)
+    for (const char* tag : kInfoTags) esp_log_level_set(tag, ESP_LOG_INFO);
 }
 
 int hook(const char* fmt, va_list ap) {

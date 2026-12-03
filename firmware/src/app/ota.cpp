@@ -238,6 +238,8 @@ void start(const link::ReplyTo& re, const cJSON* args) {
     bad = Status::Error(err::kInvalidArgs, "sha256 must be 64 hex digits");
   else if (!slot)
     bad = Status::Error(err::kHwError, "no OTA slot");
+  else if (std::strcmp(image_state(), "pending_verify") == 0)
+    bad = Status::Error(err::kBusy, "the last update is not confirmed yet (after 45 s with the server): try again then");
   else if (size->valuedouble <= 0 || size->valuedouble > slot->size)
     bad = Status::Error(err::kInvalidArgs, "size must be 1.." + std::to_string(slot->size) + " bytes");
   else if (g_busy.exchange(true))

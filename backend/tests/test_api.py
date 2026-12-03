@@ -228,17 +228,18 @@ def test_ota_sends_a_path_the_node_resolves(client):
     sent: list[dict] = []
     fw_version = "9.9.9"
 
+    class S:
+        def __init__(self, version: str, ota: str) -> None:
+            self.hello = {"fw": {"version": version}}
+            self.state = {"ota": ota}
+
     async def fake_command(did, op, args=None, timeout=None):
         sent.append(args)
-        c.hub.sessions[did].hello["fw"]["version"] = fw_version
-        c.hub.sessions[did].state["ota"] = "valid"
+        c.hub.sessions[did] = S(fw_version, "valid")  # it restarted and connected again
         return {}
 
-    class S:
-        hello = {"fw": {"version": "1.0.0"}}
-        state: dict = {}
+    c.hub.sessions["n1"] = S("1.0.0", "valid")
 
-    c.hub.sessions["n1"] = S()
     c.hub.command = fake_command
     c.firmware_info = lambda: {"version": fw_version, "app": "node.bin", "sha256": "ab", "size": 10}
     client.post("/api/auth/unlock", json={"pin": "1234"})
@@ -259,19 +260,20 @@ def test_an_update_that_rolls_back_fails_the_job(client):
     c = client.app.state.core
 
     class S:
-        hello = {"fw": {"version": "1.0.0"}}
-        state = {"ota": "pending_verify"}
+        def __init__(self, version: str, ota: str) -> None:
+            self.hello = {"fw": {"version": version}}
+            self.state = {"ota": ota}
 
     async def fake_command(did, op, args=None, timeout=None):
-        c.hub.sessions[did].hello = {"fw": {"version": "9.9.9"}}
+        c.hub.sessions[did] = S("9.9.9", "pending_verify")  # restarted with the new image
 
         async def roll_back():
             await asyncio.sleep(1.5)
-            c.hub.sessions[did].hello = {"fw": {"version": "1.0.0"}}
+            c.hub.sessions[did] = S("1.0.0", "valid")  # the bootloader went back to the old one
         asyncio.get_running_loop().create_task(roll_back())
         return {}
 
-    c.hub.sessions["n1"] = S()
+    c.hub.sessions["n1"] = S("1.0.0", "valid")
     c.hub.command = fake_command
     c.firmware_info = lambda: {"version": "9.9.9", "app": "node.bin", "sha256": "ab", "size": 10}
     client.post("/api/auth/unlock", json={"pin": "1234"})
@@ -792,6 +794,28 @@ def test_a_node_clock_behind_the_pi_is_shifted_so_its_values_stay_current(tmp_pa
     hub._ingest(sess, {"t": "data", "t0": now_us() - 2_000_000 - 20_000,
                        "ch": {"sdp.dp": {"dt": [0, 10_000, 20_000], "v": [1.0, 2.0, 3.0], "st": [0, 0, 0]}}})
     assert core.store.current(key) is not None  # fresh, not stale
+
+
+def test_a_clock_step_moves_the_node_offsets_at_once(tmp_path):
+    """A clock step on either side moves a node's offset at once, not after the 20 s window: the
+    pitot node's airspeed would otherwise count as stale and stop the fan (fresh-context review)."""
+    from collections import deque
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+    from windtunnel.clock import now_us
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    sess = SimpleNamespace(device_id="wt-00000000000f", lags=deque(maxlen=4), shift_us=0, sync_offset=None)
+    for _ in range(4):
+        hub._clock_offset(sess, now_us() - 8_000)
+    assert sess.shift_us == 0
+    hub.sessions = {sess.device_id: sess}
+    hub.pi_clock_stepped(2_000_000)  # chrony stepped the Pi 2 s forward
+    assert abs(sess.shift_us - 2_000_000) < 20_000
+    hub._move_lags(sess, -2_000_000)  # the node's own time sync followed
+    assert sess.shift_us == 0
 
 
 def test_the_fan_cannot_start_while_an_update_runs(client):

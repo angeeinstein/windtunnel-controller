@@ -454,15 +454,20 @@ std::string id_json(double id) {
   return s;
 }
 
+// The time one library call may wait: half of what is left. A send waits for
+// that time twice, one after the other: for the client's lock (which the
+// client's own task holds while it sends a PING, up to network_timeout_ms)
+// and then for room in the socket. With half each, a frame never takes longer
+// than the time left, and the message stays within its budget.
 TickType_t ticks_until(int64_t deadline_us) {
-  int64_t left_ms = (deadline_us - clock::mono_us()) / 1000;
+  int64_t left_ms = (deadline_us - clock::mono_us()) / 2000;
   return left_ms > 0 ? std::max<TickType_t>(1, pdMS_TO_TICKS(left_ms)) : 1;
 }
 
 enum class Written { All, Nothing, Part };
 
 // Writes `msg` as one text message in frames of at most kFrameBytes, each
-// with the time left until `deadline_us`. Caller holds g_mu.
+// within the time left until `deadline_us` (see ticks_until). Caller holds g_mu.
 Written write_message(esp_websocket_client_handle_t c, const std::string& msg, int64_t deadline_us) {
   const char* p = msg.data();
   int n = int(msg.size());

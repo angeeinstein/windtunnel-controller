@@ -522,7 +522,8 @@ def calibrations(c: Core = Depends(core)) -> dict:
             "sources": c.deriver.sources}
 
 
-STILL_AIR_MS = 3.0  # m/s: above this 2 s mean the air is not still
+STILL_AIR_MS = 1.5  # m/s: above this 2 s mean the air is not still
+STILL_AIR_FIRST_MS = 3.0  # before the first zero: the sensor's offset alone may read this much
 
 
 def _require_still(c: Core) -> None:
@@ -530,11 +531,13 @@ def _require_still(c: Core) -> None:
         raise fail(409, "busy", f"{c.control.hold} is already in progress.")
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "Stop the fan first and wait for still air.")
-    # The 2 s mean, against a limit well above what the sensor's zero offset alone can read
-    # before it is zeroed (an SDP811 count reads 0.75 m/s; its offset can reach ~2 m/s), so the
-    # first zero is not refused. Reversed tubing reads flow as negative: hence abs.
+    # The 2 s mean. Before the first zero the limit is well above what the sensor's zero offset
+    # alone can read (its offset can reach ~2 m/s), so that zero is not refused; after it, air
+    # still coasting at 2-3 m/s must not be taken as zero or tare. Reversed tubing reads flow as
+    # negative: hence abs.
     v = c.store.stats("airspeed", 2.0).mean
-    if v is not None and abs(v) > STILL_AIR_MS:
+    limit = STILL_AIR_MS if c.deriver.air_cal.zero_offset != 0.0 else STILL_AIR_FIRST_MS
+    if v is not None and abs(v) > limit:
         raise fail(409, "flow", "There is still flow in the tunnel. Wait until the air is still.")
 
 
@@ -868,6 +871,9 @@ async def ota(body: OtaBody, c: Core = Depends(core)) -> dict:
             # A path, not a URL: the node resolves it against the server it is connected to. The
             # browser's Host header (localhost on the kiosk) would point the node at itself.
             url = f"/firmware/{fw['version']}/{fw['app']}"
+            # Only a session after the update counts: the one before may still be there for a moment
+            # and already run that version (installing the same version again).
+            old = c.hub.sessions.get(did)
             # The node replies only after download and verification (firmware/README.md): allow minutes.
             await c.hub.command(did, "ota.start", {"url": url, "sha256": fw["sha256"], "size": fw["size"], "version": fw["version"]},
                                 timeout=600)
@@ -878,6 +884,8 @@ async def ota(body: OtaBody, c: Core = Depends(core)) -> dict:
             for _ in range(300):
                 await asyncio.sleep(1)
                 s = c.hub.sessions.get(did)
+                if s is old:
+                    continue
                 running = s.hello.get("fw", {}).get("version") if s else None
                 if running == fw["version"] and not seen:
                     seen = True

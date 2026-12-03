@@ -27,8 +27,10 @@ constexpr int64_t kSlowRetryUs = 1000000;       // then one try a second
 constexpr int64_t kWarmupUs = 20000;            // first result is ready 8 ms after start
 
 // What went wrong with a read, from the read's result and an address probe.
-// IDF 5.5's i2c_master_receive() gives ESP_ERR_INVALID_STATE both when the
-// sensor does not answer and when the bus is stuck, so the probe tells them apart.
+// IDF 5.5's i2c_master_receive() gives the same error (ESP_ERR_INVALID_RESPONSE)
+// whether the sensor does not answer or the bus is stuck, so the probe tells
+// them apart. A probe timeout may also mean another device on the bus kept it
+// busy, so that message names both.
 struct ReadError {
   uint8_t st;
   char msg[96];
@@ -142,7 +144,7 @@ class Sdp8xx : public Driver {
         break;
       default:  // ESP_ERR_TIMEOUT: a line is held low
         r.st = kStTimeout;
-        std::snprintf(r.msg, sizeof r.msg, "the I2C bus is stuck (check the wiring and pull-ups)");
+        std::snprintf(r.msg, sizeof r.msg, "the I2C bus is stuck or busy (check the wiring and pull-ups)");
         break;
     }
     return r;
