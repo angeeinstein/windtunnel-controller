@@ -43,6 +43,11 @@ class Settings:
     firmware_dir: Path | None = None
     firmware_version: str = ""  # the version firmware/VERSION pins; empty: the newest installed (dev)
     secrets_dir: Path | None = None
+    # HTTPS beside HTTP (D54): the same UI on https_port with this certificate (self-signed, made
+    # once by the install). Needed for flashing nodes from a laptop's browser (Web Serial).
+    https_port: int = 443
+    tls_cert: Path | None = None
+    tls_key: Path | None = None
     agent_socket: str = ""
     # Demo: the agent's action groups the backend simulates (what a container does not have, see
     # system.DemoAgent), e.g. ["usb", "ap", "uplink", "time", "system", "serial"]; the rest goes
@@ -76,7 +81,9 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
         s.agent_simulate = [str(g) for g in raw["agent_simulate"]]
     if "port" in raw:
         s.port = int(raw["port"])
-    for key in ("data_dir", "frontend_dir", "firmware_dir", "secrets_dir"):
+    if "https_port" in raw:
+        s.https_port = int(raw["https_port"])
+    for key in ("data_dir", "frontend_dir", "firmware_dir", "secrets_dir", "tls_cert", "tls_key"):
         if raw.get(key):
             setattr(s, key, Path(raw[key]))
     if isinstance(raw.get("fan"), dict):

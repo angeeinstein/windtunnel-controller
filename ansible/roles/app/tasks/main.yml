@@ -314,6 +314,62 @@
       (sudo reboot). The backend finds it by itself then.
   when: wt_pi and wt_mode == 'hardware' and wt_fan_pwm_chip == 'auto' and app_pwm_found.stdout | trim | length == 0
 
+# HTTPS beside HTTP (D54): a self-signed certificate, made once and kept like the secrets.
+# Browsers warn once per device; once accepted, the page counts as secure, which flashing nodes
+# from a laptop's browser (Web Serial) needs. It names this machine and its addresses then.
+- name: Create the folder of the HTTPS certificate
+  ansible.builtin.file:
+    path: /etc/windtunnel/tls
+    state: directory
+    owner: root
+    group: windtunnel
+    mode: "0750"
+
+- name: Look for the HTTPS certificate and its key
+  ansible.builtin.stat:
+    path: /etc/windtunnel/tls/{{ item }}
+  loop: [cert.pem, key.pem]
+  register: app_tls_files
+
+# Made again (both files) when either is missing.
+- name: Make the HTTPS certificate once (self-signed, valid 10 years)
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -newkey
+      - ec
+      - -pkeyopt
+      - ec_paramgen_curve:P-256
+      - -nodes
+      - -days
+      - "3650"
+      - -keyout
+      - /etc/windtunnel/tls/key.pem
+      - -out
+      - /etc/windtunnel/tls/cert.pem
+      - -subj
+      - /CN={{ wt_hostname }}.local
+      - -addext
+      - "subjectAltName={{ app_tls_names | join(',') }}"
+  changed_when: true
+  when: not (app_tls_files.results | map(attribute='stat.exists') | min)
+  notify: Restart the backend
+
+- name: Let the backend read the HTTPS key
+  ansible.builtin.file:
+    path: /etc/windtunnel/tls/{{ item.name }}
+    owner: root
+    group: windtunnel
+    mode: "{{ item.mode }}"
+  loop:
+    - {name: key.pem, mode: "0640"}
+    - {name: cert.pem, mode: "0644"}
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode
+
 - name: Write the backend configuration
   ansible.builtin.template:
     src: config.toml.j2

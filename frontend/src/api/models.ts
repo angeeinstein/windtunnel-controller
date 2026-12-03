@@ -265,6 +265,8 @@ export interface UpdateInfo {
 }
 
 export interface SystemFlags {
+  /** where https:// answers (D54); null while it does not run (no certificate, port taken) */
+  https_port: number | null;
   /** USB sticks are simulated here (a demo): the screens offer to pretend one is plugged in */
   usb_simulated: boolean;
   uplink: Uplink | null;
@@ -300,6 +302,18 @@ export interface SystemInfo extends SystemFlags {
   mode: string;
   version: { backend: string; commit?: string; branch?: string; built?: string; [k: string]: unknown };
   firmware: Firmware;
+  /** where the UI can be opened (D54): this machine's name, its IPv4 addresses per network
+      interface and the HTTP port (https_port: SystemFlags) */
+  hostname: string;
+  addresses: { iface: string; ip: string }[];
+  port: number;
+}
+
+/** The images a browser writes to a node it flashes itself (Web Serial, D54), data in base64. */
+export interface BrowserFlashImages {
+  version: string;
+  chip: string;
+  images: { offset: number; data: string }[];
 }
 
 export interface Display {

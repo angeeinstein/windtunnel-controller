@@ -21,6 +21,7 @@ safe: install, update and repair are the same step. Recorded data lives in
 | Agent | `/opt/windtunnel/agent/` | Service `windtunnel-agent.service` (root), socket `/run/windtunnel-agent/agent.sock` |
 | Settings for the backend | `/etc/windtunnel/config.toml` | Written by apply; change `config/local.yml` instead |
 | Secrets | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`; made once; `./windtunnel info` shows the passphrase |
+| HTTPS certificate | `/etc/windtunnel/tls/` | `cert.pem`, `key.pem`: self-signed, made once (D54); delete both and apply to make a new one |
 | Data | `/var/lib/windtunnel/` | Database and everything else the backend records. Owner `windtunnel`; nothing running as root writes in there. |
 | Node firmware | `/var/lib/windtunnel-firmware/<version>/` | Downloaded by apply (as root); the backend reads and serves it |
 | Agent jobs | `/var/lib/windtunnel-agent/jobs/` | Record and log of every update, repair and flash |
@@ -100,6 +101,20 @@ try a development branch on the tunnel.
   saved networks (the phone hotspot; saved from the UI, Admin → Network), or USB
   tethering, or a cable. Whichever is plugged in is used; the access point is never
   the way out.
+* **The UI on the uplink's network too.** A laptop or phone on the same network as the
+  uplink (your phone's hotspot) opens the UI at `http://windtunnel.local/` or the Pi's
+  address there, with full control as on the access point (D54), and keeps its own
+  internet. System → *Open on other devices* lists every address. Some hotspots keep
+  their devices apart; then only the access point works. Some phones and company
+  networks do not resolve `.local`: use the address.
+* **HTTPS.** Every address also works with `https://` (port 443), with the Pi's own
+  certificate (made once at the install, in `/etc/windtunnel/tls/`). Browsers warn once
+  per device ("Not private" → Advanced → Proceed). It is needed only to flash nodes
+  plugged into a laptop (below); everything else works over `http://`.
+* **Flashing a node from a laptop:** open the UI over `https://` in Chrome or Edge on a
+  computer, Nodes → Add node → *Plugged into this computer*. The browser lists the
+  serial ports; it detects the chip and writes the same images the Pi would (Web
+  Serial, Espressif's esptool-js). Phones and Firefox cannot do this.
 
 ### The touchscreen (kiosk)
 

@@ -22,6 +22,15 @@ app_firmware_pinned: >-
 # the RP1 chip by its device (1f00098000.pwm) at every start: since kernel 6.11 the pwmchip
 # numbers follow the probe order and can change between boots (the cooler's PWM, a HAT).
 app_pwm_chip: "{{ (wt_fan_pwm_chip | int | string) if wt_fan_pwm_chip != 'auto' else '\"auto\"' }}"
+# The names and addresses the HTTPS certificate is made for: the tunnel's (windtunnel.local, the
+# access point's address), this machine's own name, and its address at the install. A browser
+# warns about a self-signed certificate anyway; an address not listed only changes the wording.
+app_tls_names: >-
+  {{ (['DNS:' ~ wt_hostname ~ '.local', 'DNS:' ~ wt_hostname, 'DNS:' ~ ansible_facts.hostname ~ '.local',
+       'DNS:' ~ ansible_facts.hostname, 'DNS:localhost', 'IP:127.0.0.1',
+       'IP:' ~ (wt_ap_address | regex_replace('/.*$', ''))]
+      + (['IP:' ~ ansible_facts.default_ipv4.address] if ansible_facts.default_ipv4.address is defined else []))
+     | unique }}
 # The agent is installed on every machine. In a demo the backend uses it for what works there
 # (software updates, repair, rollback) and simulates the groups a container or laptop does not
 # have; flashing too, unless real nodes are tried (wt_demo_real_nodes).

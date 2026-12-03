@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import io
 import json
 import math
 import os
 import shutil
+import socket
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -916,6 +918,26 @@ async def serial_ports(c: Core = Depends(core)) -> dict:
         raise fail(503, "agent", str(e)) from e
 
 
+class BrowserFlashBody(Body):
+    chip: str = Field(pattern=r"^esp32[a-z0-9]{0,4}$")
+    name: str = Field("", max_length=60)
+
+
+@router.post("/nodes/flash-images", dependencies=ADMIN)
+async def browser_flash_images(body: BrowserFlashBody, c: Core = Depends(core)) -> dict:
+    """The images a browser flashes onto a node plugged into the laptop (Web Serial, D54): the build
+    for the chip the browser found, and the provisioning image with the network passphrase and the
+    node token (hence the admin PIN)."""
+    fw = c.firmware_info()
+    if body.chip not in fw.get("chips", {}) or not fw.get("dir"):
+        built = ", ".join(chip_name(k) for k in sorted(fw.get("chips", {}))) or "no chip"
+        raise fail(409, "no_firmware", f"There is no node firmware for the {chip_name(body.chip)} on this system "
+                                       f"(firmware {fw.get('version') or '—'} is built for {built}).")
+    images = await asyncio.to_thread(c.browser_flash_images, body.chip, body.name)
+    return {"version": fw["version"], "chip": body.chip,
+            "images": [{"offset": i["offset"], "data": base64.b64encode(i["data"]).decode()} for i in images]}
+
+
 class FlashBody(Body):
     port: str
     name: str = Field("", max_length=60)
@@ -963,7 +985,9 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
 # ---------------------------------------------------------------- system
 @router.get("/system")
 def system(c: Core = Depends(core)) -> dict:
-    return {**c.system_flags(), "mode": c.settings.mode, "version": c.version(), "firmware": c.firmware_summary()}
+    return {**c.system_flags(), "mode": c.settings.mode, "version": c.version(), "firmware": c.firmware_summary(),
+            # where the UI can be opened (D54): this machine's name and addresses (https_port: flags)
+            "hostname": socket.gethostname(), "addresses": c.addresses(), "port": c.settings.port}
 
 
 async def _agent(c: Core, action: str, args: dict | None = None) -> Any:

@@ -1193,3 +1193,138 @@ def test_a_demo_uses_the_real_agent_for_updates_and_simulates_what_the_machine_l
         assert real.calls[-1] == "serial.list"
 
     asyncio.run(main())
+
+
+def test_a_browser_gets_the_chips_images_to_flash_a_node_itself(client, tmp_path: Path):
+    """Flashing from a laptop (Web Serial, D54): the browser found an ESP32-C3 and gets the C3 build,
+    the settings area cleared, and a fresh provisioning image; with the admin PIN only, since that
+    image holds the network passphrase and the node token. A chip without a build is refused."""
+    import base64
+
+    c = client.app.state.core
+    d = tmp_path / "fw" / "1.2.0"
+    d.mkdir(parents=True)
+    chips = {}
+    for chip, boot in (("esp32", "0x1000"), ("esp32c3", "0x0")):
+        for part in ("bootloader", "partitions", "firmware"):
+            (d / f"{chip}-{part}.bin").write_bytes(f"{chip}-{part}".encode())
+        chips[chip] = {"images": [{"role": "bootloader", "file": f"{chip}-bootloader.bin", "offset": boot},
+                                  {"role": "partition-table", "file": f"{chip}-partitions.bin", "offset": "0x8000"},
+                                  {"role": "app", "file": f"{chip}-firmware.bin", "offset": "0x20000"}],
+                       "app": {"file": f"{chip}-firmware.bin", "size": 1, "sha256": "ab"},
+                       "partitions": [{"label": "prov", "offset": "0x3a0000"}]}
+    (d / "manifest.json").write_text(json.dumps({"version": "1.2.0", "chips": chips}))
+    c.settings.firmware_dir = tmp_path / "fw"
+    c._fw_cache = (0.0, {})
+    assert client.post("/api/nodes/flash-images", json={"chip": "esp32c3"}).status_code == 403  # locked
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.post("/api/nodes/flash-images", json={"chip": "esp32c3", "name": "Bench"}).json()
+    got = {i["offset"]: base64.b64decode(i["data"]) for i in r["images"]}
+    assert got[0x0] == b"esp32c3-bootloader" and got[0x20000] == b"esp32c3-firmware"
+    assert got[0x9000] == b"\xff" * 0x6000  # the node's settings area, cleared
+    assert len(got[0x3A0000]) == 0x6000 and b"windtunnel" in got[0x3A0000]  # provisioning: the network
+    assert not list((c.settings.data_dir / "provisioning").glob("*"))  # not left on the disk
+    bad = client.post("/api/nodes/flash-images", json={"chip": "esp32h2"})
+    assert bad.status_code == 409 and "ESP32-H2" in bad.json()["error"]["message"]
+    assert client.post("/api/nodes/flash-images", json={"chip": "esp32; x"}).status_code == 422
+
+
+def test_the_backend_serves_http_and_https_together_and_stops_both(tmp_path: Path):
+    """D54: the same app on HTTP and HTTPS in one process; the app starts once, before HTTPS takes
+    requests, and a stop of the main server (SIGTERM from systemd) stops the HTTPS one too."""
+    import asyncio
+    import socket
+    import ssl
+    import subprocess
+
+    import httpx
+
+    from windtunnel.app import create_app
+    from windtunnel.cli import make_servers, run_servers
+
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
+                    "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+                   check=True, capture_output=True)
+
+    def free_port() -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    settings = Settings(mode="dev", data_dir=tmp_path / "d", host="127.0.0.1", port=free_port(), https_port=free_port(),
+                        tls_cert=cert, tls_key=key)
+    main_server, https_server = make_servers(settings, create_app(settings), log_level="warning")
+    assert https_server is not None
+
+    async def main() -> None:
+        task = asyncio.create_task(run_servers(main_server, https_server))
+        ctx = ssl.create_default_context(cafile=str(cert))
+        async with httpx.AsyncClient(verify=ctx, trust_env=False) as client:
+            for _ in range(100):
+                try:
+                    r1 = await client.get(f"http://127.0.0.1:{settings.port}/api/system")
+                    r2 = await client.get(f"https://localhost:{settings.https_port}/api/system")
+                    break
+                except httpx.TransportError:
+                    await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("the servers did not come up")
+        assert r1.status_code == r2.status_code == 200 and r2.json()["https_port"] == settings.https_port
+        assert main_server.config.app.state.core.https_up  # type: ignore[attr-defined]
+        main_server.handle_exit(15, None)  # what SIGTERM does
+        assert https_server.should_exit
+        main_server._captured_signals.clear()  # uvicorn would send it to this process again at the end
+        await asyncio.wait_for(task, 15)
+
+    asyncio.run(main())
+
+
+def test_https_that_cannot_start_leaves_http_running(tmp_path: Path):
+    """Port 443 taken (another web server on a laptop) or a bad key: HTTPS fails on its own, logged,
+    and HTTP with the touchscreen keeps running; the screens get no https:// link (review)."""
+    import asyncio
+    import socket
+
+    import httpx
+
+    from windtunnel.app import create_app
+    from windtunnel.cli import make_servers, run_servers
+
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert.write_text("not a certificate")
+    key.write_text("not a key")
+    with socket.socket() as taken, socket.socket() as free:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+        free.close()
+        for bad_tls in (True, False):
+            if not bad_tls:  # a good certificate, but the port is taken
+                import subprocess
+                subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                                "-days", "1", "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost"],
+                               check=True, capture_output=True)
+            settings = Settings(mode="dev", data_dir=tmp_path / f"d{bad_tls}", host="127.0.0.1", port=port,
+                                https_port=taken.getsockname()[1], tls_cert=cert, tls_key=key)
+            main_server, https_server = make_servers(settings, create_app(settings), log_level="critical")
+
+            async def main() -> None:
+                task = asyncio.create_task(run_servers(main_server, https_server))  # noqa: B023
+                async with httpx.AsyncClient(trust_env=False) as client:
+                    for _ in range(100):
+                        await asyncio.sleep(0.1)
+                        try:
+                            r = await client.get(f"http://127.0.0.1:{port}/api/system")  # noqa: B023
+                        except httpx.TransportError:
+                            continue
+                        if main_server.companion_task and main_server.companion_task.done():  # noqa: B023
+                            break
+                    else:
+                        raise AssertionError("HTTPS neither failed nor HTTP answered")
+                assert not task.done() and r.status_code == 200 and r.json()["https_port"] is None
+                main_server.should_exit = True  # noqa: B023
+                await asyncio.wait_for(task, 15)
+
+            asyncio.run(main())
