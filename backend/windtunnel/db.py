@@ -46,6 +46,11 @@ SCHEMA = [
     """
     DELETE FROM settings WHERE key = 'pin_hash';
     """,
+    # version 3: the airfoil library (D50): the models the institute has, by the number written on them
+    """
+    CREATE TABLE airfoils (id INTEGER PRIMARY KEY, tag TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+        chord REAL NOT NULL, span REAL NOT NULL, pivot REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
+    """,
 ]
 
 

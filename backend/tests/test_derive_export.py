@@ -9,11 +9,14 @@ from windtunnel.clock import US, now_us
 from windtunnel.db import Database
 from windtunnel.derive import Deriver
 from windtunnel.export import FrameWriter, export_channels
+from windtunnel.physics import BalanceCalibration
+from windtunnel.sim.plant import Plant
 
 
 def test_formulas_sharing_simulated_inputs_are_all_simulated(tmp_path: Path):
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
+    d.bal_cal = BalanceCalibration.from_dict(Plant().exact_calibration())
     now = now_us()
     for key in d.sources["cells"].values():
         store.define(Channel(key, key))
@@ -173,10 +176,11 @@ def test_live_samples_continue_after_a_clock_step(tmp_path: Path, monkeypatch):
     assert core.ui._new_samples(c)["airspeed"][-1][1] == 3.0
 
 
-def test_broken_balance_calibration_does_not_stop_formulas(tmp_path: Path):
+def test_uncalibrated_balance_does_not_stop_formulas(tmp_path: Path):
+    """Without a weight calibration there are no forces (no stand-in factors), but the rest goes on."""
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
-    d.bal_cal.cells["lift_front"]["k"] = 0.0
+    assert d.bal_cal is None
     now = now_us()
     for key in d.sources["cells"].values():
         store.define(Channel(key, key))

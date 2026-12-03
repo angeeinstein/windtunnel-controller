@@ -14,15 +14,21 @@ from .channels import Channel, ChannelStore, Sample, St, is_valid
 from .clock import now_us
 from .db import Database
 from .formula import CONSTANTS, FUNCTIONS, Formula, FormulaError
-from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed
+from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed, moment_quarter_chord
 
 log = logging.getLogger("windtunnel.derive")
 
-DEFAULT_CONSTANTS = {"model": "NACA 0012 (3D-printed)", "aoa": 4.0, "chord": 0.10, "span": 0.30, "p_amb": 975.0}
+# The model in the test section (D50): its name and library number ("" when it is not from the
+# airfoil library), angle of attack (°), chord, span and the rod's distance from the leading edge
+# (m), and the ambient pressure (hPa).
+DEFAULT_CONSTANTS = {"model": "NACA 0012", "airfoil": "", "aoa": 0.0, "chord": 0.10, "span": 0.20, "pivot": 0.025,
+                     "p_amb": 975.0}
+TEXT_CONSTANTS = {"model", "airfoil"}
 DEFAULT_FORMULAS = [
     {"key": "ld", "label": "L/D", "unit": "", "expression": "lift / drag", "digits": 1},
     {"key": "cl", "label": "C_L", "unit": "", "expression": "lift / (q * area)", "digits": 3},
     {"key": "cd", "label": "C_D", "unit": "", "expression": "drag / (q * area)", "digits": 4},
+    {"key": "cm", "label": "C_m", "unit": "", "expression": "moment / (q * area * chord)", "digits": 4},
 ]
 SOURCES = {"dp": "pitot.sdp.dp", "temp": "pitot.sdp.temp",
            "cells": {"lift_front": "balance.lift_front.raw", "lift_rear": "balance.lift_rear.raw", "drag": "balance.drag.raw"}}
@@ -51,7 +57,7 @@ class Deriver:
         self.constants: dict[str, Any] = {**DEFAULT_CONSTANTS, **db.get_setting("constants", {})}
         self.sources = db.get_setting("sources", SOURCES)
         self.air_cal = AirspeedCalibration()
-        self.bal_cal = BalanceCalibration()
+        self.bal_cal: BalanceCalibration | None = None  # None: the balance is not calibrated
         self.formulas: dict[str, Formula] = {}
         self.formula_order: list[str] = []
         self.formula_cyclic: set[str] = set()
@@ -61,17 +67,29 @@ class Deriver:
         store.subscribe(self._on_samples)
 
     # --- setup ---------------------------------------------------------------------------
+    def _active_calibration(self, kind: str) -> dict | None:
+        rows = self.db.query("SELECT data FROM calibrations WHERE kind=? AND active=1 ORDER BY id DESC LIMIT 1", (kind,))
+        return json.loads(rows[0]["data"]) if rows else None
+
     def _load_calibrations(self) -> None:
-        for kind, default in (("airspeed", self.air_cal), ("balance", self.bal_cal)):
-            rows = self.db.query("SELECT data FROM calibrations WHERE kind=? AND active=1 ORDER BY id DESC LIMIT 1", (kind,))
-            if rows:
-                data = json.loads(rows[0]["data"])
-                for k, v in data.items():
-                    if hasattr(default, k):
-                        setattr(default, k, [tuple(p) for p in v] if k == "points" else v)
-            else:
-                self.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)",
-                                (kind, now_us(), json.dumps(asdict(default))))
+        data = self._active_calibration("airspeed")
+        if data is None:
+            self.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)",
+                            ("airspeed", now_us(), json.dumps(asdict(self.air_cal))))
+        else:
+            for k, v in data.items():
+                if hasattr(self.air_cal, k):
+                    setattr(self.air_cal, k, [tuple(p) for p in v] if k == "points" else v)
+        # The balance has no stand-in: until it is calibrated with known weights it gives no forces.
+        data = self._active_calibration("balance")
+        self.bal_cal = None
+        if data is not None:
+            try:
+                self.bal_cal = BalanceCalibration.from_dict(data)
+            except ValueError:
+                # Per-cell factors from before D50: kept in the history, but they cannot give the
+                # moment right. The balance needs a calibration with the wizard.
+                log.warning("The saved balance calibration is of the old per-cell kind. Calibrate the balance again.")
 
     def save_calibration(self, kind: str, data: dict) -> None:
         # One transaction: a power cut in between must not leave no active calibration.
@@ -90,10 +108,12 @@ class Deriver:
                   description="Pitot node sensor temperature"), rate_hz=100)
         d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
                   description="100 · p_amb / (R · T): p_amb in hPa, × 100 gives Pa; T in K"), rate_hz=100)
-        for key, label, unit, digits, color in (("lift", "Lift", "N", 3, "--lift"), ("drag", "Drag", "N", 3, "--drag"),
-                                                ("moment", "Pitching moment", "N·m", 4, "--moment")):
-            d(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500,
-                      description="Force balance (cell factors, tare, geometry)"))
+        for key, label, unit, digits, color, desc in (
+                ("lift", "Lift", "N", 3, "--lift", "Force balance: calibration matrix · (cells − zero)"),
+                ("drag", "Drag", "N", 3, "--drag", "Force balance: calibration matrix · (cells − zero)"),
+                ("moment", "Pitching moment (c/4)", "N·m", 4, "--moment",
+                 "About the quarter chord, nose-up positive: measured about the rod, moved by chord, rod position and angle")):
+            d(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500, description=desc))
 
     def _load_formulas(self) -> None:
         if not self.db.query("SELECT 1 FROM formulas LIMIT 1") and not self.db.get_setting("formulas_seeded"):
@@ -125,7 +145,7 @@ class Deriver:
     def constant_env(self) -> dict[str, float]:
         c = self.constants
         return {"aoa": float(c["aoa"]), "chord": float(c["chord"]), "span": float(c["span"]),
-                "area": float(c["chord"]) * float(c["span"]), "p_amb": float(c["p_amb"])}
+                "area": float(c["chord"]) * float(c["span"]), "pivot": float(c["pivot"]), "p_amb": float(c["p_amb"])}
 
     def check_key(self, key: str) -> None:
         """A formula's key is a name other formulas use: it must not hide a constant, a function or
@@ -184,7 +204,7 @@ class Deriver:
         allowed = set(DEFAULT_CONSTANTS)
         for k, v in values.items():
             if k in allowed:
-                self.constants[k] = str(v) if k == "model" else float(v)
+                self.constants[k] = str(v) if k in TEXT_CONSTANTS else float(v)
         self.db.set_setting("constants", self.constants)
         self.db.event("constant.changed", {k: v for k, v in values.items() if k in allowed})
 
@@ -247,7 +267,12 @@ class Deriver:
         st = int(St.SIMULATED if sim else St.OK)
         if raw and len(raw) == len(cells):
             try:
+                if self.bal_cal is None:
+                    raise ValueError("not calibrated")
                 loads = self.bal_cal.loads(raw)
+                c = self.constant_env()
+                loads["moment"] = moment_quarter_chord(loads["moment"], loads["lift"], loads["drag"],
+                                                       c["chord"], c["pivot"], c["aoa"])
             except (ZeroDivisionError, KeyError, TypeError, ValueError):
                 # A broken balance calibration must not stop the formulas below.
                 loads = {"lift": None, "drag": None, "moment": None}

@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .airfoils import Airfoils
 from .api import router
 from .channels import ChannelStore
 from .config import AP_ADDRESS, Settings, load_settings
@@ -71,13 +72,14 @@ class Core:
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
         self.deriver = Deriver(self.store, self.db)
-        if self.plant:
-            self.plant.aoa_deg = float(self.deriver.constants["aoa"])
-            self.plant.p_amb = float(self.deriver.constants["p_amb"])
+        self.sync_plant()
         fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
                                                                    settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
         self.control = ControlService(self.store, self.db, fan, self.ui.event)
         self.runs = RunService(self.db, lambda: dict(self.deriver.constants))
+        self.airfoils = Airfoils(self.db)
+        if self.plant:
+            self._seed_demo()
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.ui.event)
         self.recorder = Recorder(self.store, self.db, self.writer, self.control, self.runs, self.sequences)
         self.node_token = _secret(settings, self.db, "node_token", lambda: secrets.token_hex(16))
@@ -90,6 +92,24 @@ class Core:
         self.tasks: list[asyncio.Task] = []
         self.ap_restore_task: asyncio.Task | None = None
         self._fw_cache: tuple[float, dict] = (0.0, {})
+
+    def sync_plant(self) -> None:
+        """Demo: the simulated model is the one the constants describe."""
+        if self.plant:
+            c = self.deriver.constants
+            for attr, key in (("aoa_deg", "aoa"), ("p_amb", "p_amb"), ("chord", "chord"), ("span", "span"), ("pivot", "pivot")):
+                setattr(self.plant, attr, float(c[key]))
+
+    def _seed_demo(self) -> None:
+        """Demo: a calibrated balance and a few library airfoils, so the screens show something."""
+        assert self.plant
+        if self.deriver.bal_cal is None:
+            self.deriver.save_calibration("balance", self.plant.exact_calibration())
+        if not self.airfoils.list():
+            for tag, name, chord, pivot, note in (("1", "NACA 0012", 0.100, 0.025, "Demo entry: 3D-printed, PETG"),
+                                                  ("2", "NACA 2412", 0.120, 0.030, "Demo entry: 3D-printed, PETG"),
+                                                  ("3", "NACA 4415", 0.150, 0.0375, "Demo entry")):
+                self.airfoils.save(None, {"tag": tag, "name": name, "chord": chord, "span": 0.2, "pivot": pivot, "note": note})
 
     # --- info ------------------------------------------------------------------------------
     def version(self) -> dict:
