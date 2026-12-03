@@ -141,6 +141,8 @@ export class BrowserConsole {
   /** The other ports this page could use while the board was last there: after it left USB, only
       a port not among them can be the board coming back. */
   private others: Set<SerialPort>;
+  private wantRestart = false; // restart once the port is open (again)
+  private finished = false;
 
   constructor(
     board: FlashedBoard,
@@ -162,11 +164,28 @@ export class BrowserConsole {
     } finally {
       window.clearTimeout(timer);
       await this.port.close().catch(() => undefined);
+      this.finished = true;
     }
   }
 
-  /** Restarts the board (EN pulled low and released, IO0 left high), so it starts its firmware. */
+  /** Whether run() has ended (stopped, or its three minutes are over). */
+  get ended(): boolean {
+    return this.finished;
+  }
+
+  /** The board as it is now (its port may have changed), to read it once more after run() ended. */
+  get board(): FlashedBoard {
+    return { port: this.port, others: [...this.others] };
+  }
+
+  /** Restarts the board (EN pulled low and released, IO0 left high), so it starts its firmware:
+      now if its port is open, else as soon as run() has opened it (again). */
   async restart(): Promise<void> {
+    if (this.port.readable && !this.stopped) return this.pulse();
+    this.wantRestart = true;
+  }
+
+  private async pulse(): Promise<void> {
     await this.port.setSignals({ dataTerminalReady: false, requestToSend: true });
     await sleep(100);
     await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
@@ -183,6 +202,10 @@ export class BrowserConsole {
       // Both released: the auto-reset circuit neither holds the board in reset nor in its download mode.
       await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
       this.others = new Set((await navigator.serial.getPorts()).filter((q) => q !== this.port));
+      if (this.wantRestart) {
+        this.wantRestart = false;
+        await this.pulse();
+      }
       return true;
     } catch {
       await this.port.close().catch(() => undefined);

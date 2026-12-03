@@ -860,12 +860,23 @@ function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online
   useEffect(() => {
     if (!source) return;
     if (source.kind === 'here') {
-      const con = new BrowserConsole(source.board, (line) => {
+      const onLine = (line: string) => {
         feed(line);
         bump();
-      });
-      restartRef.current = () => con.restart();
+      };
+      let con = new BrowserConsole(source.board, onLine);
       void con.run().finally(() => setHereDone(true));
+      // After its three minutes the reading has ended and the port is closed: Restart reads the
+      // board once more, and restarts it as soon as the port is open.
+      restartRef.current = async () => {
+        if (con.ended) {
+          con = new BrowserConsole(con.board, onLine);
+          setHereDone(false);
+          const again = con;
+          void again.run().finally(() => setHereDone(true));
+        }
+        await con.restart();
+      };
       return () => void con.stop();
     }
     const start = (restart: boolean) =>
@@ -951,7 +962,11 @@ function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online
         </div>
       </details>
       {source ? (
-        <button className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => void restartRef.current?.()}>
+        <button
+          className="btn sm"
+          style={{ alignSelf: 'flex-start' }}
+          onClick={() => void restartRef.current?.().catch((e) => setNote(`The node could not be restarted: ${errorMessage(e)}. Press its RESET (EN) button.`))}
+        >
           <Icon name="refresh" />
           Restart the node
         </button>
