@@ -329,6 +329,8 @@ export interface Job {
   state: 'running' | 'done' | 'failed';
   progress: number | null;
   log: string[];
+  /** how many lines the log has in all (events carry only the last ones) */
+  lines?: number;
   result: unknown;
   error: string | null;
   started: number;
@@ -341,6 +343,8 @@ export interface ParamDesc {
   max?: number;
   values?: (string | number)[];
   default?: unknown;
+  /** what it does, in the driver's words (the node's catalog) */
+  help?: string;
 }
 
 export interface DriverDesc {
@@ -357,6 +361,8 @@ export interface DriverDesc {
 export interface NodesResponse {
   nodes: NodeSummary[];
   firmware: Firmware;
+  /** the Wi-Fi newly flashed nodes join: the access point's, or the owner's in a bench test */
+  network: { ssid: string; bench: boolean };
   /** chips: the chips whose pins the template uses (the tunnel's are classic ESP32); null for any */
   templates: Record<string, { title: string; chips?: string[] | null }>;
 }

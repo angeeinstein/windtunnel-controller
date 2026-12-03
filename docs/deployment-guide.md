@@ -194,10 +194,11 @@ point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
    System → *Node network* shows the Wi-Fi and server the nodes get; the tunnel network
    and the internet uplink only exist on the Pi, so there is nothing to set there.
 
-Time: a container cannot serve network time, so the nodes run on the coarse time the
-server sends when they connect (fine for a bench test; their samples are less exactly
-aligned than on the Pi). Nodes flashed this way look for your Wi-Fi: on the tunnel,
-flash them once more from the Pi (about 2 minutes each), so they join its access point.
+Time: the container serves network time to the nodes with chrony, which in a container
+leaves the clock alone (`-x`, the host keeps it right) and still answers the nodes; the
+Nodes screen shows *synced* about a minute after a node connects. Nodes flashed this way
+look for your Wi-Fi: on the tunnel, flash them once more from the Pi (about 2 minutes each),
+so they join its access point.
 
 ## Updating
 
@@ -265,7 +266,7 @@ argument; nothing is passed through a shell.
 | `uplink.status`, `uplink.list`, `uplink.join`, `uplink.forget` | The internet uplink: state (none, connected, internet), saved and visible networks of the USB Wi-Fi stick |
 | `ap.get`, `ap.set`, `ap.confirm` | The access point's name, passphrase and channel (undone after 3 minutes unless confirmed) |
 | `usb.list`, `usb.mount`, `usb.eject` | USB sticks for the export (FAT32, exFAT, NTFS), mounted at `/run/windtunnel/usb/<label>` for the backend |
-| `serial.list`, `serial.detect`, `serial.flash` | Nodes plugged into the Pi's USB; detecting finds out which chip the board has (ESP32, ESP32-S3, ESP32-C3, …), so the backend picks that chip's build; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job. Images come only from `/var/lib/windtunnel-firmware/` or are files the backend made in `/var/lib/windtunnel/` (the provisioning image); links are not followed, and esptool gets copies the agent made first. |
+| `serial.list`, `serial.detect`, `serial.flash`, `serial.monitor` | Nodes plugged into the Pi's USB; reading the console of the node just flashed (Add node, step 3; `job.stop` ends it); detecting finds out which chip the board has (ESP32, ESP32-S3, ESP32-C3, …), so the backend picks that chip's build; flashing runs esptool (in the agent's own environment, `/opt/windtunnel/agent/venv`) as a job. Images come only from `/var/lib/windtunnel-firmware/` or are files the backend made in `/var/lib/windtunnel/` (the provisioning image); links are not followed, and esptool gets copies the agent made first. |
 | `time.set` | Sets the clock by hand, only while it is not synchronised |
 | `system.reboot`, `system.shutdown` | 3 seconds later, so the answer still reaches the UI |
 | `job.status`, `job.log`, `job.list` | Progress and log of jobs |

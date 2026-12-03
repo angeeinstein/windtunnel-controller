@@ -330,10 +330,149 @@ def test_bench_test_shows_the_nodes_network_and_keeps_the_ap_away_from_them(tmp_
                  nodes=NodeNetConfig(wifi_ssid="HomeWiFi", server="192.168.1.50"))
     with TestClient(create_app(s, start_sim=False)) as client:
         assert client.get("/api/system/network").json()["bench"] == {"ssid": "HomeWiFi", "server": "192.168.1.50"}
+        assert client.get("/api/nodes").json()["network"] == {"ssid": "HomeWiFi", "bench": True}
         client.post("/api/auth/unlock", json={"pin": "1234"})
         r = client.put("/api/system/ap", json={"ssid": "wt2", "psk": "new-passphrase", "channel": 6})
         assert r.status_code == 409 and r.json()["error"]["code"] == "bench_network"
         assert "HomeWiFi" in r.json()["error"]["message"]
+
+
+def test_node_console_streams_and_stops(client):
+    """After a flash on the Pi, the dialog reads the node's console as a job (simulated agent
+    here); it can be stopped, and the job log says how many lines it has in all."""
+    import time as _t
+
+    assert client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0"}).status_code == 403
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0"}).json()
+    assert job["kind"] == "console" and job["lines"] == 0
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if any("got IP" in line for line in j["log"]):
+            break
+        _t.sleep(0.1)
+    assert any("connecting to WiFi 'windtunnel'" in line for line in j["log"]), j
+    assert j["lines"] == len(j["log"])
+    client.post("/api/auth/lock")
+    assert client.post("/api/nodes/console/stop").json() == {"stopped": True}  # no PIN needed to stop
+    for _ in range(50):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "done", j
+    assert client.app.state.core.console_job is None
+
+
+def test_a_console_stop_during_its_start_ends_it(client):
+    """The dialog closes while the agent is still starting the reading: the stop waits for it
+    and ends it, so no reading is left holding the port and the agent's one job (Codex P2)."""
+    import time as _t
+
+    c = client.app.state.core
+    calls: list = []
+
+    async def fake_call(action, args=None, timeout=30.0):
+        calls.append((action, args))
+        if action == "serial.monitor":
+            await asyncio.sleep(0.5)  # the agent starts the job
+            return {"job": "m1"}
+        if action == "job.status":
+            return {"state": "done" if ("job.stop", {"job": "m1"}) in calls else "running", "exit": 0, "log_tail": ""}
+        if action == "job.log":
+            return {"text": "", "offset": 0}
+        return {}
+
+    c.agent.call = fake_call
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/console", json={"port": "/dev/ttyACM0", "restart": True}).json()
+    _t.sleep(0.1)
+    assert client.post("/api/nodes/console/stop").json() == {"stopped": True}
+    assert ("job.stop", {"job": "m1"}) in calls, calls
+    assert ("serial.monitor", {"port": "/dev/ttyACM0", "seconds": 120, "restart": True}) in calls
+    for _ in range(50):
+        if client.get(f"/api/jobs/{job['id']}").json()["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert c.console_job is None
+
+
+def test_overlapping_console_stops_wait_for_the_reading_to_end(client):
+    """Two restarts at once: the second stop waits until the first has ended the reading, so the
+    new start does not find the agent busy (Codex P2)."""
+    c = client.app.state.core
+    ended = {"m1": False}
+
+    async def fake_call(action, args=None, timeout=30.0):
+        if action == "job.stop":
+            async def end() -> None:
+                await asyncio.sleep(0.6)
+                ended[args["job"]] = True
+            asyncio.get_running_loop().create_task(end())
+            return {"stopping": True}
+        if action == "job.status":
+            return {"state": "done" if ended.get(args["job"]) else "running", "exit": 0}
+        return {}
+
+    c.agent.call = fake_call
+    c.console_job = "m1"
+
+    async def both() -> list:
+        order: list = []
+
+        async def stop(tag: str) -> None:
+            await c.stop_console()
+            order.append((tag, ended["m1"]))
+
+        await asyncio.gather(stop("first"), stop("second"))
+        return order
+
+    order = client.portal.call(both)
+    assert order == [("first", True), ("second", True)], order
+
+
+def test_two_console_starts_at_once_replace_each_other(client):
+    """Two restarts at once: each new reading ends the one before it in the same step, so the
+    agent (one job at a time) never sees two (Codex P2)."""
+    import time as _t
+
+    from windtunnel.system import AgentError
+
+    c = client.app.state.core
+    running: set = set()
+    refused: list = []
+    n = {"i": 0}
+
+    async def fake_call(action, args=None, timeout=30.0):
+        if action == "serial.monitor":
+            await asyncio.sleep(0.2)
+            if running:
+                refused.append(args)
+                raise AgentError("busy")
+            n["i"] += 1
+            running.add(f"m{n['i']}")
+            return {"job": f"m{n['i']}"}
+        if action == "job.stop":
+            running.discard(args["job"])
+            return {"stopping": True}
+        if action == "job.status":
+            return {"state": "running" if args["job"] in running else "done", "exit": 0}
+        if action == "job.log":
+            return {"text": "", "offset": 0}
+        return {}
+
+    c.agent.call = fake_call
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    a = client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0", "restart": True}).json()
+    b = client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0", "restart": True}).json()
+    for _ in range(50):
+        if c.console_job and len(running) == 1 and n["i"] == 2:
+            break
+        _t.sleep(0.1)
+    assert not refused, refused
+    assert n["i"] == 2 and running == {c.console_job}, (running, c.console_job)
+    client.post("/api/nodes/console/stop")
+    assert not running and a["id"] != b["id"]
 
 
 def test_update_check_has_the_agents_shape(client):

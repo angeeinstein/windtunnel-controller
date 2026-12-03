@@ -106,7 +106,7 @@ class ProtocolTest(AgentTest):
             "uplink.list", "uplink.join", "uplink.forget", "uplink.status",
             "ap.get", "ap.set", "ap.confirm", "usb.list", "usb.mount", "usb.eject",
             "serial.list", "serial.detect", "serial.flash", "time.set", "system.reboot", "system.shutdown",
-            "job.status", "job.log",
+            "job.status", "job.log", "job.stop", "serial.monitor",
         }
         self.assertLessEqual(expected, set(agent.ACTIONS))
 
@@ -344,6 +344,92 @@ class JobTest(AgentTest):
         self.assertTrue(copy.startswith(agent.flash_dir() + os.sep), copy)
         self.assertFalse(os.path.exists(os.path.dirname(copy)))
         self.assertEqual(os.listdir(agent.flash_dir()), [])
+
+    def test_serial_monitor_reads_the_console_until_stopped(self):
+        """The node's console as a job log, ended early with job.stop. The port is a FIFO and
+        pyserial a small stand-in (the real one is in esptool's environment, not here)."""
+        fake = os.path.join(self.tmp, "fake-serial")
+        os.makedirs(fake)
+        with open(os.path.join(fake, "serial.py"), "w") as file:
+            file.write(
+                "import os, select\n"
+                "class SerialException(Exception): pass\n"
+                "class Serial:\n"
+                "    def open(self): self.fd = os.open(self.port, os.O_RDONLY | os.O_NONBLOCK)\n"
+                "    def read(self, n):\n"
+                "        ready, _, _ = select.select([self.fd], [], [], self.timeout)\n"
+                "        return os.read(self.fd, n) if ready else b''\n"
+                "    def __enter__(self): return self\n"
+                "    def __exit__(self, *a): os.close(self.fd)\n")
+        venv = os.path.join(self.tmp, "venv")
+        os.makedirs(venv)
+        with open(os.path.join(venv, "python"), "w") as file:
+            file.write(f'#!/bin/sh\nPYTHONPATH={fake} exec {sys.executable} "$@"\n')
+        os.chmod(os.path.join(venv, "python"), 0o755)
+        port = os.path.join(self.tmp, "ttyACM0")
+        os.mkfifo(port)
+        ports = [{"port": port, "by_id": None, "description": "ttyACM0", "usb_id": "303a:1001"}]
+        with mock.patch.object(agent, "serial_ports", lambda: ports), \
+             mock.patch.object(agent, "known_port", lambda args: port), \
+             mock.patch.object(agent, "ESPTOOL", os.path.join(venv, "esptool")):
+            self.assertFalse(self.request("serial.monitor", {"port": port, "seconds": 5000})["ok"])
+            self.assertFalse(self.request("serial.monitor", {"port": port, "restart": "yes"})["ok"])
+            reply = self.request("serial.monitor", {"port": port, "seconds": 60})
+            self.assertTrue(reply["ok"], reply)
+            job_id = reply["result"]["job"]
+            writer = os.open(port, os.O_WRONLY)  # waits until the reader has the port open
+            try:
+                os.write(writer, b"I (812) net: connecting to WiFi 'Home'\r\nW (3920) net: WiFi disc")
+                os.write(writer, b"onnected (reason 201), retrying in 1000 ms\r\n")
+                deadline = time.time() + 10
+                while "reason 201" not in self.request("job.status", {"job": job_id})["result"]["log_tail"]:
+                    self.assertLess(time.time(), deadline, "the console line did not reach the log")
+                    time.sleep(0.1)
+                self.assertTrue(self.request("job.stop", {"job": job_id})["ok"])
+                status = self.wait_for_job(job_id)
+            finally:
+                os.close(writer)
+        self.assertEqual(status["state"], "done", status)  # stopped, not failed
+        self.assertIn("Reading the node's console.", status["log_tail"])
+        self.assertIn("I (812) net: connecting to WiFi 'Home'\n", status["log_tail"])
+        self.assertIn("W (3920) net: WiFi disconnected (reason 201), retrying in 1000 ms\n", status["log_tail"])
+
+    def test_a_stop_right_after_the_start_is_not_lost(self):
+        """job.stop before run-job has written its pid (fresh review): it waits for it, and
+        run-job passes the stop on even if it came before the command started."""
+        job_id = agent.job_start("serial-monitor", "Console", [sys.executable, "-c", "import time; time.sleep(60)"])
+        started = time.time()
+        self.assertTrue(self.request("job.stop", {"job": job_id})["ok"])
+        status = self.wait_for_job(job_id, seconds=15)
+        self.assertNotEqual(status["state"], "running")
+        self.assertLess(time.time() - started, 15)
+
+    def test_serial_monitor_waits_for_a_port_that_is_coming_back(self):
+        """Right after a flash a board on its own USB may be away for a moment (Codex P2): the
+        request waits for it instead of refusing, and reads it by its stable by-id name."""
+        port = "/dev/ttyACM0"
+        by_id = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_30:30:F9:19:F3:DC-if00"
+        seen = {"calls": 0}
+
+        def ports():
+            seen["calls"] += 1
+            return [] if seen["calls"] < 3 else [{"port": port, "by_id": by_id, "description": "x", "usb_id": "303a:1001"}]
+
+        started = []
+        with mock.patch.object(agent, "serial_ports", ports), mock.patch.object(agent, "ESPTOOL", sys.executable), \
+             mock.patch.object(agent, "job_start", lambda kind, title, argv: started.append(argv) or "20260101-000000-serial-monitor-abcd"):
+            reply = self.request("serial.monitor", {"port": port})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(started[0][-3:], [by_id, "120", "0"])
+        with mock.patch.object(agent, "serial_ports", lambda: []), mock.patch.object(agent, "ESPTOOL", sys.executable), \
+             mock.patch.object(agent.time, "monotonic", side_effect=[0.0, 0.0, 100.0, 100.0]):
+            self.assertEqual(self.request("serial.monitor", {"port": port})["code"], "not_found")
+
+    def test_only_reading_a_console_can_be_stopped(self):
+        job_id = agent.job_start("serial-flash", "Flash", [sys.executable, "-c", "pass"])
+        self.wait_for_job(job_id)
+        reply = self.request("job.stop", {"job": job_id})
+        self.assertEqual(reply["code"], "refused", reply)
 
     def test_serial_detect(self):
         """The chip as the firmware names it (esptool's name, lower case, no dash)."""

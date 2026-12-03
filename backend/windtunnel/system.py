@@ -223,6 +223,20 @@ class SimulatedAgent:
                              ["esptool v5.7 (simulated)", "Connecting....", "Connected to ESP32 on /dev/ttyUSB0:",
                               "Writing bootloader…", "Writing partition table…", "Writing app…", "Writing provisioning…",
                               "Hash of data verified.", "Hard resetting via RTS pin…"])
+        if action == "serial.monitor":
+            return self._job("serial-monitor", f"Read the node's console on {Path(str(args.get('port', ''))).name}",
+                             ["Reading the node's console.",
+                              "I (318) main: windtunnel node wt-5e1f00c0ffee, firmware 1.0.5 (built simulated), "
+                              "partition ota_0, reset: external",
+                              "I (842) net: connecting to WiFi 'windtunnel'",
+                              "I (2214) net: got IP 10.42.0.23, gateway 10.42.0.1",
+                              "I (2266) link: connecting to ws://10.42.0.1:80/api/nodes/ws"])
+        if action == "job.stop":
+            j = self.jobs.get(str(args.get("job", "")))
+            if not j or j["kind"] != "serial-monitor":
+                raise AgentError("only reading a node's console can be stopped")
+            j["lines"] = j["lines"][: int((time.monotonic() - j["started"]) / 0.5)]  # ends now
+            return {"stopping": True}
         if action == "time.set":
             return {"time": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}
         if action in ("system.reboot", "system.shutdown"):

@@ -1,13 +1,14 @@
 /* Nodes screen (mockup WT.views.nodes): node cards with components, identify, configure,
    restart, firmware update, Add node over USB (serial port → flash → new node → adopt). */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
 import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, PinMap, SerialPort } from '../api/models';
 import { chipName, dur, fmt } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
-import { flashFromBrowser, webSerialProblem } from '../lib/webflash';
+import { ConsoleWatch, diagnosis, type StepState } from '../lib/nodeconsole';
+import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard } from '../lib/webflash';
 import { adminAction, confirmDialog, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -119,8 +120,9 @@ export function NodesView() {
         <div>
           <h1>Nodes</h1>
           <p>
-            ESP32 sensor and actuator nodes on the tunnel network <span className="mono">windtunnel</span>. All run the same firmware; what each one does is set by
-            its configuration.
+            ESP32 sensor and actuator nodes on {info?.network.bench ? 'the Wi-Fi' : 'the tunnel network'}{' '}
+            <span className="mono">{info?.network.ssid ?? '…'}</span>
+            {info?.network.bench ? ' (a bench test)' : ''}. All run the same firmware; what each one does is set by its configuration.
           </p>
         </div>
         <span className="sp" />
@@ -537,7 +539,7 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
                       const bad = problems.get(`${i}.pins.${p.name}`);
                       return (
                         <div className={`field ${bad ? 'bad' : ''}`} key={`pin-${p.name}`}>
-                          <label className="label">{p.name.toUpperCase()} pin</label>
+                          <label className="label">{p.name === 'pin' ? 'GPIO pin' : `${p.name.toUpperCase()} pin`}</label>
                           {n.pins ? (
                             <select
                               value={c.pins[p.name] ?? ''}
@@ -663,6 +665,8 @@ function ParamField({ p, value: stored, problem, onChange }: { p: ParamDesc; val
   // A parameter the stored configuration leaves out runs with the driver's default on the node:
   // show that value (an untouched field is still not sent).
   const value = stored === undefined || stored === null ? p.default : stored;
+  // What the setting does, as the driver on the node describes it.
+  const help = p.help ? <span className="hint muted">{p.help}</span> : null;
   if (p.type === 'int' && isAddress(p.name)) return <AddressField label={label} value={value} problem={problem} onChange={onChange} />;
   if (p.type === 'enum') {
     return (
@@ -681,6 +685,7 @@ function ParamField({ p, value: stored, problem, onChange }: { p: ParamDesc; val
             </option>
           ))}
         </select>
+        {help}
       </div>
     );
   }
@@ -692,6 +697,7 @@ function ParamField({ p, value: stored, problem, onChange }: { p: ParamDesc; val
           <option value="on">on</option>
           <option value="off">off</option>
         </select>
+        {help}
       </div>
     );
   }
@@ -709,7 +715,7 @@ function ParamField({ p, value: stored, problem, onChange }: { p: ParamDesc; val
           value={value === undefined || value === null ? '' : String(value)}
           onChange={(e) => onChange(e.target.value === '' ? p.default : p.type === 'int' ? parseInt(e.target.value, 10) : parseFloat(e.target.value))}
         />
-        {problem ? <span className="hint err-text">{problem}</span> : null}
+        {problem ? <span className="hint err-text">{problem}</span> : help}
       </div>
     );
   }
@@ -717,6 +723,7 @@ function ParamField({ p, value: stored, problem, onChange }: { p: ParamDesc; val
     <div className="field">
       <label className="label">{label}</label>
       <input value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} />
+      {help}
     </div>
   );
 }
@@ -812,6 +819,162 @@ function AdoptDialog({ close, deviceId, info, onDone }: { close: Close; deviceId
   );
 }
 
+type ConsoleSource = { kind: 'pi'; port: string } | { kind: 'here'; board: FlashedBoard } | null;
+
+/** Lines of the agent's console job that are its own, not the node's. */
+const AGENT_LINE = /^(\$ |Finished\.$|Failed \(exit code|Reading the node's console\.$|The board left USB)/;
+
+const STEP_ICON: Record<StepState, ReactElement> = {
+  ok: <Icon name="check" className="ok" />,
+  bad: <Icon name="x" className="bad" />,
+  run: <span className="spin" />,
+  wait: <span className="dot" />,
+};
+
+/** Step 3 of Add node: reads the console of the node just flashed (through the Pi's agent, or in
+    the browser for one plugged into this computer) and shows how far it got, and when a step does
+    not move on, why and what to do (lib/nodeconsole.ts). A board in its download mode, or one
+    that says nothing, is restarted once by itself. */
+function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online: boolean; onDevice: (id: string) => void }) {
+  const watch = useRef(new ConsoleWatch()).current;
+  const startedAt = useRef(performance.now());
+  const [, setTick] = useState(0);
+  const bump = () => setTick((t) => t + 1);
+  const [note, setNote] = useState('');
+  const restartRef = useRef<(() => Promise<void>) | null>(null);
+  const autoRestarted = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const job = useLive((s) => (jobId ? (s.jobs[jobId] ?? null) : null));
+  const seen = useRef(0);
+  const [hereDone, setHereDone] = useState(false); // the browser's reading has ended (three minutes)
+
+  const feed = (line: string) => {
+    if (AGENT_LINE.test(line)) return;
+    const id = watch.deviceId;
+    watch.feed(line);
+    if (watch.deviceId && watch.deviceId !== id) onDevice(watch.deviceId);
+  };
+
+  // Reading: the agent's console job (Pi), or the browser's own reader (this computer).
+  const kind = source?.kind;
+  useEffect(() => {
+    if (!source) return;
+    if (source.kind === 'here') {
+      const onLine = (line: string) => {
+        feed(line);
+        bump();
+      };
+      let con = new BrowserConsole(source.board, onLine);
+      void con.run().finally(() => setHereDone(true));
+      // After its three minutes the reading has ended and the port is closed: Restart reads the
+      // board once more, and restarts it as soon as the port is open.
+      restartRef.current = async () => {
+        if (con.ended) {
+          con = new BrowserConsole(con.board, onLine);
+          setHereDone(false);
+          const again = con;
+          void again.run().finally(() => setHereDone(true));
+        }
+        await con.restart();
+      };
+      return () => void con.stop();
+    }
+    const start = (restart: boolean) =>
+      api
+        .post('/api/nodes/console', { body: { port: source.port, restart } })
+        .then((j) => {
+          useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
+          seen.current = 0;
+          setJobId(j.id);
+        })
+        .catch((e) => setNote(`The console cannot be read: ${errorMessage(e)}`));
+    // A new reading on the Pi, with the board restarted first.
+    restartRef.current = () => start(true);
+    void start(false);
+    return () => void api.post('/api/nodes/console/stop').catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind]);
+
+  // New lines of the agent's job (its events carry only the last ones, with the count of all).
+  useEffect(() => {
+    if (!job) return;
+    const total = job.lines ?? job.log.length;
+    const fresh = Math.min(total - seen.current, job.log.length);
+    if (fresh > 0) job.log.slice(-fresh).forEach(feed);
+    seen.current = total; // shown with the next tick (below), within a second
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job]);
+
+  // Once a second: the advice depends on how long the node has been quiet.
+  useEffect(() => {
+    const t = window.setInterval(bump, 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const quietS = (performance.now() - (watch.lastLine || startedAt.current)) / 1000;
+  const elapsedS = (performance.now() - startedAt.current) / 1000;
+  // Automatic first aid: a board left in its download mode, or one silent for 8 s, is restarted once.
+  useEffect(() => {
+    if (autoRestarted.current || online || !restartRef.current) return;
+    if (watch.download || (!watch.started && elapsedS > 8)) {
+      autoRestarted.current = true;
+      setNote(
+        `${watch.download ? 'It waited in its download mode' : 'Nothing came from its firmware'}, so it was restarted once by itself. ` +
+          'If it still does not start, press its RESET (EN) button.',
+      );
+      void restartRef.current().catch(() => undefined);
+    }
+  }, [online, watch.download, watch.started, elapsedS]);
+
+  const reading = source?.kind === 'here' ? !hereDone : job ? job.state === 'running' : !!jobId || !note;
+  // Silence only means something while the console is read.
+  const d = diagnosis(watch, online, reading ? quietS : 0);
+  return (
+    <>
+      <ul className="steps" data-testid="join-steps">
+        {d.steps.map((s) => (
+          <li key={s.label} className={s.state}>
+            {STEP_ICON[s.state]}
+            <span>
+              {s.label}
+              {s.detail ? <span className="muted"> · {s.detail}</span> : null}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {d.problem ? (
+        <div className="note warn" role="status">
+          <b>{d.problem.title}.</b> {d.problem.text}
+        </div>
+      ) : null}
+      {note ? <div className="muted" style={{ fontSize: 14 }}>{note}</div> : null}
+      {!source ? (
+        <div className="muted" style={{ fontSize: 14 }}>
+          The console of this board cannot be read here. If it does not appear within a minute, press its RESET (EN) button.
+        </div>
+      ) : null}
+      <details>
+        <summary className="muted" style={{ fontSize: 14 }}>
+          The node&apos;s console ({watch.lines.length} lines{reading ? '' : ', no longer read'})
+        </summary>
+        <div className="log" style={{ height: 160 }} data-testid="node-console">
+          {watch.lines.join('\n')}
+        </div>
+      </details>
+      {source ? (
+        <button
+          className="btn sm"
+          style={{ alignSelf: 'flex-start' }}
+          onClick={() => void restartRef.current?.().catch((e) => setNote(`The node could not be restarted: ${errorMessage(e)}. Press its RESET (EN) button.`))}
+        >
+          <Icon name="refresh" />
+          Restart the node
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | null; onDone: () => void }) {
   const [step, setStep] = useState(0);
   const [ports, setPorts] = useState<SerialPort[] | null>(null);
@@ -821,13 +984,18 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
   const job = useLive((s) => (jobId ? (s.jobs[jobId] ?? null) : null));
   const nodes = useLive((s) => s.nodes);
   const [known] = useState(() => new Set(useLive.getState().nodes.filter((n) => !n.adopted).map((n) => n.device_id)));
-  const newNode = nodes.find((n) => !n.adopted && n.online && !known.has(n.device_id)) ?? null;
+  // The node's id as its console tells it (step 3): a board flashed before is known already, and
+  // one that was adopted comes back adopted.
+  const [consoleId, setConsoleId] = useState('');
+  const newNode = nodes.find((n) => !n.adopted && n.online && (!known.has(n.device_id) || n.device_id === consoleId)) ?? null;
+  const backAdopted = nodes.find((n) => n.adopted && n.online && n.device_id === consoleId) ?? null;
   const fw = info?.firmware.version;
   // Where the ESP32 is plugged in: the Pi (its agent flashes it), or the computer showing this page
   // (the browser flashes it with Web Serial, D54). Not offered on the touchscreen: that is the Pi.
   const onPi = ['localhost', '127.0.0.1'].includes(location.hostname);
   const [where, setWhere] = useState<'pi' | 'here'>('pi');
   const [local, setLocal] = useState<{ state: 'running' | 'done' | 'failed'; lines: string[]; pct: number; error?: string } | null>(null);
+  const [herePort, setHerePort] = useState<FlashedBoard | null>(null);
   const hereProblem = webSerialProblem();
   const httpsPort = useLive((s) => s.system?.https_port ?? null);
 
@@ -858,10 +1026,11 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
       setLocal({ state: 'running', lines: [], pct: 0 });
       setStep(1);
       try {
-        await flashFromBrowser('', {
+        const flashed = await flashFromBrowser('', {
           line: (t) => setLocal((l) => l && { ...l, lines: [...l.lines.slice(-300), t] }),
           percent: (pct) => setLocal((l) => l && { ...l, pct }),
         });
+        setHerePort(flashed);
         setLocal((l) => l && { ...l, state: 'done', pct: 100 });
       } catch (e) {
         if (e instanceof ApiError && e.code === 'admin_required') {
@@ -996,18 +1165,26 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
             ) : null}
           </>
         ) : null}
-        {phase === 2 ? (
+        {phase === 2 && backAdopted ? (
+          <>
+            <div className="note ok">
+              This board is <b>{backAdopted.name}</b>, adopted before: it is back online with the new firmware and keeps its settings.
+            </div>
+            <button className="btn pri" onClick={close}>
+              Close
+            </button>
+          </>
+        ) : phase === 2 ? (
           <>
             <p style={{ margin: 0 }}>
-              <b>3. Waiting</b> for the node to join the network…
+              <b>3. Joining</b> the network: what the node reports on its USB console. This usually takes less than a minute.
             </p>
-            <div className="bar ind">
-              <i />
-            </div>
-            <div className="muted" style={{ fontSize: 14 }}>
-              This usually takes less than a minute. If it does not appear, check that the node is powered and within reach of the tunnel network, then
-              press its reset button.
-            </div>
+            <JoinWatch
+              key={where === 'pi' ? `pi-${jobId}` : 'here'}
+              source={where === 'pi' ? { kind: 'pi', port } : herePort ? { kind: 'here', board: herePort } : null}
+              online={!!newNode}
+              onDevice={setConsoleId}
+            />
           </>
         ) : null}
         {phase === 3 && newNode ? (

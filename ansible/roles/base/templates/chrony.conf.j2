@@ -3,7 +3,8 @@
 {% for pool in wt_ntp_pools %}
 pool {{ pool }} iburst
 {% endfor %}
-# Serve time to the nodes on the access point, even when no internet source is
-# reachable (then the Pi's own clock, ranked low).
-allow {{ wt_ap_network }}
+# Serve time to the nodes, even when no internet source is reachable (then this machine's
+# own clock, ranked low): on the tunnel those on the access point; in a bench test those on
+# the network they were flashed for (any address: it is the owner's own network).
+allow{{ (' ' + wt_ap_network) if wt_profile == 'tunnel' else '' }}
 local stratum 10

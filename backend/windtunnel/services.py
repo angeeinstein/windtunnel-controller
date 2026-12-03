@@ -375,8 +375,11 @@ class Job:
     started: int = field(default_factory=now_us)
 
     def as_dict(self, log_tail: int = 200) -> dict:
+        # lines: how many the log has in all (events carry only the last ones), so a screen that
+        # reads every line (the Add node dialog) can tell which of them are new
         return {"id": self.id, "kind": self.kind, "title": self.title, "state": self.state, "progress": self.progress,
-                "log": self.log[-log_tail:], "result": self.result, "error": self.error, "started": self.started}
+                "log": self.log[-log_tail:], "lines": len(self.log), "result": self.result, "error": self.error,
+                "started": self.started}
 
 
 class Jobs:

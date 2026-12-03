@@ -16,10 +16,12 @@ runs in its own transient systemd unit (windtunnel-job-<id>), so it keeps runnin
 agent or the backend restart (an update restarts both). Their records and logs are kept in
 /var/lib/windtunnel-agent/jobs/.
 
-Python standard library only.
+Python standard library only (the console reader, below, runs in esptool's environment for
+pyserial).
 
   windtunnel_agent.py serve                    the service
   windtunnel_agent.py run-job <id>             one job (started by the agent via systemd-run)
+  windtunnel_agent.py monitor <port> <s> <0|1> a node's console for serial.monitor (its job)
   windtunnel_agent.py call <action> [<json>]   send one request to the running agent
 """
 
@@ -429,6 +431,16 @@ def prune_jobs():
 def run_job(job_id):
     """Entry point of the job process (in its transient unit)."""
     job = job_read(job_id)
+    # A stop (job.stop, or systemd stopping the unit) can come at any moment, also before the
+    # command has started: it is passed on to the command's process group once there is one.
+    running = {"process": None, "stop": False}
+
+    def on_term(*_):
+        running["stop"] = True
+        if running["process"]:
+            os.killpg(running["process"].pid, signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, on_term)
     job.update(pid=os.getpid(), started=time.time())
     job_write(job)
     env = {**os.environ, "TERM": "dumb", "LANG": "C.UTF-8", "HOME": "/root",
@@ -444,7 +456,9 @@ def run_job(job_id):
                 output.write(f"{error}\nFailed.\n".encode())
                 code = 127
             else:
-                signal.signal(signal.SIGTERM, lambda *_: os.killpg(process.pid, signal.SIGTERM))
+                running["process"] = process
+                if running["stop"]:
+                    os.killpg(process.pid, signal.SIGTERM)
                 code = process.wait()
                 output.write(("\nFinished.\n" if code == 0 else f"\nFailed (exit code {code}).\n").encode())
     finally:
@@ -1116,6 +1130,109 @@ def serial_flash(args):
     return {"job": job_id}
 
 
+@action("serial.monitor", required=("port",), optional=("seconds", "restart"))
+def serial_monitor(args):
+    """Reads the node's console after it was flashed, as a job (its log is the console), so the
+    Add node dialog can show how the node joins the network and say why when it does not. Ends
+    after `seconds`, or earlier with job.stop. restart: restart the board first, whatever it is."""
+    seconds = int_arg(args, "seconds", 10, 300, default=120)
+    # Just flashed, a board on the chip's own USB may still be away (it restarts): wait for it.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            port = known_port(args)
+            break
+        except Refused as error:
+            if error.code != "not_found" or time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+    restart = args.get("restart", False)
+    if not isinstance(restart, bool):
+        raise Refused("restart must be true or false")
+    found = next((p for p in serial_ports() if port in (p["port"], p["by_id"])), {})
+    usb_id = found.get("usb_id", "")
+    # Its stable name (/dev/serial/by-id/…) when it has one: a board that restarts may come back
+    # as another ttyACM number.
+    port = found.get("by_id") or port
+    # A board behind a USB-serial adapter is restarted, so its console starts from the top. One on
+    # the chip's own USB (Espressif's vendor id) leaves the bus when it restarts, and esptool has
+    # just restarted it: only when asked (it is read again once it is back).
+    reset = "1" if restart or not usb_id.startswith("303a:") else "0"
+    python = os.path.join(os.path.dirname(ESPTOOL), "python")  # esptool's environment has pyserial
+    argv = [python, os.path.abspath(__file__), "monitor", port, str(seconds), reset]
+    return {"job": job_start("serial-monitor", f"Read the node's console on {os.path.basename(port)}", argv)}
+
+
+@action("job.stop", required=("job",))
+def job_stop(args):
+    """Ends a running job early. Only reading a console: stopping a flash or an update halfway
+    would leave a node or the system half written."""
+    job = job_read(args["job"])
+    if job["kind"] != "serial-monitor":
+        raise Refused("only reading a node's console can be stopped", "refused")
+    # Just started: run-job writes its pid within a moment of being launched.
+    deadline = time.monotonic() + 5
+    while job_state(job) == "running" and not job_alive(job) and time.monotonic() < deadline:
+        time.sleep(0.1)
+        job = job_read(job["id"])
+    if job_state(job) == "running" and job_alive(job):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(job["pid"], signal.SIGTERM)  # run-job passes it on; the reader ends cleanly
+    return {"stopping": True}
+
+
+def monitor(port, seconds, reset):
+    """The console reader of serial.monitor (runs in esptool's environment for pyserial): prints
+    each line the node writes until the time is up or it is stopped. A port that goes away (a board
+    on its own USB restarting) is opened again when it comes back."""
+    import serial  # noqa: PLC0415 - only in esptool's environment, not in the agent's
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    end = time.monotonic() + float(seconds)
+    first = True
+    lost = False  # said once per time the board is gone
+    while time.monotonic() < end:
+        try:
+            con = serial.Serial()
+            con.port, con.baudrate, con.timeout = port, 115200, 0.5
+            # Both lines released, so the auto-reset circuit neither holds the board in reset
+            # nor in its download mode.
+            con.dtr = con.rts = False
+            con.open()
+        except (OSError, serial.SerialException):
+            time.sleep(0.5)
+            continue
+        with con:
+            if first:
+                print("Reading the node's console.", flush=True)
+                if reset == "1":
+                    with contextlib.suppress(OSError, serial.SerialException):
+                        con.rts = True  # EN low: the board restarts and its console starts from the top
+                        time.sleep(0.1)
+                        con.rts = False
+            first = False
+            rest = b""
+            while time.monotonic() < end:
+                try:
+                    data = con.read(512)
+                except (OSError, serial.SerialException):
+                    if not lost:
+                        print("The board left USB (it restarts); waiting for it.", flush=True)
+                    lost = True
+                    time.sleep(0.5)  # not at once: a port another program also reads fails again at once
+                    break
+                lost = False
+                *lines, rest = (rest + data).split(b"\n")
+                for line in lines:
+                    text = line.decode("utf-8", "replace").rstrip("\r")
+                    if text.strip():
+                        print(text, flush=True)
+                if len(rest) > 2000:  # no line break for a long time: show what came
+                    print(rest.decode("utf-8", "replace"), flush=True)
+                    rest = b""
+    return 0
+
+
 # -- Time and power --
 
 LOCAL_REFERENCE = "7F7F0101"  # chrony's own clock ("local stratum 10" for the nodes): not a real source
@@ -1286,6 +1403,8 @@ def main(argv):
             serve()
         case ["run-job", job_id]:
             return run_job(job_id)
+        case ["monitor", port, seconds, reset]:
+            return monitor(port, seconds, reset)
         case ["call", name]:
             print(json.dumps(call(name), indent=2))
         case ["call", name, arguments]:
