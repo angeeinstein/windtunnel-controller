@@ -935,13 +935,17 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
             raise RuntimeError(f"{e} Check the cable; if it still does not answer, hold BOOT while it connects.") from e
         chip = found["chip"]
         c.jobs.update(job, line=f"Found an {found['name']}.")
-        if chip not in fw.get("chips", {}):
+        if chip in fw.get("chips", {}):
+            prov = c.prov_path(job.id)
+            # Makes the provisioning image with a subprocess (1-2 s on the Pi): not on the event loop.
+            images = await asyncio.to_thread(c.flash_images, fw, chip, body.name, prov)
+        elif c.agent.simulated and not fw.get("version"):
+            prov, images = c.prov_path(job.id), []  # a demo without firmware: the simulated agent "flashes"
+        else:
             built = ", ".join(chip_name(k) for k in sorted(fw.get("chips", {})))
-            raise RuntimeError(f"There is no node firmware for the {found['name']}: firmware {fw.get('version')} is built "
-                               f"for {built}. Nodes need Wi-Fi, which the ESP32-H2 and P4 do not have.")
-        prov = c.prov_path(job.id)
-        # Makes the provisioning image with a subprocess (1-2 s on the Pi): not on the event loop.
-        images = await asyncio.to_thread(c.flash_images, fw, chip, body.name, prov)
+            no_wifi = " It has no Wi-Fi, which a node needs." if chip.startswith(("esp32h", "esp32p")) else ""
+            raise RuntimeError(f"The {found['name']} is not supported.{no_wifi} Node firmware {fw.get('version')} is built "
+                               f"for {built}.")
         try:
             res = await c.agent.call("serial.flash", {"port": body.port, "chip": chip, "images": images})
             code = await follow_agent_job(c.agent, res["job"], lambda line: c.jobs.update(job, line=line))

@@ -73,7 +73,9 @@ need it. Unknown `t` or `op` values are answered with
   "t": "hello", "proto": 1,
   "device_id": "wt-246f28aabbcc", "token": "…",
   "fw": { "version": "1.0.0", "build": "2027-01-10T12:00:00Z", "idf": "v5.3", "partition": "ota_0" },
-  "hw": { "chip": "esp32", "rev": 3, "flash_mb": 4, "board": "esp32-devkitc" },
+  "hw": { "chip": "esp32", "cores": 2, "rev": 3, "flash_mb": 4, "board": "esp32-devkitc",
+          "pins": { "input": [1, 2, 3, 4, …], "output": [0, 1, 2, …], "io": [0, 1, 2, …], "analog": [32, 33, 34, 35, 36, 39],
+                    "notes": [{ "pins": [0, 2, 5, 12, 15], "text": "is a strapping pin; …" }] } },
   "encodings": ["json", "cbor"],
   "catalog_hash": "sha256:…",
   "config_hash": "sha256:…",
@@ -81,6 +83,9 @@ need it. Unknown `t` or `op` values are answered with
   "time_synced": true
 }
 ```
+
+* `hw.chip` is the chip (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6`): updates send the build for it.
+* `hw.pins` (firmware 1.0.5 on) lists the GPIOs the chip allows for each pin role of the catalogue (`input`, `output`, `io`, `analog`) and remarks about some (`text` follows "GPIO <n> "). It is the node's own pin table (firmware `core/board.cpp`), so the setup screen offers exactly the pins a config may use. The server keeps the last one it got, for the screen while the node is offline.
 
 ### welcome
 

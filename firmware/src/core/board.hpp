@@ -70,4 +70,20 @@ std::string pin_list(PinSet s);
 // non-fatal remark (a strapping pin, the console) goes to *warning.
 std::string check_pin(const Chip& c, int gpio, PinRole role, std::string* warning);
 
+// What check_pin allows, for the node's setup screen (hello hw.pins): the pins
+// each role may use, and the remarks (a strapping pin, the console) with the
+// pins they are about. `text` follows "GPIO <n> ", as in the messages.
+struct PinNote {
+  std::vector<int> pins;
+  std::string text;
+};
+struct PinMap {
+  std::vector<int> allowed[4];  // by PinRole
+  std::vector<PinNote> notes;
+};
+PinMap pin_map(const Chip& c);
+// The same as JSON, as `hello` sends it in hw.pins:
+// {"input":[..],"output":[..],"io":[..],"analog":[..],"notes":[{"pins":[..],"text":".."}]}
+std::string pin_map_json(const Chip& c);
+
 }  // namespace wt::board

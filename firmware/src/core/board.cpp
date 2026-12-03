@@ -1,5 +1,7 @@
 #include "board.hpp"
 
+#include "json_fmt.hpp"
+
 #include <cstring>
 #include <initializer_list>
 
@@ -53,6 +55,10 @@ std::vector<Chip> build() {
       {
           {pins({0, 2, 5, 12, 15}), kAnyRole, kStrapping},
           {pins({1, 3}), kAnyRole, "is the USB serial console (UART0)"},
+          // Allowed (the tunnel's nodes use them on the WROOM-32), but not on every module.
+          {pins({16, 17}), kAnyRole,
+           "is wired inside WROVER and PICO modules (to their PSRAM or flash); it is fine on an "
+           "ESP32-WROOM-32"},
       }});
 
   // ESP32-S2 (WROOM / Saola-1). GPIO 46 is input-only, with a fixed weak
@@ -107,6 +113,9 @@ std::vector<Chip> build() {
       {
           {pins({0, 3, 45, 46}), kAnyRole, kStrapping},
           {pins({43, 44}), kAnyRole, kConsole},
+          {pins({47, 48}), kAnyRole,
+           "runs at 1.8 V on modules with 1.8 V octal flash or PSRAM (the \"V\" parts, e.g. R16V): "
+           "a 3.3 V device there can damage it"},
       }});
 
   // ESP32-C3 (MINI-1 / WROOM-02, DevKitM-1). GPIO 11 is the flash supply
@@ -256,6 +265,52 @@ std::string check_pin(const Chip& c, int g, PinRole role, std::string* warning) 
   if (warning)
     if (const PinRule* r = first_match(c.warnings, g, role)) *warning = gpio + " " + r->why;
   return "";
+}
+
+PinMap pin_map(const Chip& c) {
+  PinMap m;
+  for (const PinRule& r : c.warnings) m.notes.push_back({{}, r.why});
+  for (int g = 0; g < 64; ++g) {
+    if (!gpio_exists(c, g)) continue;
+    const PinRule* note = nullptr;
+    for (int i = 0; i < 4; ++i) {
+      PinRole role = PinRole(i);
+      if (!check_pin(c, g, role, nullptr).empty()) continue;
+      m.allowed[i].push_back(g);
+      if (!note) note = first_match(c.warnings, g, role);
+    }
+    if (note) m.notes[size_t(note - c.warnings.data())].pins.push_back(g);
+  }
+  std::vector<PinNote> used;
+  for (PinNote& n : m.notes)
+    if (!n.pins.empty()) used.push_back(std::move(n));
+  m.notes = std::move(used);
+  return m;
+}
+
+std::string pin_map_json(const Chip& c) {
+  PinMap m = pin_map(c);
+  auto list = [](std::string& o, const std::vector<int>& v) {
+    o += '[';
+    for (size_t i = 0; i < v.size(); ++i) o += (i ? "," : "") + std::to_string(v[i]);
+    o += ']';
+  };
+  std::string o = "{";
+  for (int i = 0; i < 4; ++i) {
+    o += i ? ",\"" : "\"";
+    o += role_name(PinRole(i));
+    o += "\":";
+    list(o, m.allowed[i]);
+  }
+  o += ",\"notes\":[";
+  for (size_t i = 0; i < m.notes.size(); ++i) {
+    o += i ? ",{\"pins\":" : "{\"pins\":";
+    list(o, m.notes[i].pins);
+    o += ",\"text\":";
+    json::append_string(o, m.notes[i].text);
+    o += '}';
+  }
+  return o + "]}";
 }
 
 }  // namespace wt::board

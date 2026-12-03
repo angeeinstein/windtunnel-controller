@@ -1061,7 +1061,11 @@ def serial_detect(args):
     """Which chip is on the port (esptool connects, reads its MAC and resets it): the backend
     picks that chip's firmware build."""
     port = known_port(args)
-    code, output = run([ESPTOOL, "--chip", "auto", "--port", port, "--baud", "115200", "read-mac"], timeout=40)
+    # No reset afterwards: a chip on its own USB port (S2, and the USB-Serial-JTAG of S3/C3/C5/C6)
+    # leaves the bus while it resets, and the flash that follows would find no port. It stays in
+    # its loader instead; the flash resets it when done.
+    code, output = run([ESPTOOL, "--chip", "auto", "--port", port, "--baud", "115200", "--after", "no-reset", "read-mac"],
+                       timeout=40)
     found = re.search(r"Connected to (ESP[0-9A-Za-z-]+) on ", output)
     if not found:
         last = output.strip().splitlines()[-1] if output.strip() else f"esptool exited with {code}"
@@ -1095,7 +1099,8 @@ def serial_flash(args):
     tries = [baud] + ([115200] if baud != 115200 else [])
     script = "\n".join([
         "for b in " + " ".join(str(b) for b in tries) + "; do",
-        "  " + shlex.join([ESPTOOL, "--chip", chip, "--port", port, "--baud", "BAUD", "erase-region", "0x9000", "0x6000"]).replace("BAUD", '"$b"')
+        "  " + shlex.join([ESPTOOL, "--chip", chip, "--port", port, "--baud", "BAUD", "--after", "no-reset",
+                     "erase-region", "0x9000", "0x6000"]).replace("BAUD", '"$b"')
         + " && " + shlex.join([ESPTOOL, "--chip", chip, "--port", port, "--baud", "BAUD", "write-flash", *pairs]).replace("BAUD", '"$b"')
         + " && exit 0",
         '  echo "Flashing at $b baud did not work."',

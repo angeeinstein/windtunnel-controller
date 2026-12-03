@@ -599,7 +599,9 @@ def test_firmware_follows_the_pinned_version(tmp_path: Path):
         (fw / ver).mkdir(parents=True)
         (fw / ver / "esp32-firmware.bin").write_bytes(ver.encode())
         (fw / ver / "manifest.json").write_text(json.dumps({"version": ver, "chips": {"esp32": {
-            "images": [{"role": "app", "file": "esp32-firmware.bin", "offset": "0x20000"}],
+            "images": [{"role": "bootloader", "file": "esp32-firmware.bin", "offset": "0x1000"},
+                       {"role": "partition-table", "file": "esp32-firmware.bin", "offset": "0x8000"},
+                       {"role": "app", "file": "esp32-firmware.bin", "offset": "0x20000"}],
             "app": {"file": "esp32-firmware.bin", "size": 5, "sha256": "ab"},
             "partitions": [{"label": "prov", "offset": "0x3a0000"}]}}}))
     newest = Core(Settings(mode="hardware", data_dir=tmp_path, firmware_dir=fw), start_sim=False).firmware_info()
@@ -620,9 +622,10 @@ def test_flashing_detects_the_chip_and_flashes_its_build(client, tmp_path: Path)
     d.mkdir(parents=True)
     chips = {}
     for chip, boot in (("esp32", "0x1000"), ("esp32s3", "0x0")):
-        for part in ("bootloader", "firmware"):
+        for part in ("bootloader", "partitions", "firmware"):
             (d / f"{chip}-{part}.bin").write_bytes(b"x")
         chips[chip] = {"images": [{"role": "bootloader", "file": f"{chip}-bootloader.bin", "offset": boot},
+                                  {"role": "partition-table", "file": f"{chip}-partitions.bin", "offset": "0x8000"},
                                   {"role": "app", "file": f"{chip}-firmware.bin", "offset": "0x20000"}],
                        "app": {"file": f"{chip}-firmware.bin", "size": 1, "sha256": "ab"},
                        "partitions": [{"label": "prov", "offset": "0x3a0000"}]}
@@ -660,11 +663,11 @@ def test_flashing_detects_the_chip_and_flashes_its_build(client, tmp_path: Path)
     j = run()
     flash = [a for n, a in calls if n == "serial.flash"]
     assert flash and flash[0]["chip"] == "esp32s3", (j, calls)
-    assert [i["offset"] for i in flash[0]["images"]] == [0x0, 0x20000]
+    assert [i["offset"] for i in flash[0]["images"]] == [0x0, 0x8000, 0x20000]
     calls.clear()
     detected = {"chip": "esp32h2", "name": "ESP32-H2"}
     j = run()
-    assert j["state"] == "failed" and "no node firmware for the ESP32-H2" in str(j), j
+    assert j["state"] == "failed" and "ESP32-H2 is not supported. It has no Wi-Fi" in str(j), j
     assert not [n for n, _ in calls if n == "serial.flash"]
     assert client.get("/api/nodes").json()["firmware"]["chips"] == ["esp32", "esp32s3"]
 
@@ -1132,3 +1135,21 @@ def test_a_template_for_classic_esp32_pins_is_refused_for_another_chip(tmp_path)
     with pytest.raises(NodeError, match="ESP32-S3. Start from Empty"):
         asyncio.run(hub.adopt(did, "Pitot", "pitot"))
     assert not hub.node_rows().get(did)
+
+
+def test_a_nodes_hardware_report_is_cleaned_before_use():
+    """hw comes from the device (a device that is not our firmware may send anything): only a
+    known chip name and a well-formed pin list get through; anything else is None, so the node
+    list, the adopt check and the setup screen cannot fail on it (fresh-context review)."""
+    from windtunnel.nodes import _clean_hello
+
+    # the shape of hw.pins (firmware board::pin_map_json)
+    PINS_EXAMPLE = {"input": [4, 34], "output": [4], "io": [4], "analog": [34], "notes": [{"pins": [4], "text": "is a strapping pin"}]}
+
+    good = _clean_hello({"fw": {}, "hw": {"chip": "esp32s3", "pins": PINS_EXAMPLE, "board": "x"}})["hw"]
+    assert good == {"chip": "esp32s3", "pins": PINS_EXAMPLE}
+    for hw in ("esp32", {"chip": 5}, {"chip": "esp8266"}, {"chip": "esp32; x"}, None, []):
+        assert _clean_hello({"fw": {}, "hw": hw})["hw"] == {"chip": None, "pins": None}, hw
+    for pins in ({"input": [1]}, {**PINS_EXAMPLE, "io": [64]}, {**PINS_EXAMPLE, "analog": [True]},
+                 {**PINS_EXAMPLE, "notes": [{"pins": [1], "text": 3}]}, "x"):
+        assert _clean_hello({"fw": {}, "hw": {"chip": "esp32", "pins": pins}})["hw"]["pins"] is None, pins

@@ -23,8 +23,9 @@ namespace {
 // the stored config names is released at boot, before anything else, so a
 // servo stops pulsing and an output goes off until a component takes the pin
 // again (and stays off in safe mode, or when the stored config is invalid).
-// The status LED's pin is left alone: the LED took it over already
-// (status::init), and keeps it unless a component claims it.
+// The status LED took its pin over already (status::init): when the stored
+// config names that pin too, the LED lets go of it first (a colour LED is
+// darkened), so the LED's blinking never drives what a component wired there.
 void release_config_pins(const cJSON* cfg) {
   const cJSON* comps = cJSON_GetObjectItemCaseSensitive(cfg, "components");
   const cJSON* c;
@@ -33,7 +34,9 @@ void release_config_pins(const cJSON* cfg) {
     cJSON_ArrayForEach(pin, cJSON_GetObjectItemCaseSensitive(c, "pins")) {
       if (!cJSON_IsNumber(pin)) continue;
       int gpio = int(pin->valuedouble);
-      if (GPIO_IS_VALID_GPIO(gpio) && gpio != status::led_gpio()) release_pin(gpio);
+      if (!GPIO_IS_VALID_GPIO(gpio)) continue;
+      if (gpio == status::led_gpio()) status::led_claimed_by_config(true);
+      release_pin(gpio);
     }
   }
 }

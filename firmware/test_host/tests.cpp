@@ -1,8 +1,10 @@
+#include <algorithm>
 // Host unit tests for src/core. Plain C++17, no test framework.
 //
 //   ./build/tests               run all tests
 //   ./build/tests --hash F      print the config_hash of the JSON file F
 //   ./build/tests --catalog     print the driver catalogue JSON and its hash
+//   ./build/tests --pins CHIP   print the pins CHIP allows per role (hello hw.pins)
 
 #include <cmath>
 #include <cstdio>
@@ -152,6 +154,28 @@ static std::string pin_error(const char* chip_name, int gpio, board::PinRole rol
 
 static bool contains(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
 
+static void test_pin_map() {
+  // What the setup screen offers is exactly what check_pin allows.
+  for (const board::Chip& c : board::chips()) {
+    board::PinMap m = board::pin_map(c);
+    for (int i = 0; i < 4; ++i)
+      for (int g = 0; g < 64; ++g) {
+        bool listed = std::find(m.allowed[i].begin(), m.allowed[i].end(), g) != m.allowed[i].end();
+        CHECK_EQ(listed, board::gpio_exists(c, g) && board::check_pin(c, g, board::PinRole(i), nullptr).empty());
+      }
+  }
+  board::PinMap e = board::pin_map(*board::find_chip("esp32"));
+  const auto& out = e.allowed[int(board::PinRole::Output)];
+  const auto& analog = e.allowed[int(board::PinRole::Analog)];
+  CHECK(std::find(out.begin(), out.end(), 34) == out.end());
+  CHECK(std::find(out.begin(), out.end(), 6) == out.end());
+  CHECK((analog == std::vector<int>{32, 33, 34, 35, 36, 39}));
+  bool strapping = false;
+  for (const board::PinNote& n : e.notes)
+    if (contains(n.text, "strapping")) strapping = std::find(n.pins.begin(), n.pins.end(), 15) != n.pins.end();
+  CHECK(strapping);
+}
+
 static void test_board() {
   using board::PinRole;
   std::string w;
@@ -215,6 +239,9 @@ static void test_board() {
   CHECK(pin_error("esp32s3", 46, PinRole::Output, &w).empty());
   CHECK(contains(w, "strapping"));
   CHECK(pin_error("esp32s3", 48, PinRole::Output, &w).empty());
+  CHECK(contains(w, "1.8 V"));
+  w.clear();
+  CHECK(pin_error("esp32s3", 40, PinRole::Output, &w).empty());
   CHECK(w.empty());
   CHECK(pin_error("esp32s3", 43, PinRole::Output, &w).empty());
   CHECK(contains(w, "console"));
@@ -441,7 +468,9 @@ static void test_config_errors() {
   ValidationResult hx = one(R"({"id":"x","driver":"hx711","pins":{"dout":34,"sck":4}})");
   CHECK(hx.ok());
   CHECK(has_issue(hx.warnings, "x", "pins.dout", "pull-up"));
-  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4}})").warnings, "x", "pins.dout") == false);
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":18,"sck":4}})").warnings, "x", "pins.dout") == false);
+  // GPIO 16/17: fine on the WROOM-32 (the tunnel's nodes), wired inside WROVER and PICO: a warning
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4}})").warnings, "x", "pins.dout", "WROVER"));
   CHECK(has_issue(one(R"({"id":"x","driver":"adc","pins":{"pin":25}})").errors, "x", "pins.pin", "ADC1"));
   CHECK(has_issue(one(R"({"id":"x","driver":"adc","pins":{"pin":37}})").errors, "x", "pins.pin", "not brought out"));
   // Strapping pins that a connected device could hold at the wrong level while the node starts
@@ -988,6 +1017,12 @@ int main(int argc, char** argv) {
     std::printf("%s\n", json::canonical_hash(j.p).c_str());
     return 0;
   }
+  if (argc == 3 && std::strcmp(argv[1], "--pins") == 0) {
+    const board::Chip* c = board::find_chip(argv[2]);
+    if (!c) return 2;
+    std::printf("%s\n", board::pin_map_json(*c).c_str());
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "--catalog") == 0) {
     std::printf("%s\n%s\n", catalog_json().c_str(), catalog_hash().c_str());
     return 0;
@@ -997,7 +1032,7 @@ int main(int argc, char** argv) {
     void (*fn)();
   } tests[] = {
       {"sha256", test_sha256},           {"json_fmt", test_json_fmt},
-      {"canonical", test_canonical},     {"board", test_board},
+      {"canonical", test_canonical},     {"board", test_board},     {"pin_map", test_pin_map},
       {"catalog", test_catalog},         {"config_valid", test_config_valid},
       {"config_errors", test_config_errors}, {"config_chips", test_config_chips},
       {"config_equal", test_config_equal},

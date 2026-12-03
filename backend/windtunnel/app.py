@@ -56,17 +56,23 @@ def _secret(settings: Settings, db: Database, name: str, make: Callable[[], str]
     return val
 
 
-def _chip_build(folder: Path, build: dict) -> dict | None:
-    """One chip's build from manifest.json, or None when a file is missing or it has no `prov`
-    partition (the provisioning image needs its place)."""
-    app = build["app"]
-    prov = next((p for p in build.get("partitions", []) if p.get("label") == "prov"), None)
-    images = [{"offset": int(i["offset"], 0) if isinstance(i["offset"], str) else int(i["offset"]), "file": str(i["file"])}
-              for i in build["images"]]
-    if not prov or not all((folder / i["file"]).is_file() for i in images) or not (folder / app["file"]).is_file():
+def _chip_build(folder: Path, build: Any) -> dict | None:
+    """One chip's build from manifest.json, or None when it is malformed, a file is missing, an
+    image a first flash needs is not there, or it has no `prov` partition (the provisioning
+    image's place): that chip is left out, the others are used."""
+    def offset(v: Any) -> int:
+        return int(v, 0) if isinstance(v, str) else int(v)
+    try:
+        app = build["app"]
+        prov = next((p for p in build.get("partitions", []) if p.get("label") == "prov"), None)
+        images = [{"offset": offset(i["offset"]), "file": str(i["file"]), "role": i.get("role")} for i in build["images"]]
+        if (not prov or {"bootloader", "partition-table", "app"} - {i["role"] for i in images}
+                or not all((folder / i["file"]).is_file() for i in images) or not (folder / app["file"]).is_file()):
+            return None
+        return {"app": str(app["file"]), "size": int(app["size"]), "sha256": str(app["sha256"]),
+                "images": [{"offset": i["offset"], "file": i["file"]} for i in images], "prov_offset": offset(prov["offset"])}
+    except (KeyError, TypeError, ValueError, AttributeError):
         return None
-    return {"app": str(app["file"]), "size": int(app["size"]), "sha256": str(app["sha256"]), "images": images,
-            "prov_offset": int(prov["offset"], 0) if isinstance(prov["offset"], str) else int(prov["offset"])}
 
 
 class Core:

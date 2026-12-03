@@ -100,6 +100,9 @@ void add_identity(cJSON* o) {
   cJSON_AddNumberToObject(hw, "rev", info.revision / 100);
   cJSON_AddNumberToObject(hw, "flash_mb", flash / (1024 * 1024));
   cJSON_AddStringToObject(hw, "board", CONFIG_WT_BOARD_NAME);
+  // The pins this chip allows per role, for the setup screen (the same rules
+  // the config check uses: core/board.cpp).
+  cJSON_AddItemToObject(hw, "pins", cJSON_Parse(board::pin_map_json(chip()).c_str()));
   cJSON_AddStringToObject(o, "reset_reason", reset_reason());
 }
 

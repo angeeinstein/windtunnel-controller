@@ -102,6 +102,16 @@ export interface NodeComponent {
   status: string;
 }
 
+/** What a node's chip allows (firmware core/board.cpp, hello hw.pins): the GPIOs each pin role may
+    use, and remarks ("is a strapping pin; …") with the pins they are about. */
+export interface PinMap {
+  input: number[];
+  output: number[];
+  io: number[];
+  analog: number[];
+  notes: { pins: number[]; text: string }[];
+}
+
 export interface NodeSummary {
   device_id: string;
   name: string;
@@ -110,8 +120,10 @@ export interface NodeSummary {
   adopted: boolean;
   online: boolean;
   fw: string | null;
-  /** the chip the node reports while it is online (esp32, esp32s3, …) */
+  /** the chip the node reported when it last connected (esp32, esp32s3, …) */
   chip?: string | null;
+  /** the pins its chip allows per role, and remarks about some (firmware 1.0.5 on; null before) */
+  pins?: PinMap | null;
   ip?: string | null;
   rssi?: number | null;
   uptime_s?: number | null;

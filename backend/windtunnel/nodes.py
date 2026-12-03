@@ -169,8 +169,43 @@ def _clean_hello(hello: dict) -> dict:
     out["fw"] = hello["fw"] if isinstance(hello.get("fw"), dict) else {}
     for k in ("catalog_hash", "config_hash"):
         out[k] = hello[k] if isinstance(hello.get(k), str) else None
-    out["hw"] = hello["hw"] if isinstance(hello.get("hw"), (str, dict)) else None
+    out["hw"] = _clean_hw(hello.get("hw"))
     out["simulated"] = hello.get("simulated") is True
+    return out
+
+
+CHIP = re.compile(r"^esp32[a-z0-9]{0,4}$")
+PIN_ROLES = ("input", "output", "io", "analog")
+
+
+def _clean_hw(hw: Any) -> dict:
+    """The node's hardware as the server uses it: its chip ("esp32s3") and the pins it allows per
+    role with their remarks (hw.pins, firmware 1.0.5 on), each None when missing or malformed."""
+    hw = hw if isinstance(hw, dict) else {}
+    chip = hw.get("chip") if isinstance(hw.get("chip"), str) and CHIP.match(hw["chip"]) else None
+    return {"chip": chip, "pins": _clean_pins(hw.get("pins"))}
+
+
+def _clean_pins(p: Any) -> dict | None:
+    def gpios(v: Any) -> list[int] | None:
+        ok = isinstance(v, list) and len(v) <= 64 and all(isinstance(g, int) and not isinstance(g, bool) and 0 <= g < 64 for g in v)
+        return list(v) if ok else None
+    if not isinstance(p, dict):
+        return None
+    out: dict[str, Any] = {}
+    for role in PIN_ROLES:
+        out[role] = gpios(p.get(role))
+        if out[role] is None:
+            return None
+    notes = p.get("notes", [])
+    if not isinstance(notes, list) or len(notes) > 16:
+        return None
+    out["notes"] = []
+    for n in notes:
+        pins = gpios(n.get("pins")) if isinstance(n, dict) else None
+        if pins is None or not isinstance(n.get("text"), str) or len(n["text"]) > 200:
+            return None
+        out["notes"].append({"pins": pins, "text": n["text"]})
     return out
 
 
@@ -253,7 +288,7 @@ class NodeHub:
             if did not in rows:
                 out.append({"device_id": did, "name": "New node", "alias": None, "adopted": False,
                             "online": did in self.sessions, "fw": (p.get("fw") or {}).get("version"),
-                            "chip": (p.get("hw") or {}).get("chip"),
+                            "chip": (p.get("hw") or {}).get("chip"), "pins": (p.get("hw") or {}).get("pins"),
                             "simulated": bool(p.get("simulated")), "components": [], "state": {}})
         return out
 
@@ -271,7 +306,8 @@ class NodeHub:
         return {
             "device_id": did, "name": r["name"], "alias": r["alias"], "template": r.get("template"),
             "adopted": True, "online": s is not None, "fw": (s.hello.get("fw", {}).get("version") if s else r.get("fw")),
-            "chip": (s.hello.get("hw") or {}).get("chip") if s else None,
+            # what the node said when it last connected (kept in the database while it is offline)
+            **{k: ((s.hello if s else r.get("info") or {}).get("hw") or {}).get(k) for k in ("chip", "pins")},
             "ip": (s.ws.client.host if s and s.ws.client else None), "rssi": st.get("rssi"),
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
             # the node crashed (firmware 1.0.2) or browned out (1.0.3) repeatedly and started without
@@ -343,8 +379,10 @@ class NodeHub:
         if row:
             if row["config"] and config_hash(row["config"]) != hello.get("config_hash"):
                 welcome["config"] = row["config"]
-            self.db.execute("UPDATE nodes SET last_seen=?, fw=?, catalog_hash=? WHERE device_id=?",
-                            (now_us(), hello["fw"].get("version"), hello.get("catalog_hash"), did))
+            # Its hardware is kept, so the setup screen knows its chip and pins while it is offline.
+            self.db.execute("UPDATE nodes SET last_seen=?, fw=?, catalog_hash=?, info=? WHERE device_id=?",
+                            (now_us(), hello["fw"].get("version"), hello.get("catalog_hash"),
+                             json.dumps({"hw": hello["hw"]}), did))
             self._define_channels(did)
         else:
             self.pending_nodes[did] = {k: hello.get(k) for k in ("fw", "hw", "catalog_hash", "simulated")}
@@ -579,10 +617,10 @@ class NodeHub:
         # The alias is chosen only now, with no await before the insert: two adoptions at the same
         # time must not both take "pitot" (their channels and recorded data would mix).
         alias = self._unique_alias(tpl["alias"])
-        self.db.execute("INSERT INTO nodes(device_id,name,alias,template,adopted_at,config,config_hash,catalog_hash,last_seen,fw) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        self.db.execute("INSERT INTO nodes(device_id,name,alias,template,adopted_at,config,config_hash,catalog_hash,last_seen,fw,info) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (device_id, name, alias, template, now_us(), json.dumps(cfg), config_hash(cfg),
-                         hello.get("catalog_hash"), now_us(), hello["fw"].get("version")))
+                         hello.get("catalog_hash"), now_us(), hello["fw"].get("version"), json.dumps({"hw": hello.get("hw") or {}})))
         self.pending_nodes.pop(device_id, None)
         self.db.event("node.adopted", {"device_id": device_id, "name": name, "template": template})
         current = self.sessions.get(device_id)  # the node may have reconnected while it answered

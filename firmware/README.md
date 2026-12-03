@@ -31,7 +31,11 @@ table ([`src/core/board.cpp`](src/core/board.cpp)), its
 Not supported: the ESP32-H2 and P4 (no WiFi) and the ESP32-C2 (too little
 memory). The ESP32-S3-DevKitC-1 has its RGB LED on GPIO 38 from board version
 1.1 on and on GPIO 48 before; set 48 in menuconfig for a v1.0 board. The C5
-always uses 2.4 GHz WiFi only (the tunnel's access point is 2.4 GHz).
+always uses 2.4 GHz WiFi only (the tunnel's access point is 2.4 GHz). The
+bootloader needs ESP32-C5 revision v1.0 or later and ESP32-C3 v0.3 or later:
+early engineering samples of the C5 DevKit do not start. On the ESP32-S2 the
+ADC's millivolt values need the calibration stored in the chip; a chip without
+it reports its `mv` samples as invalid.
 
 ## Build
 
@@ -498,9 +502,9 @@ all boards with that chip.
 
 | Chip | Refused (any use) | Refused as input (boot mode) | Refused as input/io (flash voltage) | Input-only | Warnings: strapping / console |
 |---|---|---|---|---|---|
-| ESP32 | 6–11 (flash), 37, 38 (not on WROOM-32) | 0 | 12 | 34–39 (no pulls) | 0, 2, 5, 12, 15 / 1, 3 |
+| ESP32 | 6–11 (flash), 37, 38 (not on WROOM-32) | 0 | 12 | 34–39 (no pulls) | 0, 2, 5, 12, 15 / 1, 3; 16, 17 (wired inside WROVER and PICO modules) |
 | ESP32-S2 | 27–32 (flash), 26 (PSRAM on WROVER) | 0 | 45 | 46 (no pulls) | 0, 45, 46 / 43, 44; 19, 20 (USB) |
-| ESP32-S3 | 26–32 (flash, PSRAM), 33–37 (octal PSRAM or flash on N8R8, N16R8 and similar), 19, 20 (USB) | 0 | 45 | – | 0, 3, 45, 46 / 43, 44 |
+| ESP32-S3 | 26–32 (flash, PSRAM), 33–37 (octal PSRAM or flash on N8R8, N16R8 and similar), 19, 20 (USB) | 0 | 45 | – | 0, 3, 45, 46 / 43, 44; 47, 48 (1.8 V on the "V" modules) |
 | ESP32-C3 | 11 (flash supply), 12–17 (flash), 18, 19 (USB) | 9 | – | – | 2, 8, 9 / 20, 21 |
 | ESP32-C5 | 15–22 (flash, PSRAM), 13, 14 (USB) | 28 | – | – | 2, 3, 7, 25–28 / 11, 12 |
 | ESP32-C6 | 24–30 (flash), 12, 13 (USB) | 9 | – | – | 4, 5, 8, 9, 15 / 16, 17 |
@@ -514,7 +518,13 @@ logs through; a device on them would cut it. `analog` pins must be on ADC1
 (ADC2, where the chip has one, does not work while WiFi is on).
 
 The tunnel's existing node templates use ESP32 pins; they are for ESP32
-nodes.
+nodes. GPIO 16 and 17 of the classic ESP32 are only a warning, not refused:
+the tunnel's nodes (WROOM-32) use them, while WROVER modules and PICO boards
+wire them to PSRAM or flash.
+
+`hello` reports what this table allows (`hw.pins`: the GPIOs each role may
+use, and the remarks with their pins), so the setup screen offers exactly
+those pins for the node's chip.
 
 ### Catalogue
 

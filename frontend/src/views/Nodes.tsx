@@ -2,7 +2,7 @@
    restart, firmware update, Add node over USB (serial port → flash → new node → adopt). */
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '../api/client';
-import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, SerialPort } from '../api/models';
+import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, PinMap, SerialPort } from '../api/models';
 import { chipName, dur, fmt } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -12,13 +12,13 @@ import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
-/** ESP32 strapping pins: they work, but are better avoided in new wiring. */
-const STRAPPING = [0, 2, 5, 12, 15];
-const GPIOS = [0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39];
-/** GPIO 34–39 can only read: no output driver, no pull resistors. */
-const inputOnly = (g: number) => g >= 34 && g <= 39;
-/** The pins with an ADC1 channel (ADC2 does not work while WiFi is on). */
-const ADC1 = [32, 33, 34, 35, 36, 37, 38, 39];
+type PinRole = 'input' | 'output' | 'io' | 'analog';
+const ROLE_TEXT: Record<PinRole, string> = { input: 'an input', output: 'an output', io: 'an input and output pin', analog: 'an analog input' };
+/** The pins a role may use on the node's chip (the node's own list: hw.pins). */
+const allowed = (pins: PinMap, role: string): number[] => pins[(role in ROLE_TEXT ? role : 'io') as PinRole];
+/** A short form of a remark: "strapping pin", "serial console", "wired inside WROVER and PICO modules". */
+const shortNote = (text: string) => text.split(/[;:(]/)[0].replace(/^is (a |an |the )?/, '').trim();
+const noteOf = (pins: PinMap | null | undefined, g: number) => pins?.notes.find((n) => n.pins.includes(g));
 
 /** A parameter that holds an I²C address (shown in hex, as datasheets write it). */
 const isAddress = (name: string) => /(^|_)addr(ess)?$/.test(name);
@@ -50,15 +50,19 @@ const paramsText = (c: NodeComponent) =>
   Object.entries(c.params ?? {})
     .map(([k, v]) => paramText(k, v))
     .join(' · ') || '—';
-const strapNote = (c: { pins?: Record<string, number> }) => {
-  const s = Object.values(c.pins ?? {}).filter((p) => STRAPPING.includes(p));
-  return s.length ? `GPIO${s.join(', GPIO')} ${s.length > 1 ? 'are strapping pins' : 'is a strapping pin'}` : '';
-};
+/** The node's remarks about the pins a component uses ("GPIO 15 is a strapping pin; …"); short:
+    "GPIO 15: strapping pin", for the node's card. */
+const pinNotes = (c: { pins?: Record<string, number> }, pins: PinMap | null | undefined, short = false): string[] =>
+  (pins?.notes ?? []).flatMap((n) => {
+    const used = [...new Set(Object.values(c.pins ?? {}).filter((g) => n.pins.includes(g)))];
+    if (!used.length) return [];
+    return [short ? `GPIO ${used.join(', ')}: ${shortNote(n.text)}` : `GPIO ${used.join(', ')} ${n.text}`];
+  });
 
 /** What the node would refuse in this configuration, found while editing: keyed by
     "<component index>.pins.<pin>" or "<component index>.params.<param>". The pin rules are the
-    firmware's (core/board.cpp check_pin, core/config.cpp); the server does not check pins. */
-function configProblems(comps: EditComp[], cat: (d: string) => DriverDesc | undefined): Map<string, string> {
+    firmware's for the node's chip, as the node reports them (pins); the server does not check pins. */
+function configProblems(comps: EditComp[], cat: (d: string) => DriverDesc | undefined, pins: PinMap | null | undefined, chip: string): Map<string, string> {
   const out = new Map<string, string>();
   const users = new Map<number, string[]>(); // GPIO → the pins that use it ("bus SDA")
   comps.forEach((c, i) => {
@@ -67,8 +71,8 @@ function configProblems(comps: EditComp[], cat: (d: string) => DriverDesc | unde
       const g = c.pins[p.name];
       if (g === undefined) continue;
       const key = `${i}.pins.${p.name}`;
-      if ((p.role === 'output' || p.role === 'io') && inputOnly(g)) out.set(key, `GPIO ${g} is input-only (GPIO 34–39) and cannot be an output.`);
-      else if (p.role === 'analog' && !ADC1.includes(g)) out.set(key, `GPIO ${g} has no ADC1 channel: use GPIO 32–39.`);
+      if (pins && !allowed(pins, p.role).includes(g))
+        out.set(key, `GPIO ${g} cannot be ${ROLE_TEXT[p.role as PinRole] ?? 'used for this'} on the ${chip}: choose one from the list.`);
       users.set(g, [...(users.get(g) ?? []), key]);
     }
     for (const p of desc?.params ?? []) {
@@ -275,7 +279,9 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
                       <td className="num">{pinsText(c)}</td>
                       <td>
                         {paramsText(c)}
-                        {strapNote(c) ? <div style={{ color: 'var(--warn)', fontSize: 13 }}>{strapNote(c)}</div> : null}
+                        {pinNotes(c, n.pins, true).length ? (
+                          <div style={{ color: 'var(--warn)', fontSize: 13 }}>{pinNotes(c, n.pins, true).join(' · ')}</div>
+                        ) : null}
                       </td>
                       <td className="muted" style={{ fontSize: 14 }}>
                         {c.channels.map((ch) => {
@@ -467,7 +473,8 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
       }),
     'danger');
 
-  const problems = drivers ? configProblems(comps, cat) : new Map<string, string>();
+  const chip = n.chip ? chipName(n.chip) : 'node';
+  const problems = drivers ? configProblems(comps, cat, n.pins, chip) : new Map<string, string>();
   const dismiss = useDismiss(close);
   const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || !!newId;
   return (
@@ -507,7 +514,7 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
         {drivers
           ? comps.map((c, i) => {
               const desc = cat(c.driver);
-              const note = strapNote(c);
+              const notes = pinNotes(c, n.pins);
               return (
                 <div key={i} className="panel" style={{ boxShadow: 'none' }}>
                   <div className="ph">
@@ -530,19 +537,36 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
                       return (
                         <div className={`field ${bad ? 'bad' : ''}`} key={`pin-${p.name}`}>
                           <label className="label">{p.name.toUpperCase()} pin</label>
-                          <select
-                            value={c.pins[p.name] ?? ''}
-                            aria-invalid={!!bad}
-                            onChange={(e) => upd(i, (x) => ({ ...x, pins: { ...x.pins, [p.name]: Number(e.target.value) } }))}
-                          >
-                            {c.pins[p.name] === undefined ? <option value="">—</option> : null}
-                            {GPIOS.map((g) => (
-                              <option key={g} value={g}>
-                                {g}
-                                {inputOnly(g) ? ' (input only)' : STRAPPING.includes(g) ? ' (strapping)' : ''}
-                              </option>
-                            ))}
-                          </select>
+                          {n.pins ? (
+                            <select
+                              value={c.pins[p.name] ?? ''}
+                              aria-invalid={!!bad}
+                              onChange={(e) => upd(i, (x) => ({ ...x, pins: { ...x.pins, [p.name]: Number(e.target.value) } }))}
+                            >
+                              {c.pins[p.name] === undefined ? <option value="">—</option> : null}
+                              {[...new Set([...allowed(n.pins, p.role), ...(c.pins[p.name] === undefined ? [] : [c.pins[p.name]])])]
+                                .sort((a, b) => a - b)
+                                .map((g) => {
+                                  const nt = noteOf(n.pins, g);
+                                  return (
+                                    <option key={g} value={g}>
+                                      {g}
+                                      {nt ? ` (${shortNote(nt.text)})` : ''}
+                                    </option>
+                                  );
+                                })}
+                            </select>
+                          ) : (
+                            // Firmware before 1.0.5 does not list its chip's pins: any number, the node checks it.
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min={0}
+                              max={63}
+                              value={c.pins[p.name] ?? ''}
+                              onChange={(e) => upd(i, (x) => ({ ...x, pins: { ...x.pins, [p.name]: Number(e.target.value) } }))}
+                            />
+                          )}
                           {bad ? <span className="hint err-text">{bad}</span> : null}
                         </div>
                       );
@@ -571,9 +595,11 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
                         onChange={(v) => upd(i, (x) => ({ ...x, params: { ...x.params, [p.name]: v } }))}
                       />
                     ))}
-                    {note ? (
+                    {notes.length ? (
                       <div className="note warn" style={{ gridColumn: '1/-1', fontSize: 14 }}>
-                        {note}: works, but avoid it in new wiring.
+                        {notes.map((t) => (
+                          <div key={t}>{t}.</div>
+                        ))}
                       </div>
                     ) : null}
                   </div>
@@ -721,7 +747,8 @@ function AddressField({ label, value, problem, onChange }: { label: string; valu
 // ---------------------------------------------------------------- adopt / add
 function AdoptForm({ deviceId, info, onAdopted }: { deviceId: string; info: NodesResponse | null; onAdopted: (name: string) => void }) {
   // Only the templates whose pins exist on this node's chip (the tunnel's are for classic ESP32 boards).
-  const chip = info?.nodes.find((x) => x.device_id === deviceId)?.chip;
+  // From the live list: a node flashed just now was not there when this dialog opened.
+  const chip = useLive((s) => s.nodes.find((x) => x.device_id === deviceId)?.chip);
   const tpls = Object.entries(info?.templates ?? {}).filter(([, t]) => !t.chips || !chip || t.chips.includes(chip));
   const [name, setName] = useState('');
   const [tpl, setTpl] = useState(tpls.find(([k]) => k === 'empty')?.[0] ?? tpls[0]?.[0] ?? 'empty');

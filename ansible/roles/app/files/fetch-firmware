@@ -113,7 +113,13 @@ def main(argv):
         if not isinstance(chips, dict) or not chips:
             print("not downloaded: manifest.json lists no chips")
             return 3
-        images = [i for build in chips.values() if isinstance(build, dict) for i in build.get("images", [])]
+        images = []
+        for chip, build in chips.items():
+            roles = {i.get("role") for i in build.get("images", []) if isinstance(i, dict)} if isinstance(build, dict) else set()
+            if {"bootloader", "partition-table", "app"} - roles:
+                print(f"not downloaded: manifest.json has no complete build for {chip}")
+                return 3
+            images += build["images"]
         for image in images:
             path = os.path.join(partial, str(image.get("file", "")))
             if not MEMBER.match(str(image.get("file", ""))) or not os.path.isfile(path):
