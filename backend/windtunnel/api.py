@@ -1033,7 +1033,9 @@ async def repair(c: Core = Depends(core)) -> dict:
 
 @router.get("/system/network")
 async def network(request: Request, c: Core = Depends(core)) -> dict:
-    """Access point, internet uplink and connected nodes. The AP passphrase only for the admin."""
+    """Access point, internet uplink and connected nodes. The AP passphrase only for the admin.
+    `bench`: the network the nodes join instead of the access point (config.toml [nodes], a
+    bench test), or null."""
     agent_ap = await _agent(c, "ap.get")
     ap = {k: v for k, v in agent_ap.items() if k != "psk"}
     ap["address"] = AP_ADDRESS
@@ -1044,7 +1046,10 @@ async def network(request: Request, c: Core = Depends(core)) -> dict:
         saved = (await c.agent.call("uplink.list", {"scan": False})).get("saved", [])
     except AgentError:
         saved = []
-    return {"ap": ap, "uplink": up, "saved": saved, "clients": [n for n in c.hub.summary() if n["online"]]}
+    ssid, _, server = c.node_network()
+    bench = {"ssid": ssid, "server": server} if c.settings.nodes.wifi_ssid else None
+    return {"ap": ap, "uplink": up, "saved": saved, "bench": bench,
+            "clients": [n for n in c.hub.summary() if n["online"]]}
 
 
 class ApBody(Body):
@@ -1057,6 +1062,9 @@ class ApBody(Body):
 async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
     """Change the AP. The agent reverts it after `revert_in` s unless confirmed; nodes commit new
     credentials as soon as they reconnect, so before that revert they are given the old ones back."""
+    if c.settings.nodes.wifi_ssid:  # a bench test: the nodes are on another network, which this would cut them off
+        raise fail(409, "bench_network", f"The nodes use the Wi-Fi “{c.settings.nodes.wifi_ssid}” set in "
+                                         "config/local.yml, not the tunnel network. Change it there, then flash them again.")
     old = await _agent(c, "ap.get")
     old_ssid, old_psk = str(old.get("ssid", "")), str(old.get("psk", ""))
     # Nodes reconnect as soon as they get new credentials: only tell them about a real change.

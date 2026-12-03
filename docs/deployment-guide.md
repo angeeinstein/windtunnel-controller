@@ -168,26 +168,31 @@ adoption, configuration, live sensor values, the balance calibration and updates
 air, all as on the tunnel. The fan stays simulated. What only the Pi can show (its access
 point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
 
-1. **Pass the ESP32's USB port into the container** (Proxmox VE 8.2 or newer): on the
-   Proxmox host plug the ESP32 in and look up its stable name with
-   `ls /dev/serial/by-id/`. Then Container → Resources → Add → **Device Passthrough**:
-   that path, access mode `0666` (an unprivileged container needs it to open the port).
-   In the container's config file this is a line like
-   `dev0: /dev/serial/by-id/usb-Silicon_Labs_CP2102_…-if00-port0,mode=0666`. Restart
-   the container. Each ESP32 has its own name; pass each one you flash, or the one at a
-   time that is plugged in.
-2. **In the container**, in `~/windtunnel-controller/config/local.yml` (or
+1. **In the container**, in `~/windtunnel-controller/config/local.yml` (or
    `/root/windtunnel-controller/config/local.yml`):
    ```yaml
-   wt_demo_real_nodes: true     # flashing over USB with esptool, no simulated nodes
-   wt_node_wifi_ssid: "YourWiFi"        # the network the nodes join (WPA2)
+   wt_demo_real_nodes: true     # no simulated nodes; flashing over USB with esptool
+   wt_node_wifi_ssid: "YourWiFi"        # your home Wi-Fi: the network the nodes join (WPA2, 2.4 GHz)
    wt_node_wifi_psk: "its passphrase"   # stored in /etc/windtunnel/secrets, not in the config
    wt_node_server: "192.168.1.50"       # the container's address (./windtunnel info)
    ```
-   Then `./windtunnel apply`. Give the container a fixed address (a DHCP reservation),
-   since the nodes keep the address they were flashed with. The network must let Wi-Fi
-   clients reach the container on port 80 (no client isolation on that Wi-Fi).
+   Then `./windtunnel apply`. These are written into each node when it is flashed; the
+   tunnel's own access point is not involved. Give the container a fixed address (a DHCP
+   reservation), since the nodes keep the address they were flashed with. The network must
+   let Wi-Fi clients reach the container on port 80 (no client isolation on that Wi-Fi).
+2. **Connect the ESP32**, one of two ways:
+   * **To your laptop (simplest):** open `https://<container address>` in Chrome or Edge
+     (accept the certificate warning once), Nodes → Add node → *Plugged into this computer*.
+   * **To the Proxmox host** (Proxmox VE 8.2 or newer): look up its stable name with
+     `ls /dev/serial/by-id/`. Then Container → Resources → Add → **Device Passthrough**:
+     that path, access mode `0666` (an unprivileged container needs it to open the port).
+     In the container's config file this is a line like
+     `dev0: /dev/serial/by-id/usb-Silicon_Labs_CP2102_…-if00-port0,mode=0666`. Restart
+     the container. Each ESP32 has its own name; pass each one you flash, or the one at a
+     time that is plugged in. Then Nodes → Add node → *Plugged into the Pi*.
 3. **Flash and adopt** on the Nodes screen as on the tunnel. The PIN is `1234`.
+   System → *Node network* shows the Wi-Fi and server the nodes get; the tunnel network
+   and the internet uplink only exist on the Pi, so there is nothing to set there.
 
 Time: a container cannot serve network time, so the nodes run on the coarse time the
 server sends when they connect (fine for a bench test; their samples are less exactly
