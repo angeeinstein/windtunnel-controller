@@ -130,6 +130,8 @@ export class BrowserConsole {
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private stopped = false;
   private rest = '';
+  /** The ports this page could use when the board left USB (null while it is there). */
+  private before: Set<SerialPort> | null = null;
 
   constructor(
     port: SerialPort,
@@ -170,12 +172,22 @@ export class BrowserConsole {
       await this.port.close().catch(() => undefined);
       // Only a board on the chip's own USB comes back as a new port after restarting, and only
       // once its old port is gone: a port that is just busy is opened again, never another board.
+      // It must be a port that appeared after this board left (another board of the same model
+      // this page may also use was there before), and the only one: otherwise keep waiting.
       const ports = await navigator.serial.getPorts();
       if (this.info.usbVendorId === ESPRESSIF_USB && !ports.includes(this.port)) {
-        const again = ports.find(
-          (q) => !q.readable && q.getInfo().usbVendorId === this.info.usbVendorId && q.getInfo().usbProductId === this.info.usbProductId,
+        this.before ??= new Set(ports);
+        const fresh = ports.filter(
+          (q) =>
+            !this.before?.has(q) &&
+            !q.readable &&
+            q.getInfo().usbVendorId === this.info.usbVendorId &&
+            q.getInfo().usbProductId === this.info.usbProductId,
         );
-        if (again) this.port = again;
+        if (fresh.length === 1) {
+          this.port = fresh[0];
+          this.before = null;
+        }
       }
       return false;
     }
