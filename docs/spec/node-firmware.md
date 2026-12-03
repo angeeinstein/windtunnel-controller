@@ -99,7 +99,7 @@ These ship with the backend and are applied at adoption. Pins are taken from
 the legacy firmware.
 
 * **Pitot node:**
-  * `i2c_bus` (SDA 16, SCL 5, 400 kHz);
+  * `i2c_bus` (SDA 16, SCL 5, 100 kHz: the ESP32's internal pull-ups are weak and the SDP811 has none, so faster edges are marginal on a cable);
   * `sdp8xx` at address 0x26 on that bus.
 
   Note: GPIO5 is a strapping pin. It works here, but new wiring should avoid it.
@@ -123,9 +123,8 @@ over plain HTTP is allowed (`CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP`, local AP only).
 ## Onboarding a new node
 
 1. In the UI, **Nodes → Add node**.
-2. **Flash.** Either path writes the bootloader, partition table, app image and a **provisioning NVS image**. The backend generates that image with `esp-idf-nvs-partition-gen`; it holds the AP credentials, server host and node token.
-   * **ESP32 plugged into the Pi** (the primary path): the backend lists the serial ports, detects the chip and flashes it with `esptool`. This works from any browser, including the touchscreen.
-   * **ESP32 plugged into a laptop**: the browser flashes it through Web Serial (`esptool-js`). It needs a Chromium-based browser and a secure context (`localhost`/HTTPS). This is a secondary path.
+2. **Flash.** It writes the bootloader, partition table, app image and a **provisioning NVS image**. The backend generates that image with `esp-idf-nvs-partition-gen`; it holds the AP credentials, server host and node token.
+   The ESP32 is plugged into the Pi: the backend lists the serial ports, detects the chip and flashes it with `esptool` (first clearing the node's settings area, at a lower speed if the fast one fails). This works from any browser, including the touchscreen. Flashing from a laptop through Web Serial (D28) is not built.
 3. The node boots, joins the AP, connects and sends `hello`. It appears as a **new node**.
 4. The admin adopts it: they give it a name and choose a template (pitot, force balance, empty), or build a config in the generic form editor that is generated from the catalogue.
 5. From now on, firmware updates and config changes go over the air.

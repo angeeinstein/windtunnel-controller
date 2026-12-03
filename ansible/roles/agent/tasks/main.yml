@@ -41,6 +41,19 @@
   notify: Reload the udev rules
   when: wt_profile == 'tunnel'
 
+# BRLTTY (braille displays) claims some USB serial chips, the CP2102 of many ESP32 boards
+# among them, and the node's port then disappears before it can be flashed. A file of the
+# same name here replaces its rule; the braille display support itself stays installed.
+- name: Keep BRLTTY away from the nodes' USB serial ports
+  ansible.builtin.copy:
+    dest: /etc/udev/rules.d/85-brltty.rules
+    content: |
+      # Managed by the wind tunnel controller (ansible/roles/agent): replaces BRLTTY's rule,
+      # which would claim the USB serial port of a node plugged in to be flashed.
+    mode: "0644"
+  notify: Reload the udev rules
+  when: wt_profile == 'tunnel'
+
 - name: Create the agent's directory
   ansible.builtin.file:
     path: /opt/windtunnel/agent

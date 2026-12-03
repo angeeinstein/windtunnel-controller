@@ -21,6 +21,7 @@ from a complete review of:
 | [Deployment guide](deployment-guide.md) | Installing on the Pi and as a demo in a Proxmox LXC, updating, rolling back, troubleshooting. |
 | [Specs](spec/README.md) | Rewrite specifications: network and time, node protocol, node firmware, modularity principle (backend and frontend to follow). |
 | [07 — Status and on-site checklist](07-status.md) | What is built and tested, what to check on the tunnel at the first install. |
+| [On-site sheet](on-site.md) | One page for the first install: the order of steps in about an hour, what to check when something fails, the logs. |
 | [08 — Ideas and open questions](08-ideas.md) | Improvements and decisions to discuss, collected by the December review. |
 | [06 — Decisions log](06-decisions.md) | Decisions taken for the rewrite (stack, safety level, auth, data, AoA), established facts and what is still open. |
 | [Hardware: fan drive](hardware/drive-controller.md) | Summary of the INVENT A 1207 SM DC drive manual (setpoint input, modes, protection), with the [scanned PDF](hardware/drive-controller-manual-INVENT-A1207SM.pdf). |
