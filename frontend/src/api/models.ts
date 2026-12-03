@@ -361,6 +361,8 @@ export interface DriverDesc {
 export interface NodesResponse {
   nodes: NodeSummary[];
   firmware: Firmware;
+  /** the Wi-Fi newly flashed nodes join: the access point's, or the owner's in a bench test */
+  network: { ssid: string; bench: boolean };
   /** chips: the chips whose pins the template uses (the tunnel's are classic ESP32); null for any */
   templates: Record<string, { title: string; chips?: string[] | null }>;
 }

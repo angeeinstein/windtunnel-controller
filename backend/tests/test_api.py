@@ -330,6 +330,7 @@ def test_bench_test_shows_the_nodes_network_and_keeps_the_ap_away_from_them(tmp_
                  nodes=NodeNetConfig(wifi_ssid="HomeWiFi", server="192.168.1.50"))
     with TestClient(create_app(s, start_sim=False)) as client:
         assert client.get("/api/system/network").json()["bench"] == {"ssid": "HomeWiFi", "server": "192.168.1.50"}
+        assert client.get("/api/nodes").json()["network"] == {"ssid": "HomeWiFi", "bench": True}
         client.post("/api/auth/unlock", json={"pin": "1234"})
         r = client.put("/api/system/ap", json={"ssid": "wt2", "psk": "new-passphrase", "channel": 6})
         assert r.status_code == 409 and r.json()["error"]["code"] == "bench_network"

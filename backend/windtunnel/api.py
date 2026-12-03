@@ -783,7 +783,9 @@ async def _node(coro: Any) -> Any:
 
 @router.get("/nodes")
 def nodes(c: Core = Depends(core)) -> dict:
+    # network: the Wi-Fi newly flashed nodes join (the access point's, or a bench test's)
     return {"nodes": c.hub.summary(), "firmware": c.firmware_summary(),
+            "network": {"ssid": c.node_network()[0], "bench": bool(c.settings.nodes.wifi_ssid)},
             "templates": {k: {"title": v["title"], "chips": v.get("chips")} for k, v in TEMPLATES.items()}}
 
 

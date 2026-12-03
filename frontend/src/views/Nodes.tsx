@@ -120,8 +120,9 @@ export function NodesView() {
         <div>
           <h1>Nodes</h1>
           <p>
-            ESP32 sensor and actuator nodes on the tunnel network <span className="mono">windtunnel</span>. All run the same firmware; what each one does is set by
-            its configuration.
+            ESP32 sensor and actuator nodes on {info?.network.bench ? 'the Wi-Fi' : 'the tunnel network'}{' '}
+            <span className="mono">{info?.network.ssid ?? '…'}</span>
+            {info?.network.bench ? ' (a bench test)' : ''}. All run the same firmware; what each one does is set by its configuration.
           </p>
         </div>
         <span className="sp" />
