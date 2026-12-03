@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from array import array
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -31,6 +32,11 @@ VALID = (St.OK, St.SIMULATED)
 
 def is_valid(st: int) -> bool:
     return st in VALID
+
+
+# Colours (CSS tokens, frontend styles/global.css) for channels without one of their own: formulas
+# and raw node values. color="auto" takes the least used of them, so channels plotted together differ.
+PALETTE = tuple(f"--c{i}" for i in range(1, 6))
 
 
 @dataclass
@@ -216,6 +222,12 @@ class ChannelStore:
     # --- channel registry -------------------------------------------------
     def define(self, ch: Channel, capacity_s: int | None = None, rate_hz: int | None = None) -> Channel:
         existing = self.channels.get(ch.key)
+        if ch.color == "auto":  # a colour from PALETTE: the one it has, or the least used
+            if existing and existing.color in PALETTE:
+                ch.color = existing.color
+            else:
+                used = Counter(c.color for c in self.channels.values() if c.color in PALETTE)
+                ch.color = min(PALETTE, key=lambda p: (used[p], PALETTE.index(p)))
         if existing:
             before = existing.meta()
             existing.label, existing.unit, existing.digits = ch.label, ch.unit, ch.digits

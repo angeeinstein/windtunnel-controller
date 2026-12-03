@@ -560,7 +560,7 @@ class NodeHub:
                     key=key, label=f"{row['name']} · {comp['id']}.{ch['name']}", unit=unit,
                     digits=0 if unit == "counts" else 3, kind="node", group="Raw",
                     origin={"node": device_id, "component": comp["id"], "channel": ch["name"], "driver": comp["driver"]},
-                    max_age_ms=max_age_ms(rate, batch_ms), color="--faint",
+                    max_age_ms=max_age_ms(rate, batch_ms), color="auto",
                     description=f"{d.get('title', comp['driver'])} on node {row['name']}"), rate_hz=max(math.ceil(rate), 10))
 
     # --- commands --------------------------------------------------------------------------

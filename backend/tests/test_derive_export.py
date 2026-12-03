@@ -435,3 +435,17 @@ def test_the_file_system_of_a_mountpoint_itself_is_found(monkeypatch, tmp_path):
     assert export.fs_type(Path("/run/windtunnel/usb/STICK")) == "vfat"
     assert export.fs_type(Path("/run/windtunnel/usb/STICK/data")) == "vfat"
     assert export.fs_type(Path("/run/windtunnel/usb")) == "ext4"
+
+
+def test_channels_without_a_colour_of_their_own_get_different_ones():
+    """Formulas and raw node values are plotted together: each gets its own colour from the palette
+    (they were all one grey), and keeps it when it is defined again (a formula edited)."""
+    from windtunnel.channels import PALETTE, Channel, ChannelStore
+
+    store = ChannelStore()
+    first = [store.define(Channel(k, k, color="auto")).color for k in ("cl", "cd", "cm", "ld")]
+    assert len(set(first)) == 4 and set(first) <= set(PALETTE)
+    assert store.define(Channel("cd", "C_D edited", color="auto")).color == first[1]
+    more = [store.define(Channel(f"n{i}", "n", color="auto")).color for i in range(4)]
+    assert set(first) | set(more) == set(PALETTE)  # all five used before any is used twice
+    assert store.define(Channel("q", "q", color="--q")).color == "--q"
