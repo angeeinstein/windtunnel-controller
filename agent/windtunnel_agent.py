@@ -1135,12 +1135,25 @@ def serial_monitor(args):
     """Reads the node's console after it was flashed, as a job (its log is the console), so the
     Add node dialog can show how the node joins the network and say why when it does not. Ends
     after `seconds`, or earlier with job.stop. restart: restart the board first, whatever it is."""
-    port = known_port(args)
     seconds = int_arg(args, "seconds", 10, 300, default=120)
+    # Just flashed, a board on the chip's own USB may still be away (it restarts): wait for it.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            port = known_port(args)
+            break
+        except Refused as error:
+            if error.code != "not_found" or time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
     restart = args.get("restart", False)
     if not isinstance(restart, bool):
         raise Refused("restart must be true or false")
-    usb_id = next((p.get("usb_id", "") for p in serial_ports() if port in (p["port"], p["by_id"])), "")
+    found = next((p for p in serial_ports() if port in (p["port"], p["by_id"])), {})
+    usb_id = found.get("usb_id", "")
+    # Its stable name (/dev/serial/by-id/…) when it has one: a board that restarts may come back
+    # as another ttyACM number.
+    port = found.get("by_id") or port
     # A board behind a USB-serial adapter is restarted, so its console starts from the top. One on
     # the chip's own USB (Espressif's vendor id) leaves the bus when it restarts, and esptool has
     # just restarted it: only when asked (it is read again once it is back).

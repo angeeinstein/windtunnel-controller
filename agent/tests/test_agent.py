@@ -404,6 +404,27 @@ class JobTest(AgentTest):
         self.assertNotEqual(status["state"], "running")
         self.assertLess(time.time() - started, 15)
 
+    def test_serial_monitor_waits_for_a_port_that_is_coming_back(self):
+        """Right after a flash a board on its own USB may be away for a moment (Codex P2): the
+        request waits for it instead of refusing, and reads it by its stable by-id name."""
+        port = "/dev/ttyACM0"
+        by_id = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_30:30:F9:19:F3:DC-if00"
+        seen = {"calls": 0}
+
+        def ports():
+            seen["calls"] += 1
+            return [] if seen["calls"] < 3 else [{"port": port, "by_id": by_id, "description": "x", "usb_id": "303a:1001"}]
+
+        started = []
+        with mock.patch.object(agent, "serial_ports", ports), mock.patch.object(agent, "ESPTOOL", sys.executable), \
+             mock.patch.object(agent, "job_start", lambda kind, title, argv: started.append(argv) or "20260101-000000-serial-monitor-abcd"):
+            reply = self.request("serial.monitor", {"port": port})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(started[0][-3:], [by_id, "120", "0"])
+        with mock.patch.object(agent, "serial_ports", lambda: []), mock.patch.object(agent, "ESPTOOL", sys.executable), \
+             mock.patch.object(agent.time, "monotonic", side_effect=[0.0, 0.0, 100.0, 100.0]):
+            self.assertEqual(self.request("serial.monitor", {"port": port})["code"], "not_found")
+
     def test_only_reading_a_console_can_be_stopped(self):
         job_id = agent.job_start("serial-flash", "Flash", [sys.executable, "-c", "pass"])
         self.wait_for_job(job_id)
