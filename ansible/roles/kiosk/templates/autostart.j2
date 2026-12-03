@@ -9,4 +9,6 @@ squeekboard &
 # The UI's own keyboard ("app", D49) or none: no desktop keyboard.
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
 {% endif %}
-/opt/windtunnel/bin/kiosk '{{ wt_kiosk_url }}{{ '&' if '?' in wt_kiosk_url else '?' }}keyboard={{ wt_kiosk_keyboard }}&layout={{ wt_kiosk_keyboard_layout }}'{{ ' system-keyboard' if wt_kiosk_keyboard == 'system' else '' }} &
+{# The keyboard settings go into the query, before a #screen the URL may name. #}
+{% set kiosk_base, kiosk_hash, kiosk_screen = wt_kiosk_url.partition('#') %}
+/opt/windtunnel/bin/kiosk '{{ kiosk_base }}{{ '&' if '?' in kiosk_base else '?' }}keyboard={{ wt_kiosk_keyboard }}&layout={{ wt_kiosk_keyboard_layout }}{{ kiosk_hash }}{{ kiosk_screen }}'{{ ' system-keyboard' if wt_kiosk_keyboard == 'system' else '' }} &
