@@ -425,15 +425,20 @@ class Core:
         # Under the lock until the reading has ended: a second stop or a new start waits for it,
         # so nothing finds the port or the agent's one job still taken.
         async with self.console_lock:
-            jid, self.console_job = self.console_job, None
-            if not jid:
-                return
-            with contextlib.suppress(AgentError):
-                await self.agent.call("job.stop", {"job": jid})
-                for _ in range(40):  # it ends within a read (0.5 s); the port is free once it has
-                    if (await self.agent.call("job.status", {"job": jid})).get("state") != "running":
-                        break
-                    await asyncio.sleep(0.25)
+            await self.stop_console_locked()
+
+    async def stop_console_locked(self) -> None:
+        """stop_console with console_lock already held (a new reading replaces the one before it
+        in one step, so two starts at once cannot both find the agent free)."""
+        jid, self.console_job = self.console_job, None
+        if not jid:
+            return
+        with contextlib.suppress(AgentError):
+            await self.agent.call("job.stop", {"job": jid})
+            for _ in range(40):  # it ends within a read (0.5 s); the port is free once it has
+                if (await self.agent.call("job.status", {"job": jid})).get("state") != "running":
+                    break
+                await asyncio.sleep(0.25)
 
     def cancel_node_restore(self) -> None:
         if self.ap_restore_task:

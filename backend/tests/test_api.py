@@ -431,6 +431,50 @@ def test_overlapping_console_stops_wait_for_the_reading_to_end(client):
     assert order == [("first", True), ("second", True)], order
 
 
+def test_two_console_starts_at_once_replace_each_other(client):
+    """Two restarts at once: each new reading ends the one before it in the same step, so the
+    agent (one job at a time) never sees two (Codex P2)."""
+    import time as _t
+
+    from windtunnel.system import AgentError
+
+    c = client.app.state.core
+    running: set = set()
+    refused: list = []
+    n = {"i": 0}
+
+    async def fake_call(action, args=None, timeout=30.0):
+        if action == "serial.monitor":
+            await asyncio.sleep(0.2)
+            if running:
+                refused.append(args)
+                raise AgentError("busy")
+            n["i"] += 1
+            running.add(f"m{n['i']}")
+            return {"job": f"m{n['i']}"}
+        if action == "job.stop":
+            running.discard(args["job"])
+            return {"stopping": True}
+        if action == "job.status":
+            return {"state": "running" if args["job"] in running else "done", "exit": 0}
+        if action == "job.log":
+            return {"text": "", "offset": 0}
+        return {}
+
+    c.agent.call = fake_call
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    a = client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0", "restart": True}).json()
+    b = client.post("/api/nodes/console", json={"port": "/dev/ttyUSB0", "restart": True}).json()
+    for _ in range(50):
+        if c.console_job and len(running) == 1 and n["i"] == 2:
+            break
+        _t.sleep(0.1)
+    assert not refused, refused
+    assert n["i"] == 2 and running == {c.console_job}, (running, c.console_job)
+    client.post("/api/nodes/console/stop")
+    assert not running and a["id"] != b["id"]
+
+
 def test_update_check_has_the_agents_shape(client):
     client.post("/api/auth/unlock", json={"pin": "1234"})
     r = client.post("/api/system/update/check").json()

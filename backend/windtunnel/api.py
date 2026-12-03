@@ -996,10 +996,12 @@ async def node_console(body: ConsoleBody, c: Core = Depends(core)) -> dict:
     console: the Add node dialog shows from it how the node joins the network, and why not. Ends
     after two minutes, or with POST /nodes/console/stop. restart: restart the board first (the
     dialog's Restart the node; a board behind a USB-serial adapter is restarted anyway)."""
-    await c.stop_console()
 
     async def run(job: Any) -> dict:
-        async with c.console_lock:  # a stop meanwhile waits for this, then ends the reading
+        # One step under the lock: end the reading before this one, start this one. A stop or
+        # another start meanwhile waits for it.
+        async with c.console_lock:
+            await c.stop_console_locked()
             res = await c.agent.call("serial.monitor", {"port": body.port, "seconds": 120, "restart": body.restart})
             c.console_job = res["job"]
         try:
