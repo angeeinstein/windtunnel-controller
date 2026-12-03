@@ -403,7 +403,24 @@ def test_airfoils_become_models_on_upgrade(tmp_path):
     assert _json.loads(rows["1"]["shape"]) == {"kind": "naca", "code": "2412"}
     assert _json.loads(rows["2"]["shape"]) == {"kind": "naca", "code": "23015"}
     assert _json.loads(rows["3"]["shape"]) == {} and _json.loads(rows["4"]["shape"]) == {}
-    assert db.get_setting("constants") == {"model_tag": "1", "aoa": 5.0}
+    assert db.get_setting("constants") == {"model_tag": "1", "aoa": 5.0, "shape": {"kind": "naca", "code": "2412"}}
+
+
+def test_own_model_keeps_its_section_on_upgrade(tmp_path):
+    """A model with its own values (no library number) gets the section its NACA name gives."""
+    import json as _json
+    import sqlite3
+
+    from windtunnel.db import SCHEMA, Database
+
+    path = tmp_path / "windtunnel.db"
+    conn = sqlite3.connect(path)
+    for i, script in enumerate(SCHEMA[:3], start=1):
+        conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
+    conn.execute("INSERT INTO settings(key,value) VALUES('constants',?)", (_json.dumps({"model": "NACA 4415", "airfoil": ""}),))
+    conn.commit()
+    conn.close()
+    assert Database(path).get_setting("constants") == {"model": "NACA 4415", "model_tag": "", "shape": {"kind": "naca", "code": "4415"}}
 
 
 def test_demo_start_never_calibrates_a_real_balance(tmp_path):

@@ -257,8 +257,12 @@ function Editor({ close, o }: { close: Close; o: EditorOpts }) {
   const save = () => {
     if (!a.name.trim()) return setErr(air ? 'Give the model a name, for example NACA 2412.' : 'Give the model a name.');
     if (o.mode === 'own') {
-      const { tag: _tag, note: _note, name, ...dims } = bodyOf(a);
-      void setConstants({ ...dims, model: name, shape: (dims.shape ?? undefined) as SectionShape | undefined } as Partial<Constants>, 'Saved').then((ok) => ok && close());
+      // Only the dimensions this kind of model has (an airfoil has no entered area, another model
+      // no span or rod position).
+      const dims = air
+        ? { chord: a.chord, span: a.span, pivot: a.pivot, ...('kind' in a.shape ? { shape: a.shape } : {}) }
+        : { chord: a.chord, area: a.area, ref_offset: a.ref_offset };
+      void setConstants({ model: a.name.trim(), kind: a.kind, ...dims } as Partial<Constants>, 'Saved').then((ok) => ok && close());
       return;
     }
     saveModel(o.mode === 'edit' ? o.id : null, a).then(

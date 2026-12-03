@@ -67,6 +67,19 @@ SCHEMA = [
           AND NOT ltrim(substr(name, 5)) GLOB '[0-9][0-9][0-9][0-9][0-9]*';
     UPDATE settings SET value = json_set(json_remove(value, '$.airfoil'), '$.model_tag', json_extract(value, '$.airfoil'))
         WHERE key = 'constants' AND json_type(value, '$.airfoil') IS NOT NULL;
+    -- The model in the tunnel keeps its section: the library entry's, or for its own values, the
+    -- one its name gives (before, drawings took the section from the name).
+    UPDATE settings SET value = json_set(value, '$.shape', json((SELECT shape FROM models WHERE tag = json_extract(settings.value, '$.model_tag'))))
+        WHERE key = 'constants' AND json_valid(value) AND json_type(value) = 'object'
+          AND EXISTS (SELECT 1 FROM models WHERE tag = json_extract(settings.value, '$.model_tag'));
+    UPDATE settings SET value = json_set(value, '$.shape', json_object('kind', 'naca', 'code',
+            substr(ltrim(substr(json_extract(value, '$.model'), 5)), 1,
+                   CASE WHEN ltrim(substr(json_extract(value, '$.model'), 5)) GLOB '[0-9][0-9][0-9][0-9][0-9]*' THEN 5 ELSE 4 END)))
+        WHERE key = 'constants' AND json_valid(value) AND json_type(value) = 'object'
+          AND json_type(value, '$.shape') IS NULL
+          AND upper(json_extract(value, '$.model')) GLOB 'NACA*'
+          AND ltrim(substr(json_extract(value, '$.model'), 5)) GLOB '[0-9][0-9][0-9][0-9]*'
+          AND NOT ltrim(substr(json_extract(value, '$.model'), 5)) GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]*';
     """,
 ]
 
