@@ -123,8 +123,9 @@ how to fix it, and keeps running its stored config (no fallback AP in v1).
 `WT_DEV_PSK`, `WT_DEV_SERVER`, `WT_DEV_TOKEN`. They are used only when the
 `prov` partition has no SSID, are empty by default and end up only in the
 git-ignored `sdkconfig.esp32dev`. Never put real credentials in
-`sdkconfig.defaults`. The same menu sets the status LED GPIO (default 2, the
-DevKitC's blue LED) and the board name reported in `hello`.
+`sdkconfig.defaults`. The same menu sets the status LED GPIO (default 2: the
+blue LED of many DevKitC-style clone boards; Espressif's own DevKitC has none,
+so wire one with a resistor to GND) and the board name reported in `hello`.
 
 ## Source layout
 
@@ -142,7 +143,7 @@ src/drivers/        driver interface, registry and one file per driver
 test_host/          host unit tests
 ```
 
-Tasks: WiFi/lwIP/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
+Tasks: WiFi/lwIP (pinned to core 0)/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
 events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
 (polled drivers) and `actuate` (100 Hz) on core 1. All long-running tasks are
 watched by the task watchdog: a task that hangs restarts the node (reset
@@ -241,7 +242,7 @@ As in the spec, with these details:
 | `component.error` | `{"component", "msg"}`, sent when a component goes from ok to error (recovery shows in `state`) |
 | `actuator.failsafe` | `{"component", "action": "hold\|value\|disable", "reason": "timeout\|link_down", "value"?}` |
 | `ota.progress` | `{"state": "start\|download\|verify\|done\|error", "bytes", "size", "pct", "msg"?}` |
-| `log` | `{"level": "error\|warn\|info\|debug\|verbose", "tag", "msg", "dropped"?}` (max 10/s; `dropped` counts lines lost since the last one) |
+| `log` | `{"level": "error\|warn\|info\|debug", "tag", "msg", "dropped"?}` (max 10/s; `dropped` counts lines lost since the last one) |
 
 Events are only sent during a session (after `welcome`); others are dropped.
 `config.applied` follows a config in `welcome`, and also a `config.set` that
@@ -292,9 +293,13 @@ are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
   letters/digits/`_` (no `.` or `-`: channels are `<node>.<id>.<channel>`, and formulas refer to them by name);
   unknown pins, params and `uses` keys are errors; unknown other fields are
   warnings; `version`, if given, must equal the driver's version; pins must
-  exist on the ESP32 (0–19, 21–23, 25–27, 32–39), `analog` pins must be on
-  ADC1 (32–39); duplicate I²C address on one bus; at most 2 `i2c_bus` and 8
-  `servo_pwm`. Warnings: strapping pins (0, 2, 5, 12, 15), console pins (1,
+  exist on the ESP32-WROOM-32 module (0–19, 21–23, 25–27, 32–36, 39; 37 and
+  38 have no pin on it), `analog` pins must be on ADC1 (32–36, 39); GPIO 0 is
+  refused as an `input` pin (a device holding it low at reset starts the
+  ESP32 in download mode) and GPIO 12 as an `input` or `io` pin (a device or
+  pull-up holding it high at reset selects 1.8 V for the flash, and the node
+  does not start); duplicate I²C address on one bus; at most 2 `i2c_bus` and 8
+  `servo_pwm`. Warnings: other uses of the strapping pins (0, 2, 5, 12, 15), console pins (1,
   3), the status LED pin (the LED is then switched off), an actuator without
   `failsafe` (default `{"timeout_ms": 1000, "action": "hold"}`), HX711 `dout`
   on GPIO 34–39 (no internal pull-up: fit an external one).
@@ -433,6 +438,11 @@ Shape as in the spec, plus:
 * `st` is omitted when every sample in that channel is 0.
 * Messages are ≤ 16 KiB; a larger batch is split into several messages with
   consecutive `seq`; `drops` is in the first of them.
+* While the link is slow (a send had to wait more than 0.2 s for room in the
+  TCP send buffer, within the last second), data messages are skipped rather
+  than queued behind it: their `seq` is missing, which the server counts as
+  dropped batches. Other messages wait, at most about 6 s per message; one
+  that cannot be sent completely in that time closes the connection.
 * `drops`: samples lost to full buffers since the previous batch.
 * A sample is timestamped at the middle of the time it measured, so channels
   from different sensors line up: an `sdp8xx` reading with averaging at the
@@ -482,7 +492,7 @@ Shape as in the spec, plus:
 | `component.action` | `{component, action, args}` | driver-specific, e.g. scan `{"addresses": [38]}`; unknown component `invalid_args`, unknown action `unsupported` |
 | `ota.start` | `{url, sha256, size, version}` | see OTA |
 | `wifi.set` | `{ssid, psk, server?}` | `{"revert_after_s": 60}` |
-| `log.level` | `{level}`: `none\|error\|warn\|info\|debug\|verbose` (default `warn`) | `{"level"}` |
+| `log.level` | `{level}`: `none\|error\|warn\|info\|debug` (default `warn`); `debug` also shows debug lines on the serial console | `{"level"}` |
 
 Unknown `op` → `unsupported`. While an OTA update runs, `config.set`,
 `component.action`, `ota.start`, `wifi.set`, `node.reboot` and
@@ -513,10 +523,14 @@ reconnect) is not sent.
    download/flash errors) plus `ota.progress` `state: error`; the old firmware
    keeps running. The backend's timeout for `ota.start` must therefore be long
    (minutes); progress events show it is alive.
-4. The new image boots pending verification and must receive `welcome`
-   within 120 s; it then marks itself valid. Otherwise it reboots and the
-   bootloader rolls back. `state.ota` / `node.info.partitions.ota_state` show
-   `pending_verify` until then.
+4. The new image boots pending verification. It marks itself valid once it
+   has kept a session (`welcome` received, connection open) for 45 s without
+   a restart; if that has not happened 150 s after start, it reboots and the
+   bootloader rolls back. A crash or reset before then also rolls back, so an
+   image that connects but crashes soon after does not stay.
+   `state.ota` / `node.info.partitions.ota_state` show `pending_verify` until
+   then (a node that has just come back with the new version is not yet
+   confirmed).
 
 ### wifi.set
 
@@ -555,12 +569,18 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 Driver behaviour:
 
 * **sdp8xx**: continuous differential-pressure mode (0x3615 with averaging,
-  0x361E without), read every 1/`rate_hz`; `dp` = raw / scale factor, `temp` = raw / 200. Read errors give `null` with `st` 2 (timeout) or
-  3 (NACK/CRC); after 10 bad reads the component reports an error and
-  restarts the measurement once per second.
+  0x361E without), read every 1/`rate_hz`; `dp` = raw / scale factor, `temp` = raw / 200. Read errors give `null` with `st` 2 (the I²C bus is
+  stuck: a line held low) or 3 (the sensor does not answer, sends no reading
+  or garbled data); after a failed read an address probe tells these apart.
+  After 10 bad reads in a row the component reports an error in plain words
+  and the bus is tried only once per second (restarting the measurement each
+  time) until a good reading comes back; the reads in between give `null`
+  without touching the bus. The `i2c.master` log tag is silenced so a stuck
+  bus does not flood the serial console.
 * **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
   module reads as timeout, not 0; GPIO 34–39 need an external one), 24 bits
-  clocked out with short critical sections, gain pulses per `gain`. No
+  and the gain pulses per `gain` clocked out in one critical section (about
+  70 µs, SCK high about 1 µs per bit) so a read never spans two conversions. No
   data-ready within max(100 ms, 3 periods) gives `null` with `st` 2 and a
   component error (after a 1 s start-up grace). DOUT still low after a read
   (shorted or unpowered module) gives `null` with `st` 3 and a component
@@ -581,8 +601,11 @@ hardware: WiFi/discovery/reconnect against the real backend, HX711 timing
 error with DOUT held low, pins floating after a component is removed, a servo
 that keeps driving while another component's config changes, SDP810/811
 readout on both addresses, servo pulses on a scope, ADC calibration values,
-OTA download + rollback (power-cycle a pending image without a server),
-`wifi.set` revert, SNTP against chrony on the Pi, and safe mode (that the
+OTA download + rollback (power-cycle a pending image without a server, and
+reset it within 45 s of its first session), `wifi.set` revert (also while the
+node is still connecting), data during a WiFi stall of a few seconds (skipped
+batches, no reconnect), the SDP8xx messages with the sensor unplugged and with
+SDA held low, SNTP against chrony on the Pi, and safe mode (that the
 counts survive panic, watchdog and brownout resets, that `esp_reset_reason()`
 reports them as expected, that a stored config which crashes the node
 leads to safe mode after 3 crashes, and one that browns it out after 5

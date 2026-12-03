@@ -37,8 +37,15 @@ Provisioning provisioning();
 bool begin_session(bool adopted, uint32_t conn);
 void set_adopted(bool adopted);
 
-// Sends one text message now (blocking, up to ~2 s). False when not connected.
+// Sends one text message now. Blocks while the TCP send buffer is full, at
+// most about 6 s in all (then the connection is closed). False when it was
+// not sent (not connected, or another sender held the link for over 1 s).
 bool send(const std::string& msg);
+// The same for a `data` message, which gives way instead: false at once
+// while the link is slow (a send had to wait for room in the last second),
+// or when another sender holds the link for over 100 ms. The skipped
+// message's `seq` is then missing, which the server reads as a dropped batch.
+bool send_data(const std::string& msg);
 
 // Queues {"t":"event","kind":..,"ts":..,"data":..}; sent by the link_tx task.
 // Takes ownership of `data`. Dropped when there is no session.

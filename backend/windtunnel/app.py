@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .api import router
 from .channels import ChannelStore
+from .clock import US, now_us
 from .config import AP_ADDRESS, Settings, load_settings
 from .control import ControlService, PwmSysfs, SimulatedFan
 from .db import Database, SampleWriter
@@ -79,6 +80,7 @@ class Core:
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).
         self.runs = RunService(self.db, self.deriver.constants_dict)
         self.library = ModelLibrary(self.db)
+        self._after_stop()
         if self.plant:
             self._seed_demo()
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.ui.event)
@@ -93,6 +95,32 @@ class Core:
         self.tasks: list[asyncio.Task] = []
         self.ap_restore_task: asyncio.Task | None = None
         self._fw_cache: tuple[float, dict] = (0.0, {})
+
+    def _after_stop(self) -> None:
+        """After the backend was down (also mains off at the end of a session): the newest stored
+        sample tells when recording stopped. A run left open across a real gap (over 10 min, not
+        a quick restart) ends there, so it does not span the downtime nor keep idle compaction
+        off. A clock now earlier than that sample is wrong (RTC battery empty, an old saved time):
+        clock_ok turns false until the clock passes it again (hardware review)."""
+        _, last = self.db.data_span()
+        self.newest_at_start = last or 0
+        if not last:
+            return
+        now = now_us()
+        run = self.runs.open_run()
+        # Also when the clock now is before that sample (it is wrong): the run would otherwise
+        # span the downtime once the time is set right.
+        if run and run["t0"] < last and (now - last > 600 * US or now < last - 60 * US):
+            self.db.execute("UPDATE runs SET t1=? WHERE id=?", (last, run["id"]))
+            self.db.event("run.ended", {"id": run["id"], "reason": "the controller was off"})
+            log.info("run %s ended at the last stored sample: the controller was off since then", run["id"])
+        if now < last - 60 * US:
+            log.warning("the clock (%s) is before the newest stored data: it is wrong", time.ctime(now / US))
+            self.db.event("clock.behind_data", {"now": now, "newest": last})
+
+    def clock_ok(self) -> bool:
+        """A plausible clock: after 2026-01-01 and not before the newest data from before the start."""
+        return time.time() > 1_767_225_600 and now_us() >= self.newest_at_start - 60 * US
 
     def sync_plant(self) -> None:
         """Demo: the simulated model is the one the constants describe."""
@@ -168,14 +196,26 @@ class Core:
             return []
         from .provision import make_provisioning_image
         # Not under firmware_dir: that folder is served at /firmware without a login.
-        ssid, psk = self.ap_credentials()
-        make_provisioning_image(prov_path, ssid=ssid, psk=psk, server=AP_ADDRESS, token=self.node_token, name=name)
+        ssid, psk, server = self.node_network()
+        make_provisioning_image(prov_path, ssid=ssid, psk=psk, server=server, token=self.node_token, name=name)
         images = []
         for img in fw.get("images", []):
             off = img["offset"]
             images.append({"offset": int(off, 0) if isinstance(off, str) else int(off), "path": str(Path(fw["dir"]) / img["file"])})
         images.append({"offset": fw["prov_offset"], "path": str(prov_path)})
         return images
+
+    def node_network(self) -> tuple[str, str, str]:
+        """Wi-Fi name, passphrase and server address a newly flashed node gets: the Pi's access
+        point and 10.42.0.1, or the network set in config.toml [nodes] for a bench test."""
+        net = self.settings.nodes
+        if not net.wifi_ssid:
+            return (*self.ap_credentials(), net.server or AP_ADDRESS)
+        psk = ""
+        sd = self.settings.secrets_dir
+        if sd and (sd / "node_wifi_psk").exists():
+            psk = (sd / "node_wifi_psk").read_text().strip()
+        return net.wifi_ssid, psk, net.server or AP_ADDRESS
 
     def ap_credentials(self) -> tuple[str, str]:
         """AP name from /etc/windtunnel/ap.json (managed by the agent), passphrase from secrets/ap_psk."""
@@ -194,7 +234,7 @@ class Core:
                 "update": self.flags.get("update"), "usb": self.flags.get("usb"), "last_job": self.flags.get("last_job"),
                 "writer_dropped": self.writer.dropped,
                 "writer_error": self.writer.error if self.writer.is_alive() else "The recorder stopped. Restart the Pi.",
-                "clock_ok": time.time() > 1_767_225_600}  # 2026-01-01
+                "clock_ok": self.clock_ok()}
 
     # --- background ----------------------------------------------------------------------------
     async def refresh_flags(self) -> None:
@@ -328,6 +368,10 @@ class Core:
         stepping a wrong boot time once the Pi is online) would leave live samples in the future,
         where they stay "fresh": the live buffers are reset so a stale airspeed cannot be used."""
         offset = time.time() - time.monotonic()
+        if self._clock_offset is not None and abs(offset - self._clock_offset) > 0.1:
+            # Any step (chrony may step it at any time, makestep 1 -1): the nodes' clock offsets
+            # move with it at once, or their values would count as stale until the next estimate.
+            self.hub.pi_clock_stepped(round((offset - self._clock_offset) * US))
         if self._clock_offset is not None and offset < self._clock_offset - 1.0:
             step = round(offset - self._clock_offset, 1)
             log.warning("wall clock stepped back by %.1f s: live buffers reset", -step)

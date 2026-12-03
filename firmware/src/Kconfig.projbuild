@@ -9,7 +9,10 @@ menu "Windtunnel node"
         range -1 39
         default 2
         help
-            GPIO2 is the blue LED on the ESP32 DevKitC.
+            Espressif's own ESP32-DevKitC has only a red power LED; many
+            DevKitC-style clone boards have a blue LED on GPIO2. On a board
+            without one, wire an LED with a resistor (about 330 ohm) from
+            this GPIO to GND, or set -1.
 
     config WT_STATUS_LED_ACTIVE_LOW
         bool "Status LED is active low"

@@ -46,6 +46,7 @@ class SimNode:
         self.adopted = False
         self.fw = FW_VERSION
         self.boot = time.time()
+        self.confirm_at = 0.0  # a new image is confirmed then (shorter than the real 45 s, for demos)
         self.servo = {"angle": None, "target": None, "lease": 0.0}
         self.stop = asyncio.Event()
         self.reboot = asyncio.Event()
@@ -160,6 +161,7 @@ class SimNode:
                                           "data": {"state": "download" if p < 100 else "done", "pct": p}}))
                 await asyncio.sleep(0.3)
             self.fw = str(args.get("version", self.fw))
+            self.confirm_at = time.time() + 8
             await reply(result={"version": self.fw, "bytes": int(args.get("size", 0)), "rebooting": True})
             self.reboot.set()
             await ws.close()
@@ -176,8 +178,9 @@ class SimNode:
 
     async def state_loop(self, ws: Any) -> None:
         while True:
-            await ws.send(json.dumps({"t": "state", "uptime_s": int(time.time() - self.boot), "rssi": self.rssi(),
+            await ws.send(json.dumps({"t": "state", "ts": int(time.time() * 1e6), "uptime_s": int(time.time() - self.boot), "rssi": self.rssi(),
                                       "heap": 182000, "time_synced": True,
+                                      "ota": "valid" if time.time() >= self.confirm_at else "pending_verify",
                                       "identify": time.time() < self.identify_until,
                                       "config_hash": config_hash(self.config), "adopted": self.adopted,
                                       "components": {c["id"]: {"driver": c["driver"], "state": "ok", "rates": self.rates(c)}

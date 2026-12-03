@@ -64,8 +64,10 @@ def test_reversed_airspeed_stops_the_fan(tmp_path):
 
     with pytest.raises(ValueError, match="swapped"):
         c.start("airspeed")
-    # near-zero noise is fine
-    core.store.add("airspeed", [(now_us(), -0.4, 0)])
+    # Near-zero noise, as from the sensor's zero offset before zeroing, is fine (judged on the 2 s
+    # mean: here the readings once the swapped tubes are fixed).
+    core.store.reset_live()
+    core.store.add("airspeed", [(now_us() - k * 100_000, -2.0 if k % 2 else -0.4, 0) for k in range(20, -1, -1)])
     c.start("airspeed")
     c.tick(0.05)
     assert c.mode == "airspeed"

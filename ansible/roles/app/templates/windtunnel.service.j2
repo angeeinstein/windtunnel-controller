@@ -23,7 +23,9 @@ ExecStopPost=+/opt/windtunnel/bin/pwm-off
 {% endif %}
 Restart=always
 RestartSec=2
-TimeoutStartSec=60
+# Long enough for the copy of the database an update makes before it changes the layout (it
+# grows to many GB over months); a start that hangs is still caught by then.
+TimeoutStartSec=20min
 TimeoutStopSec=15
 
 [Install]

@@ -201,7 +201,7 @@ void op_wifi_set(const link::ReplyTo& re, const cJSON* args) {
 void op_log_level(const link::ReplyTo& re, const cJSON* args) {
   const char* level = arg_str(args, "level");
   if (!level || !logfwd::set_level(level))
-    return link::reply_error(re, invalid("level must be one of: none, error, warn, info, debug, verbose"));
+    return link::reply_error(re, invalid("level must be one of: none, error, warn, info, debug"));
   cJSON* r = cJSON_CreateObject();
   cJSON_AddStringToObject(r, "level", logfwd::level());
   link::reply_ok(re, r);
@@ -254,7 +254,6 @@ void handle_welcome(const cJSON* msg, uint32_t conn) {
   // link_tx cannot send them meanwhile (begin_session may write to flash).
   sampler::session_start();
   if (!link::begin_session(adopted, conn)) return;  // that connection has closed meanwhile
-  ota::on_welcome();
   if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg, "need_catalog")))
     link::post_event_raw("catalog", "{\"catalog_hash\":\"" + catalog_hash() + "\",\"drivers\":" + catalog_json() + "}");
   const cJSON* cfg = cJSON_GetObjectItemCaseSensitive(msg, "config");

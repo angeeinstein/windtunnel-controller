@@ -60,7 +60,9 @@ class PwmSysfs:
     """Hardware PWM through /sys/class/pwm (GPIO12 = PWM0 ch0 with dtoverlay=pwm,pin=12,func=4).
 
     `chip` may be "auto": the Raspberry Pi 5 RP1 PWM is found by its device name. Until the chip and
-    its permissions are there (first boot after the overlay, udev rule), init is retried every 5 s.
+    its permissions are there (first boot after the overlay, udev rule), init is retried: every
+    0.5 s while the channel is being set up, every 5 s while the chip is missing. Nothing here
+    waits: it runs on the event loop, which must keep serving STOP and the control loop.
     """
 
     simulated = False
@@ -76,6 +78,8 @@ class PwmSysfs:
         self.ch: Path | None = None
         self._next_try = 0.0
         self.last_duty = 0  # ns, the last duty written successfully
+        self._denied_since = 0.0  # since when writing the PWM files is refused (0: not refused)
+        self._denied_logged = False
         self._init()
 
     def _find_chip(self) -> Path | None:
@@ -87,15 +91,8 @@ class PwmSysfs:
         return None
 
     @staticmethod
-    def _w(path: Path, value: str, retries: int = 20) -> None:
-        for i in range(retries):
-            try:
-                path.write_text(value)
-                return
-            except PermissionError:
-                if i == retries - 1:
-                    raise
-                time.sleep(0.1)  # the udev rule fixes permissions right after export
+    def _w(path: Path, value: str) -> None:
+        path.write_text(value)
 
     def _init(self) -> None:
         self._next_try = time.monotonic() + 5
@@ -107,16 +104,24 @@ class PwmSysfs:
         try:
             if not ch.exists():
                 self._w(base / "export", str(self.channel))
-                for _ in range(20):
-                    if ch.exists():
-                        break
-                    time.sleep(0.05)
+                if not ch.exists():
+                    self._next_try = time.monotonic() + 0.5  # the channel appears in a moment
+                    return
             self._w(ch / "duty_cycle", "0")
             self._w(ch / "period", str(self.period_ns))
             self._w(ch / "duty_cycle", "0")
             self._w(ch / "enable", "1")
             self.ch, self.ok, self.last_duty = ch, True, 0
-            log.info("Fan PWM on %s, %d Hz", ch, int(1e9 / self.period_ns))
+            log.info("Fan PWM on %s (%s), %d Hz", ch, base.resolve().parent.name, int(1e9 / self.period_ns))
+        except PermissionError:
+            # The udev rule fixes the permissions right after the export: try again shortly. Said
+            # once if it lasts (the rule missing or broken), so "see the log" finds something.
+            now = time.monotonic()
+            self._denied_since = self._denied_since or now
+            if now - self._denied_since > 5 and not self._denied_logged:
+                log.error("No permission to use the fan PWM %s after 5 s: is the udev rule installed? Retrying.", ch)
+                self._denied_logged = True
+            self._next_try = now + 0.5
         except OSError as e:
             log.error("PWM init failed (%s); retrying every 5 s", e)
 
@@ -131,7 +136,7 @@ class PwmSysfs:
         duty = 0.0 if p <= 0 else (interp(self.lin, p) if self.lin else p)
         ns = int(self.period_ns * duty / 100.0)
         try:
-            self._w(self.ch / "duty_cycle", str(ns), retries=1)  # type: ignore[operator]
+            self._w(self.ch / "duty_cycle", str(ns))  # type: ignore[operator]
             self.last_duty = ns
         except OSError as e:
             log.error("PWM write failed: %s", e)
@@ -256,7 +261,7 @@ class SdNotify:
                 pass
 
 
-REVERSED_MS = -1.5  # an airspeed below this is not sensor noise around zero
+REVERSED_MS = -3.0  # a 2 s mean below this is not the sensor's zero offset or noise around zero
 REVERSED_S = 1.0  # ... for this long while in airspeed mode: stop
 SIGNAL_GRACE_S = 5.0  # airspeed signal lost in airspeed mode: the fan holds its power this long, then stops
 NO_AIR_OUTPUT = 40.0  # % fan output ...
@@ -398,7 +403,7 @@ class ControlService:
             raise ValueError(f"{self.hold} is in progress. The fan can start when it is done.")
         if mode == "airspeed" and self.airspeed_now() is None:
             raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
-        if mode == "airspeed" and (self.airspeed_now() or 0.0) < REVERSED_MS:
+        if mode == "airspeed" and (self.store.stats("airspeed", 2.0).mean or 0.0) < REVERSED_MS:
             raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
         if not self.fan.ok:
             self.fan.set(0.0)  # try to set the output up again now

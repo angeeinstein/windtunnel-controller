@@ -7,6 +7,7 @@
 
 #include "batch.hpp"
 #include "clock.hpp"
+#include "esp_log.h"
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -29,9 +30,12 @@ std::atomic<uint32_t> g_batch_ms{100};
 std::atomic<bool> g_reset{true};
 TaskHandle_t g_task = nullptr;
 
+const char* TAG = "sampler";
+
 void link_tx_task(void*) {
   esp_task_wdt_add(nullptr);
   uint32_t seq = 0;
+  uint32_t skipped = 0;  // data messages not sent since the last one that was
   std::vector<ChannelSamples> batch;
   int64_t next = clock::mono_us();
   for (;;) {
@@ -70,11 +74,19 @@ void link_tx_task(void*) {
       batch.back().samples.resize(ch.ring->pop(batch.back().samples.data(), n));
     }
     xSemaphoreGive(g_mu);
-    if (reset) seq = 0;
+    if (reset) {
+      seq = 0;
+      skipped = 0;
+    }
     if (!send) continue;
     for (const std::string& m : encode_data(batch, &seq, drops, clock::unix_us())) {
       esp_task_wdt_reset();
-      link::send(m);
+      if (!link::send_data(m)) {
+        ++skipped;  // its seq stays unused: the server counts it as dropped
+      } else if (skipped) {
+        ESP_LOGW(TAG, "%u data messages were skipped while the link was slow", unsigned(skipped));
+        skipped = 0;
+      }
     }
   }
 }

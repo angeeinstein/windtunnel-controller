@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +21,16 @@ from .db import Database
 
 LATE_US = 5_000_000  # a batch start older than this: the node clock is off, receive time is used
 PAST_US = 30_000_000  # a sample older than this is not from the batch that just arrived
+# A node's clock against the Pi's, from the smallest gap between receiving a `state` and the node
+# time it carries (`ts`) over the last LAG_WINDOW of them (every 5 s; the gap is Wi-Fi latency plus
+# the clock offset, and the smallest one is nearly the offset alone). Not from the data: a sample's
+# time is when it was measured, which for averaging drivers (HX711: middle of its window, minus the
+# filter delay) is well before the batch is sent. A node more than CLOCK_SLACK_US behind, or any
+# amount ahead, is shifted by it: after the Pi's clock steps (internet time after running on the
+# RTC) its samples would otherwise count as stale until the node's next time sync (10 min).
+LAG_WINDOW = 4
+CLOCK_SLACK_US = 250_000
+CLOCK_SLACK_OFF_US = 100_000  # once shifting, until the offset is below this (no flapping)
 
 log = logging.getLogger("windtunnel.nodes")
 
@@ -27,7 +38,9 @@ TEMPLATES: dict[str, dict[str, Any]] = {
     "pitot": {
         "title": "Pitot node", "alias": "pitot",
         "config": {"schema": 1, "batch_ms": 100, "components": [
-            {"id": "i2c0", "driver": "i2c_bus", "pins": {"sda": 16, "scl": 5}, "params": {"freq_hz": 400000}},
+            # 100 kHz: the ESP32's internal pull-ups are weak and the SDP811 has none, so 400 kHz
+            # edges are marginal on a cable (hardware review). A reading takes ~1 ms either way.
+            {"id": "i2c0", "driver": "i2c_bus", "pins": {"sda": 16, "scl": 5}, "params": {"freq_hz": 100000}},
             {"id": "sdp", "driver": "sdp8xx", "pins": {}, "uses": {"bus": "i2c0"},
              "params": {"address": 38, "rate_hz": 100, "averaging": True}},
         ]},
@@ -183,6 +196,9 @@ class Session:
     ota: dict | None = None
     config_error: str | None = None  # the node rejected the stored config (e.g. a pin it cannot use)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    lags: deque[int] = field(default_factory=lambda: deque(maxlen=LAG_WINDOW))
+    shift_us: int = 0  # added to this node's sample times (its clock offset, see CLOCK_SLACK_US)
+    sync_offset: int | None = None  # the correction of the node's last time sync (state.time_offset_us)
 
     async def send(self, msg: dict) -> None:
         async with self.send_lock:
@@ -195,6 +211,7 @@ class NodeHub:
         self.store = store
         self.token = token
         self.events = events  # callable(kind, data) → broadcast to UI
+        self._bg: set[asyncio.Task] = set()  # background closes, kept referenced until done
         self.sessions: dict[str, Session] = {}
         self.pending_nodes: dict[str, dict] = {}  # not adopted yet: device_id → hello summary
         self.catalog_cache: dict[str, list] = {r["hash"]: json.loads(r["data"]) for r in db.query("SELECT * FROM catalogs")}
@@ -255,6 +272,8 @@ class NodeHub:
             "components": comps, "config": r.get("config"), "last_seen": r.get("last_seen"), "ota": s.ota if s else None,
             "config_error": s.config_error if s else None,
             "drops": s.drops if s else 0,
+            # how far this node's sample times are shifted to the Pi's clock (0: in sync)
+            "clock_shift_ms": round(s.shift_us / 1000) if s else 0,
         }
 
     # --- websocket endpoint ------------------------------------------------------------
@@ -301,7 +320,11 @@ class NodeHub:
         old = self.sessions.pop(did, None)
         if old:
             self._fail_pending(old)  # its commands get no answer any more: fail them now, not on timeout
-            await self._close_quietly(old.ws)
+            # Closed in the background: a half-open old connection can take over 10 s to close,
+            # longer than the node waits for its welcome (it would give up and reconnect again).
+            task = asyncio.create_task(self._close_quietly(old.ws))
+            self._bg.add(task)
+            task.add_done_callback(self._bg.discard)
         row = self.node_rows().get(did)
         sess.adopted = row is not None
         self.sessions[did] = sess
@@ -356,6 +379,13 @@ class NodeHub:
         elif t == "data":
             self._ingest(s, msg)
         elif t == "state":
+            off = msg.get("time_offset_us")
+            if isinstance(off, (int, float)):
+                if s.sync_offset is not None and int(off) != s.sync_offset and abs(off) > CLOCK_SLACK_OFF_US:
+                    self._move_lags(s, -int(off))  # the node stepped its clock since its last state
+                s.sync_offset = int(off)
+            if isinstance(msg.get("ts"), (int, float)):
+                self._clock_offset(s, int(msg["ts"]))
             old_rates = _rates(s.state)
             s.state = {k: v for k, v in msg.items() if k != "t"}
             if s.adopted and _rates(s.state) != old_rates:
@@ -392,6 +422,34 @@ class NodeHub:
             self.db.event(f"node.{kind}", {**data, "device_id": s.device_id})
             self.events(f"node.{kind}", {**data, "device_id": s.device_id})
 
+    @staticmethod
+    def _clock_offset(s: Session, node_now: int) -> None:
+        """Takes the node's clock at sending a message (see LAG_WINDOW) and updates its shift."""
+        s.lags.append(now_us() - node_now)
+        NodeHub._update_shift(s)
+
+    @staticmethod
+    def _move_lags(s: Session, by_us: int) -> None:
+        """One of the two clocks stepped: the gaps measured before move with it, so the offset is
+        right at once instead of after the window (20 s) has passed."""
+        s.lags = deque((v + by_us for v in s.lags), maxlen=LAG_WINDOW)
+        NodeHub._update_shift(s)
+
+    def pi_clock_stepped(self, by_us: int) -> None:
+        """The Pi's clock stepped by by_us (Core.check_clock): every node's offset moves with it."""
+        for s in self.sessions.values():
+            self._move_lags(s, by_us)
+
+    @staticmethod
+    def _update_shift(s: Session) -> None:
+        if not s.lags:
+            return
+        offset = min(s.lags)
+        if offset < 0 or offset > (CLOCK_SLACK_OFF_US if s.shift_us else CLOCK_SLACK_US):
+            s.shift_us = offset  # the node's clock is ahead (negative lag) or clearly behind
+        else:
+            s.shift_us = 0
+
     def _ingest(self, s: Session, msg: dict) -> None:
         if not s.adopted:
             return
@@ -406,9 +464,8 @@ class NodeHub:
         s.drops += int(msg.get("drops") or 0)
         now = now_us()
         t0 = int(msg.get("t0") or now)
-        # Guard against an unsynchronised node clock: fall back to receive time. Ahead by more
-        # than FUTURE_US already counts (e.g. the Pi's clock stepped back a few seconds and the
-        # node has not synced yet): such samples are re-timed, not dropped below.
+        t0 += s.shift_us
+        # A clock far off with no history yet (a broken t0): fall back to receive time.
         if t0 > now + FUTURE_US or t0 < now - LATE_US:
             t0 = now
         for name, b in (msg.get("ch") or {}).items():

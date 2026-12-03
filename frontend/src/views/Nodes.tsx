@@ -862,9 +862,6 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
                 </button>
               </div>
             )}
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-              On a laptop with Chrome or Edge you can also flash over Web Serial instead.
-            </p>
             <button className="btn pri" disabled={!port} onClick={flash}>
               Flash firmware {fw ?? ''}
             </button>

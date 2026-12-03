@@ -9,7 +9,7 @@ Prices are as recorded in the sheet (EUR). The links are in the spreadsheet.
 | Raspberry Pi 5, 8 GB | 98.02 | 1 | Reichelt | Controller |
 | NVMe shield for Raspberry Pi 5 | 13.04 | 1 | Amazon | |
 | 256 GB NVMe SSD (Intenso Premium, PCIe Gen3x4) | 24.74 | 1 | Amazon | System + data storage (the Pi boots from SSD) |
-| Mini HDMI cable | 13.10 | 1 | Amazon | |
+| Mini HDMI cable | 13.10 | 1 | Amazon | The Pi 5 has **micro**-HDMI: the cable needs micro-HDMI on the Pi's end (or an adapter). |
 | Raspberry Pi cooler | 11.09 | 1 | Amazon | |
 | USB panel feed-through | 18.14 | 1 | Amazon | |
 | USB A–A cable | 6.04 | 1 | Amazon | |

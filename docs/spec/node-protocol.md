@@ -96,7 +96,7 @@ need it. Unknown `t` or `op` values are answered with
 
 * `config` is included only when the node's `config_hash` differs from the server's stored config. The node then validates, stores and applies it, and emits `config.applied` (or an error). A node in [safe mode](#safe-mode) reports the hash of the config it has stored but not applied.
 * If `need_catalog` is true, the node follows with an `event` of kind `catalog`, which contains its driver catalogue. The server caches catalogues by `catalog_hash`.
-* Receiving `welcome` is also the node's signal to **confirm a freshly installed OTA image** (see [OTA](#ota-update)).
+* A freshly installed OTA image is **confirmed** once it has kept its session for 45 s after `welcome` (see [OTA](#ota-update)).
 
 ## Configuration model
 
@@ -263,7 +263,7 @@ when a batch fills up:
 
 1. The backend sends `ota.start` with an image URL on the server (`/firmware/…`), its SHA-256 and its size.
 2. The node downloads it with `esp_https_ota` (plain HTTP is allowed on the AP). It verifies size and hash, writes the inactive OTA slot, emits progress, replies, and reboots.
-3. The new image boots in the *pending verify* state. It must connect and receive `welcome` within **120 s**, and only then does it call `esp_ota_mark_app_valid_cancel_rollback()`. Otherwise it reboots and the bootloader **rolls back** to the previous image.
+3. The new image boots in the *pending verify* state. Once it has kept a session with the server (after `welcome`) for **45 s** without a break, it calls `esp_ota_mark_app_valid_cancel_rollback()`; if that has not happened within **150 s** of booting, it reboots and the bootloader **rolls back** to the previous image. `state.ota` says which: `pending_verify`, then `valid`. The backend's update job is done only at `valid`.
 4. Node images ship with each backend release (manifest: version, file, sha256, min/max protocol). The UI offers "update all nodes", and shows per-node version and progress.
 
 ## Errors

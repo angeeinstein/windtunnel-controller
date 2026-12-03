@@ -155,6 +155,10 @@ class Database:
         # A database made just now (not one with data from earlier starts): demo seeding uses it.
         self.created = self.conn.execute("PRAGMA user_version").fetchone()[0] == 0
         migrate(self.conn, path)
+        # Calibrations, settings and runs are saved here: each commit goes to the disk, so a
+        # zero saved just before the mains is switched off survives. The sample writer keeps
+        # NORMAL (it writes many small batches; a few lost seconds of samples are acceptable).
+        self.conn.execute("PRAGMA synchronous=FULL")
         self.lock = threading.Lock()
         self._readers = threading.local()  # per-thread read connections, see read()
         self._channel_ids: dict[str, int] = {r["key"]: r["id"] for r in self.conn.execute("SELECT id,key FROM channels")}

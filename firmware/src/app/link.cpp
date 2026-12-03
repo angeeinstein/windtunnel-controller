@@ -1,5 +1,6 @@
 #include "link.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -45,6 +46,23 @@ constexpr int64_t kRxTimeoutUs = 15 * 1000000;     // no traffic for 15 s: close
 constexpr int64_t kStagedTimeoutUs = 60 * 1000000;  // wifi.set must reach the server in 60 s
 constexpr int kBackoffS[] = {1, 2, 5, 10};
 
+// Sending. A message goes out as WebSocket frames of at most kFrameBytes, each
+// written with the time left of the message's budget, so no send takes much
+// longer than kSendBudgetUs (lock wait included): well within the 10 s task
+// watchdog of link_tx and status. The WebSocket client closes the connection
+// when a frame cannot be written in time; with the 16 KiB TCP send buffer
+// (sdkconfig.defaults) that takes a WiFi stall of several seconds.
+constexpr int kFrameBytes = 2048;                     // = the client's buffer_size
+constexpr int64_t kSendBudgetUs = 6 * 1000000;        // per message, lock wait included
+constexpr TickType_t kLockWait = pdMS_TO_TICKS(1000);  // for another sender to finish
+// Data batches give way while the link is slow: when a send had to wait for
+// room in the TCP buffer (longer than kSlowSendUs), data batches are skipped
+// for kSlowHoldUs instead of queueing behind it. The server sees the skipped
+// ones as gaps in `seq`. They wait only briefly for another sender, too.
+constexpr int64_t kSlowSendUs = 200 * 1000;
+constexpr int64_t kSlowHoldUs = 1000 * 1000;
+constexpr TickType_t kDataLockWait = pdMS_TO_TICKS(100);
+
 // Watchdog time limits (watchdog.hpp), well above the longest normal wait
 // between two feeds: the link task waits up to 10 s to connect and 10 s for
 // `welcome` (plus 2 s for mDNS), the command task a few seconds for a
@@ -61,6 +79,10 @@ watchdog::Watch* g_rx_watch = nullptr;    // fed by link_rx (commands)
 EventGroupHandle_t g_events;
 SemaphoreHandle_t g_mu;  // guards g_client and sending
 esp_websocket_client_handle_t g_client = nullptr;
+// Set (under g_mu) when a message was cut off part-way: the server would read
+// the next frame as its continuation, so nothing more goes out on that connection.
+bool g_broken = false;
+std::atomic<int64_t> g_slow_until{0};  // mono us: data batches are skipped until then
 // Number of the current connection (guarded by g_mu), 0 while there is none.
 // Each connection gets a new one; a reply goes out only on the connection its
 // command came from, since the server numbers commands per connection.
@@ -285,7 +307,7 @@ bool run_connection(const Server& srv) {
   cfg.ping_interval_sec = 5;
   cfg.pingpong_timeout_sec = 15;
   cfg.network_timeout_ms = 5000;
-  cfg.buffer_size = 2048;
+  cfg.buffer_size = kFrameBytes;
   cfg.task_stack = 6144;
   cfg.task_prio = tasks::kPrioLink + 1;
   cfg.task_core_id_set = true;
@@ -301,7 +323,9 @@ bool run_connection(const Server& srv) {
   xSemaphoreTake(g_mu, portMAX_DELAY);
   g_client = c;
   g_conn = conn;
+  g_broken = false;
   xSemaphoreGive(g_mu);
+  g_slow_until = 0;
   if (esp_websocket_client_start(c) != ESP_OK) {
     close_connection("start failed");
     return false;
@@ -430,17 +454,66 @@ std::string id_json(double id) {
   return s;
 }
 
-// Sends on connection `conn`, or on the current one if `conn` is 0.
-bool send_on(uint32_t conn, const std::string& msg) {
-  if (xSemaphoreTake(g_mu, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
-  bool ok = false;
-  if (g_client && (conn == 0 || conn == g_conn) && esp_websocket_client_is_connected(g_client)) {
-    int n = esp_websocket_client_send_text(g_client, msg.data(), int(msg.size()), pdMS_TO_TICKS(2000));
-    ok = n == int(msg.size());
+// The time one library call may wait: half of what is left. A send waits for
+// that time twice, one after the other: for the client's lock (which the
+// client's own task holds while it sends a PING, up to network_timeout_ms)
+// and then for room in the socket. With half each, a frame never takes longer
+// than the time left, and the message stays within its budget.
+TickType_t ticks_until(int64_t deadline_us) {
+  int64_t left_ms = (deadline_us - clock::mono_us()) / 2000;
+  return left_ms > 0 ? std::max<TickType_t>(1, pdMS_TO_TICKS(left_ms)) : 1;
+}
+
+enum class Written { All, Nothing, Part };
+
+// Writes `msg` as one text message in frames of at most kFrameBytes, each
+// within the time left until `deadline_us` (see ticks_until). Caller holds g_mu.
+Written write_message(esp_websocket_client_handle_t c, const std::string& msg, int64_t deadline_us) {
+  const char* p = msg.data();
+  int n = int(msg.size());
+  if (n <= kFrameBytes)
+    return esp_websocket_client_send_text(c, p, n, ticks_until(deadline_us)) == n ? Written::All : Written::Nothing;
+  for (int off = 0; off < n;) {
+    int len = std::min(kFrameBytes, n - off);
+    TickType_t t = ticks_until(deadline_us);
+    int r;
+    if (off == 0)
+      r = esp_websocket_client_send_text_partial(c, p, len, t);
+    else if (off + len < n)
+      r = esp_websocket_client_send_cont_msg(c, p + off, len, t);
+    else  // the last frame, with FIN
+      r = esp_websocket_client_send_with_opcode(c, WS_TRANSPORT_OPCODES_CONT, reinterpret_cast<const uint8_t*>(p + off),
+                                                len, t);
+    if (r != len) return off == 0 ? Written::Nothing : Written::Part;
+    off += len;
+  }
+  return Written::All;
+}
+
+// Sends on connection `conn`, or on the current one if `conn` is 0. A data
+// batch (`data`) is skipped while the link is slow (see kSlowSendUs).
+bool send_on(uint32_t conn, const std::string& msg, bool data = false) {
+  int64_t start = clock::mono_us();
+  if (data && start < g_slow_until) return false;
+  if (xSemaphoreTake(g_mu, data ? kDataLockWait : kLockWait) != pdTRUE) return false;
+  Written w = Written::Nothing;
+  if (g_client && !g_broken && (conn == 0 || conn == g_conn) && esp_websocket_client_is_connected(g_client)) {
+    int64_t begin = clock::mono_us();
+    w = write_message(g_client, msg, start + kSendBudgetUs);
+    int64_t end = clock::mono_us();
+    if (w != Written::All || end - begin > kSlowSendUs) g_slow_until = end + kSlowHoldUs;
+    if (w == Written::Part) {
+      g_broken = true;
+      g_reconnect = true;  // the link task closes it
+    }
   }
   xSemaphoreGive(g_mu);
-  if (!ok) ESP_LOGD(TAG, "send failed (%u bytes)", unsigned(msg.size()));
-  return ok;
+  if (w == Written::Part)
+    ESP_LOGW(TAG, "a message (%u bytes) could not be sent completely in %d s: reconnecting", unsigned(msg.size()),
+             int(kSendBudgetUs / 1000000));
+  else if (w == Written::Nothing)
+    ESP_LOGD(TAG, "send failed (%u bytes)", unsigned(msg.size()));
+  return w == Written::All;
 }
 
 void send_reply(const ReplyTo& re, const std::string& msg) {
@@ -518,6 +591,7 @@ void set_adopted(bool a) {
 }
 
 bool send(const std::string& msg) { return send_on(0, msg); }
+bool send_data(const std::string& msg) { return send_on(0, msg, true); }
 
 void post_event(const char* kind, cJSON* data) {
   std::string d = data ? print(data) : "{}";

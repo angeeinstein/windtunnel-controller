@@ -132,6 +132,21 @@
     mode: "0644"
   when: wt_kiosk | bool
 
+# Belt and braces: the desktop's own setting too, in case labwc also runs the system autostart
+# (started with --merge-config) or the desktop starts its idle tool elsewhere.
+- name: Read whether the desktop blanks the screen
+  ansible.builtin.command: raspi-config nonint get_blanking
+  register: kiosk_blanking
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: wt_pi and wt_kiosk | bool
+
+- name: Never blank the screen
+  ansible.builtin.command: raspi-config nonint do_blanking 1
+  changed_when: true
+  when: wt_pi and wt_kiosk | bool and kiosk_blanking.rc | default(1) == 0 and kiosk_blanking.stdout | trim != '1'
+
 - name: Read the desktop user's autostart
   ansible.builtin.slurp:
     src: "{{ wt_home }}/.config/labwc/autostart"

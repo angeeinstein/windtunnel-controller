@@ -1,6 +1,6 @@
 # Managed by the wind tunnel controller (ansible/roles/app, docs/spec/conventions.md).
 # Changed by hand, it is put back by the next ./windtunnel apply: change the settings in
-# config/local.yml instead (wt_mode, wt_fan_*, wt_sim_nodes, wt_demo_use_agent).
+# config/local.yml instead (wt_mode, wt_fan_*, wt_sim_nodes, wt_demo_use_agent, wt_node_*).
 mode = "{{ wt_mode }}"                 # hardware | demo | dev
 host = "0.0.0.0"
 port = 80
@@ -18,3 +18,9 @@ frequency_hz = {{ wt_fan_frequency_hz | int }}
 
 [sim]
 nodes = {{ wt_sim_nodes | to_json }}      # simulated nodes started in demo/dev mode
+
+[nodes]
+# The network newly flashed nodes join and the server they connect to; empty: the Pi's
+# access point and 10.42.0.1. For a bench test (wt_node_wifi_ssid, wt_node_server).
+wifi_ssid = {{ wt_node_wifi_ssid | to_json }}
+server = {{ wt_node_server | to_json }}

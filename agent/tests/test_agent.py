@@ -347,7 +347,9 @@ class JobTest(AgentTest):
         port = "/dev/ttyUSB7"
         go = os.path.join(self.tmp, "go")
         # Waits until the swap is done, then "flashes" (prints) what it was given.
-        fake_esptool = self.fake_esptool(f'while [ ! -e {go} ]; do sleep 0.05; done\nshift 8\ncat "$1"\n')
+        # (The settings area is cleared first: that call has nothing to print.)
+        fake_esptool = self.fake_esptool(f'while [ ! -e {go} ]; do sleep 0.05; done\n'
+                                         'case "$*" in *erase-region*) exit 0;; esac\nshift 8\ncat "$1"\n')
         secret = self.write(os.path.join(self.tmp, "shadow"), b"root-only secret")
         firmware = self.write(os.path.join(self.firmware, "1.0", "app.bin"), b"real firmware")
         provisioning = self.write(os.path.join(self.data, "provisioning.bin"), b"real provisioning")

@@ -1,5 +1,6 @@
 """API tests without simulated nodes (TestClient) plus one node-protocol handshake over the real endpoint."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -227,15 +228,18 @@ def test_ota_sends_a_path_the_node_resolves(client):
     sent: list[dict] = []
     fw_version = "9.9.9"
 
+    class S:
+        def __init__(self, version: str, ota: str) -> None:
+            self.hello = {"fw": {"version": version}}
+            self.state = {"ota": ota}
+
     async def fake_command(did, op, args=None, timeout=None):
         sent.append(args)
-        c.hub.sessions[did].hello["fw"]["version"] = fw_version
+        c.hub.sessions[did] = S(fw_version, "valid")  # it restarted and connected again
         return {}
 
-    class S:
-        hello = {"fw": {"version": "1.0.0"}}
+    c.hub.sessions["n1"] = S("1.0.0", "valid")
 
-    c.hub.sessions["n1"] = S()
     c.hub.command = fake_command
     c.firmware_info = lambda: {"version": fw_version, "app": "node.bin", "sha256": "ab", "size": 10}
     client.post("/api/auth/unlock", json={"pin": "1234"})
@@ -248,6 +252,40 @@ def test_ota_sends_a_path_the_node_resolves(client):
         _t.sleep(0.1)
     assert j["state"] == "done", j
     assert sent[0]["url"] == "/firmware/9.9.9/node.bin"
+
+
+def test_an_update_that_rolls_back_fails_the_job(client):
+    """The node's new image confirms itself only after 45 s with the server; until then the
+    bootloader may roll it back, and the job must not report success before (hardware review)."""
+    c = client.app.state.core
+
+    class S:
+        def __init__(self, version: str, ota: str) -> None:
+            self.hello = {"fw": {"version": version}}
+            self.state = {"ota": ota}
+
+    async def fake_command(did, op, args=None, timeout=None):
+        c.hub.sessions[did] = S("9.9.9", "pending_verify")  # restarted with the new image
+
+        async def roll_back():
+            await asyncio.sleep(1.5)
+            c.hub.sessions[did] = S("1.0.0", "valid")  # the bootloader went back to the old one
+        asyncio.get_running_loop().create_task(roll_back())
+        return {}
+
+    c.hub.sessions["n1"] = S("1.0.0", "valid")
+    c.hub.command = fake_command
+    c.firmware_info = lambda: {"version": "9.9.9", "app": "node.bin", "sha256": "ab", "size": 10}
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/ota", json={"ids": ["n1"]}).json()
+    import time as _t
+    for _ in range(80):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "failed", j
+    assert "went back to 1.0.0" in str(j), j
 
 
 def test_fan_cannot_start_while_zeroing(client):
@@ -704,7 +742,9 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
     hub.ensure_adopted(did, "Pitot", "pitot")
     core.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (CATALOG_HASH, did))
     hub._define_channels(did)
-    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0)
+    from collections import deque
+
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=4), shift_us=0)
     key = f"{hub.alias_of(did)}.sdp.dp"
     for ahead_s in (0.5, 3.0):
         hub._ingest(sess, {"t": "data", "t0": now_us() + int(ahead_s * 1e6),
@@ -717,6 +757,65 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
                        "ch": {"sdp.dp": {"dt": [-3_600_000_000, 0], "v": [9.0, 3.0], "st": [0, 0]}}})
     assert sess.drops == 1
     assert len(core.store.range(key, 0, now_us() + 10**7)) == 5
+
+
+def test_a_node_clock_behind_the_pi_is_shifted_so_its_values_stay_current(tmp_path):
+    """The Pi's clock stepped forward (internet time after running on its RTC): a node two seconds
+    behind until its next time sync (10 min) must not make its channels stale (hardware review)."""
+    from collections import deque
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+    from windtunnel.clock import now_us
+    from windtunnel.sim.nodes import CATALOG, CATALOG_HASH
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    did = "wt-00000000000e"
+    hub.catalog_cache[CATALOG_HASH] = CATALOG
+    hub.ensure_adopted(did, "Pitot", "pitot")
+    core.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (CATALOG_HASH, did))
+    hub._define_channels(did)
+    key = f"{hub.alias_of(did)}.sdp.dp"
+    # In sync (normal Wi-Fi latency): nothing is shifted, also not samples stamped well before the
+    # batch was sent (an HX711 average: the middle of its window minus the filter delay; Codex P2).
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=4), shift_us=0)
+    for _ in range(3):
+        hub._clock_offset(sess, now_us() - 8_000)
+    t0 = now_us() - 450_000
+    hub._ingest(sess, {"t": "data", "t0": t0, "ch": {"sdp.dp": {"dt": [0, 100_000], "v": [1.0, 2.0], "st": [0, 0]}}})
+    assert sess.shift_us == 0
+    assert core.store.latest[key][0] == t0 + 100_000  # stored at its own time, not moved
+    # Its state messages carry its clock, 2 s behind: its samples are shifted and stay fresh.
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=4), shift_us=0)
+    for _ in range(3):
+        hub._clock_offset(sess, now_us() - 2_000_000 - 5_000)
+    assert abs(sess.shift_us - 2_000_000) < 50_000
+    hub._ingest(sess, {"t": "data", "t0": now_us() - 2_000_000 - 20_000,
+                       "ch": {"sdp.dp": {"dt": [0, 10_000, 20_000], "v": [1.0, 2.0, 3.0], "st": [0, 0, 0]}}})
+    assert core.store.current(key) is not None  # fresh, not stale
+
+
+def test_a_clock_step_moves_the_node_offsets_at_once(tmp_path):
+    """A clock step on either side moves a node's offset at once, not after the 20 s window: the
+    pitot node's airspeed would otherwise count as stale and stop the fan (fresh-context review)."""
+    from collections import deque
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+    from windtunnel.clock import now_us
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    sess = SimpleNamespace(device_id="wt-00000000000f", lags=deque(maxlen=4), shift_us=0, sync_offset=None)
+    for _ in range(4):
+        hub._clock_offset(sess, now_us() - 8_000)
+    assert sess.shift_us == 0
+    hub.sessions = {sess.device_id: sess}
+    hub.pi_clock_stepped(2_000_000)  # chrony stepped the Pi 2 s forward
+    assert abs(sess.shift_us - 2_000_000) < 20_000
+    hub._move_lags(sess, -2_000_000)  # the node's own time sync followed
+    assert sess.shift_us == 0
 
 
 def test_the_fan_cannot_start_while_an_update_runs(client):
@@ -933,3 +1032,23 @@ def test_zeroing_and_repair_do_not_clear_each_others_hold(client):
 
 def test_export_range_must_not_end_before_it_starts(client):
     assert client.get("/api/export/download", params={"t0": 2_000_000, "t1": 1_000_000}).status_code == 400
+
+
+def test_after_mains_off_an_open_run_ends_at_the_last_sample_and_a_clock_before_it_is_wrong(tmp_path):
+    """Mains switched off at the end of a session (hardware review): the open run must not span the
+    downtime; a clock that comes back earlier than the stored data is reported as wrong."""
+    from windtunnel.app import Core
+    from windtunnel.clock import US, now_us
+    from windtunnel.db import Database
+
+    db = Database(tmp_path / "windtunnel.db")
+    cid = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
+    last = now_us() - 3600 * US  # recording stopped an hour ago
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,0)", (cid, last, 5.0))
+    db.execute("INSERT INTO runs(name,t0) VALUES('lecture',?)", (last - 600 * US,))
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    run = core.db.query("SELECT t1 FROM runs")[0]
+    assert run["t1"] == last and core.clock_ok()
+    # The same database with a stored sample from tomorrow: the clock is behind it.
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,0)", (cid, now_us() + 86_400 * US, 5.0))
+    assert not Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False).clock_ok()

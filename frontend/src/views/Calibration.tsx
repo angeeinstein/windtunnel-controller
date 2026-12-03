@@ -592,8 +592,12 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
     ctx.strokeStyle = cssVar('--accent');
     ctx.lineWidth = 2.5;
     ctx.beginPath();
+    // As the backend (physics.dp): above the highest point a straight line with the slope there.
+    const hi = Math.max(...cal.points.map(([x]) => x)) - cal.zero_offset;
+    const slope = (x: number) => cal.coeffs.reduce((acc, c, i) => (i ? acc + i * c * x ** (i - 1) : acc), 0);
+    const curve = (x: number) => (cal.points.length && hi > 0 && x > hi ? poly(cal.coeffs, hi) + Math.max(slope(hi), 0) * (x - hi) : poly(cal.coeffs, x));
     for (let s = 0; s <= sMax - 0.1; s += 0.1) {
-      const p = poly(cal.coeffs, s);
+      const p = curve(s);
       if (s) ctx.lineTo(X(s + cal.zero_offset), Y(p));
       else ctx.moveTo(X(s + cal.zero_offset), Y(p));
     }

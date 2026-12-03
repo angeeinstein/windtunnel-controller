@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "link.hpp"
 #include "mbedtls/sha256.h"
+#include "node_status.hpp"
 #include "status.hpp"
 #include "tasks.hpp"
 
@@ -22,9 +23,38 @@ namespace wt::ota {
 namespace {
 
 const char* TAG = "ota";
-constexpr int64_t kConfirmTimeoutUs = 120LL * 1000000;
+// A new image is confirmed once it has kept a session with the server for
+// 45 s without a restart; if that has not happened 150 s after boot, it
+// reboots and the bootloader rolls back. (The backend waits 240 s for the
+// node to come back after an update.)
+constexpr int64_t kStableSessionUs = 45LL * 1000000;
+constexpr int64_t kConfirmLimitUs = 150LL * 1000000;
 std::atomic<bool> g_busy{false};
-esp_timer_handle_t g_confirm_timer = nullptr;
+esp_timer_handle_t g_confirm_timer = nullptr;  // runs once a second while the image is unconfirmed
+int64_t g_session_since = 0;                   // mono time the current session began, 0: none (timer only)
+
+void confirm_tick(void*) {
+  int64_t now = esp_timer_get_time();
+  if (!link::in_session()) {
+    g_session_since = 0;
+  } else if (g_session_since == 0) {
+    g_session_since = now;
+  } else if (now - g_session_since >= kStableSessionUs) {
+    esp_timer_stop(g_confirm_timer);
+    esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+    if (e == ESP_OK)
+      ESP_LOGI(TAG, "new firmware confirmed after %d s with the server", int(kStableSessionUs / 1000000));
+    else
+      ESP_LOGE(TAG, "cannot confirm the new firmware: %s", esp_err_to_name(e));
+    status::mark_dirty();  // state.ota
+    return;
+  }
+  if (now >= kConfirmLimitUs) {
+    ESP_LOGE(TAG, "no stable session with the server within %d s: rebooting to roll back",
+             int(kConfirmLimitUs / 1000000));
+    esp_restart();
+  }
+}
 
 struct Job {
   link::ReplyTo re;  // the reply comes minutes later, maybe after a reconnect
@@ -156,24 +186,14 @@ void boot_check() {
   esp_ota_img_states_t st;
   if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK || st != ESP_OTA_IMG_PENDING_VERIFY)
     return;
-  ESP_LOGW(TAG, "new firmware: waiting up to 120 s for the server before confirming it");
+  ESP_LOGW(TAG, "new firmware: it is confirmed after %d s with the server, or rolled back if that has not "
+           "happened %d s after start",
+           int(kStableSessionUs / 1000000), int(kConfirmLimitUs / 1000000));
   esp_timer_create_args_t a = {};
-  a.callback = [](void*) {
-    ESP_LOGE(TAG, "no welcome within 120 s: rebooting to roll back");
-    esp_restart();
-  };
+  a.callback = confirm_tick;
   a.name = "ota_confirm";
   esp_timer_create(&a, &g_confirm_timer);
-  esp_timer_start_once(g_confirm_timer, kConfirmTimeoutUs);
-}
-
-void on_welcome() {
-  if (!g_confirm_timer) return;
-  esp_timer_stop(g_confirm_timer);
-  esp_ota_mark_app_valid_cancel_rollback();
-  ESP_LOGI(TAG, "new firmware confirmed");
-  esp_timer_delete(g_confirm_timer);
-  g_confirm_timer = nullptr;
+  esp_timer_start_periodic(g_confirm_timer, 1000000);
 }
 
 bool busy() { return g_busy; }
@@ -218,6 +238,8 @@ void start(const link::ReplyTo& re, const cJSON* args) {
     bad = Status::Error(err::kInvalidArgs, "sha256 must be 64 hex digits");
   else if (!slot)
     bad = Status::Error(err::kHwError, "no OTA slot");
+  else if (std::strcmp(image_state(), "pending_verify") == 0)
+    bad = Status::Error(err::kBusy, "the last update is not confirmed yet (after 45 s with the server): try again then");
   else if (size->valuedouble <= 0 || size->valuedouble > slot->size)
     bad = Status::Error(err::kInvalidArgs, "size must be 1.." + std::to_string(slot->size) + " bytes");
   else if (g_busy.exchange(true))

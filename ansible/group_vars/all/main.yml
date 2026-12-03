@@ -93,6 +93,13 @@ wt_firmware_download: true
 # In demo mode the backend simulates the agent (config.toml agent_socket = ""). true: it
 # uses the real agent, e.g. to install real software updates from the UI.
 wt_demo_use_agent: false
+# Bench test with real nodes on another network (docs/deployment-guide.md, "Testing with real
+# nodes in a demo"): the Wi-Fi newly flashed nodes join, its passphrase, and the server they
+# connect to ("host" or "host:port", e.g. the container's address). Empty: the Pi's access
+# point and 10.42.0.1. The passphrase goes to /etc/windtunnel/secrets/node_wifi_psk.
+wt_node_wifi_ssid: ""
+wt_node_wifi_psk: ""
+wt_node_server: ""
 
 # ---- agent --------------------------------------------------------------------------
 # esptool for flashing nodes plugged into the Pi's USB (in the agent's own venv).
