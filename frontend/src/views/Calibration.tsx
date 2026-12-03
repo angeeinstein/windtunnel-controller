@@ -554,7 +554,7 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
     ctx.clearRect(0, 0, w, hh);
     const sMax = Math.max(14, Math.ceil(Math.max(0, ...cal.points.map((p) => p[0])) / 2) * 2);
     const pMax = Math.max(250, Math.ceil(Math.max(0, ...cal.points.map((p) => p[1])) / 50) * 50);
-    const L = 46;
+    const L = 60; // room for the tick numbers and, left of them, the axis title
     const Bm = 34;
     const pw = w - L - 12;
     const ph = hh - Bm - 10;
@@ -578,7 +578,7 @@ function Curve({ cal, now }: { cal: AirspeedCalibration; now: number | null }) {
     for (let s = 0; s <= sMax; s += 2) ctx.fillText(String(s), X(s), 10 + ph + 4);
     ctx.fillText('SDP811 reading s [Pa]', L + pw / 2, 10 + ph + 18);
     ctx.save();
-    ctx.translate(12, 10 + ph / 2);
+    ctx.translate(10, 10 + ph / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.fillText('Reference Δp [Pa]', 0, 0);
     ctx.restore();
