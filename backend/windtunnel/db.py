@@ -51,6 +51,23 @@ SCHEMA = [
     CREATE TABLE airfoils (id INTEGER PRIMARY KEY, tag TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
         chord REAL NOT NULL, span REAL NOT NULL, pivot REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
     """,
+    # version 4: the airfoil library becomes the model library (D51): airfoils and other models,
+    # with a section shape for drawings. Entries are kept; a NACA 4- or 5-digit name gives the shape.
+    """
+    ALTER TABLE airfoils RENAME TO models;
+    ALTER TABLE models ADD COLUMN kind TEXT NOT NULL DEFAULT 'airfoil';
+    ALTER TABLE models ADD COLUMN shape TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE models ADD COLUMN area REAL NOT NULL DEFAULT 0;
+    ALTER TABLE models ADD COLUMN ref_offset REAL NOT NULL DEFAULT 0;
+    UPDATE models SET shape = json_object('kind', 'naca', 'code', substr(ltrim(substr(name, 5)), 1, 5))
+        WHERE upper(name) GLOB 'NACA*' AND ltrim(substr(name, 5)) GLOB '[0-9][0-9][0-9][0-9][0-9]*'
+          AND NOT ltrim(substr(name, 5)) GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]*';
+    UPDATE models SET shape = json_object('kind', 'naca', 'code', substr(ltrim(substr(name, 5)), 1, 4))
+        WHERE upper(name) GLOB 'NACA*' AND ltrim(substr(name, 5)) GLOB '[0-9][0-9][0-9][0-9]*'
+          AND NOT ltrim(substr(name, 5)) GLOB '[0-9][0-9][0-9][0-9][0-9]*';
+    UPDATE settings SET value = json_set(json_remove(value, '$.airfoil'), '$.model_tag', json_extract(value, '$.airfoil'))
+        WHERE key = 'constants' AND json_type(value, '$.airfoil') IS NOT NULL;
+    """,
 ]
 
 

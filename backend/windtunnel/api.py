@@ -19,13 +19,13 @@ from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .airfoils import AirfoilError, constants_of
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
 from .control import measure_fan
 from .export import export_channels, file_name, free_path, make_writer, preview, write_csv
 from .formula import FormulaError
+from .library import KINDS, LibraryError, check_shape, constants_of
 from .nodes import TEMPLATES, NodeError
 from .physics import BALANCE_OUTPUTS, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
@@ -332,32 +332,49 @@ def constants(c: Core = Depends(core)) -> dict:
     return c.deriver.constants_dict()
 
 
+class ShapeBody(Body):
+    """An airfoil's section shape, for drawings: a NACA code, or coordinates (library.check_shape)."""
+    kind: Literal["naca", "points"]
+    code: str | None = Field(None, max_length=5)
+    name: str | None = Field(None, max_length=60)
+    points: list[tuple[float, float]] | None = Field(None, max_length=400)
+
+
 class ConstantsBody(Body):
     model: str | None = Field(None, max_length=120)
-    airfoil: str | None = Field(None, max_length=20)  # a library number: sets model, chord, span and pivot
+    model_tag: str | None = Field(None, max_length=20)  # a library number: sets the model from the library
+    kind: Literal["airfoil", "other"] | None = None
+    shape: ShapeBody | None = None
     aoa: float | None = Field(None, ge=-90, le=90)
     chord: float | None = Field(None, gt=0, le=5)
     span: float | None = Field(None, gt=0, le=5)
     pivot: float | None = Field(None, ge=0, le=5)
+    area: float | None = Field(None, gt=0, le=10)
+    ref_offset: float | None = Field(None, ge=-5, le=5)
     p_amb: float | None = Field(None, ge=500, le=1200)
 
 
-MODEL_SHAPE = ("model", "chord", "span", "pivot")
+MODEL_FIELDS = ("model", "kind", "shape", "chord", "span", "pivot", "area", "ref_offset")
 
 
 @router.patch("/constants")
 async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     values = body.model_dump(exclude_none=True)
-    if values.get("airfoil"):
-        row = c.airfoils.by_tag(values["airfoil"])
+    if values.get("model_tag"):
+        row = c.library.by_tag(values["model_tag"])
         if row is None:
-            raise fail(404, "unknown_airfoil", f"There is no airfoil number {values['airfoil']} in the library.")
+            raise fail(404, "unknown_model", f"There is no model number {values['model_tag']} in the library.")
         values.update(constants_of(row))
-    elif any(k in values for k in MODEL_SHAPE):
-        values["airfoil"] = ""  # own values: no longer the library's airfoil
+    elif any(k in values for k in MODEL_FIELDS):
+        values["model_tag"] = ""  # own values: no longer the library's model
+        if "shape" in values:
+            try:
+                values["shape"] = check_shape(values["shape"])
+            except LibraryError as e:
+                raise fail(400, "invalid_shape", str(e)) from e
     if "chord" in values or "pivot" in values:
         chord, pivot = values.get("chord", c.deriver.constants["chord"]), values.get("pivot", c.deriver.constants["pivot"])
-        if pivot > chord:
+        if values.get("kind", c.deriver.constants["kind"]) == "airfoil" and pivot > chord:
             raise fail(400, "invalid_pivot", f"The rod ({pivot * 1000:.1f} mm from the leading edge) would be behind the "
                        f"trailing edge (chord {chord * 1000:.1f} mm). Change the rod position first.")
     c.deriver.set_constants(values)
@@ -366,61 +383,67 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     return c.deriver.constants_dict()
 
 
-class AirfoilBody(Body):
+class ModelBody(Body):
     tag: str = Field(min_length=1, max_length=20)
+    kind: Literal["airfoil", "other"]
     name: str = Field(min_length=1, max_length=120)
-    chord: float = Field(gt=0, le=5)
-    span: float = Field(gt=0, le=5)
-    pivot: float = Field(ge=0, le=5)
+    shape: ShapeBody | None = None
+    chord: float = Field(gt=0, le=5)  # an airfoil's chord; another model's reference length
+    span: float = Field(0.0, ge=0, le=5)
+    pivot: float = Field(0.0, ge=0, le=5)
+    area: float = Field(0.0, ge=0, le=10)
+    ref_offset: float = Field(0.0, ge=-5, le=5)
     note: str = Field("", max_length=500)
 
 
-def _airfoils(c: Core) -> dict:
-    return {"airfoils": c.airfoils.list(), "next_tag": c.airfoils.next_tag()}
+def _models(c: Core) -> dict:
+    return {"models": c.library.list(), "next_tag": c.library.next_tag(), "kinds": list(KINDS)}
 
 
-def _follow_library(c: Core, row: dict | None, deleted: bool = False) -> None:
-    """The model constants follow a change to the library airfoil that is in the tunnel."""
-    current = c.deriver.constants.get("airfoil")
-    if row is None or not current or current != row.get("old_tag", row["tag"]):
+def _follow_library(c: Core, row: dict | None, old_tag: str | None = None, deleted: bool = False) -> None:
+    """The model constants follow a change to the library model that is in the tunnel."""
+    current = c.deriver.constants.get("model_tag")
+    if row is None or not current or current != (old_tag or row["tag"]):
         return
-    c.deriver.set_constants({"airfoil": ""} if deleted else constants_of(row))
+    c.deriver.set_constants({"model_tag": ""} if deleted else constants_of(row))
     c.sync_plant()
     c.ui.event("constants.changed", c.deriver.constants_dict())
 
 
-@router.get("/airfoils")
-def airfoils(c: Core = Depends(core)) -> dict:
-    return _airfoils(c)
+@router.get("/models")
+def models(c: Core = Depends(core)) -> dict:
+    return _models(c)
 
 
-@router.post("/airfoils")
-async def add_airfoil(body: AirfoilBody, c: Core = Depends(core)) -> dict:
+@router.post("/models")
+async def add_model(body: ModelBody, c: Core = Depends(core)) -> dict:
     try:
-        c.airfoils.save(None, body.model_dump())
-    except AirfoilError as e:
-        raise fail(400, "invalid_airfoil", str(e)) from e
-    c.ui.event("airfoils.changed", {})
-    return _airfoils(c)
+        c.library.save(None, body.model_dump())
+    except LibraryError as e:
+        raise fail(400, "invalid_model", str(e)) from e
+    c.ui.event("models.changed", {})
+    return _models(c)
 
 
-@router.put("/airfoils/{airfoil_id}")
-async def put_airfoil(airfoil_id: RowId, body: AirfoilBody, c: Core = Depends(core)) -> dict:
-    old = c.airfoils.get(airfoil_id)
+@router.put("/models/{model_id}")
+async def put_model(model_id: RowId, body: ModelBody, c: Core = Depends(core)) -> dict:
+    old = c.library.get(model_id)
+    if old is None:
+        raise fail(404, "unknown_model", "This model is no longer in the library.")
     try:
-        row = c.airfoils.save(airfoil_id, body.model_dump())
-    except AirfoilError as e:
-        raise fail(404 if old is None else 400, "invalid_airfoil", str(e)) from e
-    _follow_library(c, {**row, "old_tag": old["tag"]} if old else None)
-    c.ui.event("airfoils.changed", {})
-    return _airfoils(c)
+        row = c.library.save(model_id, body.model_dump())
+    except LibraryError as e:
+        raise fail(400, "invalid_model", str(e)) from e
+    _follow_library(c, row, old_tag=old["tag"])
+    c.ui.event("models.changed", {})
+    return _models(c)
 
 
-@router.delete("/airfoils/{airfoil_id}")
-async def delete_airfoil(airfoil_id: RowId, c: Core = Depends(core)) -> dict:
-    _follow_library(c, c.airfoils.delete(airfoil_id), deleted=True)
-    c.ui.event("airfoils.changed", {})
-    return _airfoils(c)
+@router.delete("/models/{model_id}")
+async def delete_model(model_id: RowId, c: Core = Depends(core)) -> dict:
+    _follow_library(c, c.library.delete(model_id), deleted=True)
+    c.ui.event("models.changed", {})
+    return _models(c)
 
 
 @router.get("/formulas")

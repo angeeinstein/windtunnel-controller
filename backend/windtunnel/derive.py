@@ -14,16 +14,20 @@ from .channels import Channel, ChannelStore, Sample, St, is_valid
 from .clock import now_us
 from .db import Database
 from .formula import CONSTANTS, FUNCTIONS, Formula, FormulaError
-from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed, moment_quarter_chord
+from .library import reference
+from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed, moment_about
 
 log = logging.getLogger("windtunnel.derive")
 
-# The model in the test section (D50): its name and library number ("" when it is not from the
-# airfoil library), angle of attack (°), chord, span and the rod's distance from the leading edge
-# (m), and the ambient pressure (hPa).
-DEFAULT_CONSTANTS = {"model": "NACA 0012", "airfoil": "", "aoa": 0.0, "chord": 0.10, "span": 0.20, "pivot": 0.025,
-                     "p_amb": 975.0}
-TEXT_CONSTANTS = {"model", "airfoil"}
+# The model in the test section (D50, D51): its name, library number ("" when it is not from the
+# library), kind (airfoil or other) and section shape (for drawings), the angle of attack (°), its
+# dimensions (m: an airfoil's chord, span and rod position; another model's reference area (m²),
+# reference length as `chord` and moment reference point behind the mount), and the ambient
+# pressure (hPa). The reference values the formulas use come from library.reference().
+DEFAULT_CONSTANTS: dict[str, Any] = {
+    "model": "NACA 0012", "model_tag": "", "kind": "airfoil", "shape": {"kind": "naca", "code": "0012"},
+    "aoa": 0.0, "chord": 0.10, "span": 0.20, "pivot": 0.025, "area": 0.0, "ref_offset": 0.0, "p_amb": 975.0}
+TEXT_CONSTANTS = {"model", "model_tag", "kind"}
 DEFAULT_FORMULAS = [
     {"key": "ld", "label": "L/D", "unit": "", "expression": "lift / drag", "digits": 1},
     {"key": "cl", "label": "C_L", "unit": "", "expression": "lift / (q * area)", "digits": 3},
@@ -116,8 +120,9 @@ class Deriver:
         for key, label, unit, digits, color, desc in (
                 ("lift", "Lift", "N", 3, "--lift", "Force balance: calibration matrix · (cells − zero)"),
                 ("drag", "Drag", "N", 3, "--drag", "Force balance: calibration matrix · (cells − zero)"),
-                ("moment", "Pitching moment (c/4)", "N·m", 4, "--moment",
-                 "About the quarter chord, nose-up positive: measured about the rod, moved by chord, rod position and angle")):
+                ("moment", "Pitching moment", "N·m", 4, "--moment",
+                 "About the model's moment reference point (an airfoil's quarter chord), nose-up positive: measured "
+                 "about the rod, moved there with the model's dimensions and angle")):
             d(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500, description=desc))
 
     def _load_formulas(self) -> None:
@@ -144,13 +149,17 @@ class Deriver:
         return sorted(set(self.store.channels) | set(self.constant_env()))
 
     def constants_dict(self) -> dict[str, Any]:
-        """The model constants as the UI shows them, with the derived reference area."""
-        return {**self.constants, "area": self.constant_env()["area"]}
+        """The model constants as the UI shows them, with the reference values the formulas use."""
+        env = self.constant_env()
+        return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"]}
 
     def constant_env(self) -> dict[str, float]:
+        """The constants formulas can use: aoa, chord (the reference length), span, area (the
+        reference area), pivot, ref_offset (the moment reference point behind the rod), p_amb."""
         c = self.constants
-        return {"aoa": float(c["aoa"]), "chord": float(c["chord"]), "span": float(c["span"]),
-                "area": float(c["chord"]) * float(c["span"]), "pivot": float(c["pivot"]), "p_amb": float(c["p_amb"])}
+        num = {k: float(c[k]) for k in ("chord", "span", "pivot", "area", "ref_offset")}
+        return {"aoa": float(c["aoa"]), "span": num["span"], "pivot": num["pivot"], "p_amb": float(c["p_amb"]),
+                **reference({**num, "kind": c["kind"]})}
 
     def check_key(self, key: str) -> None:
         """A formula's key is a name other formulas use: it must not hide a constant, a function or
@@ -209,7 +218,7 @@ class Deriver:
         allowed = set(DEFAULT_CONSTANTS)
         for k, v in values.items():
             if k in allowed:
-                self.constants[k] = str(v) if k in TEXT_CONSTANTS else float(v)
+                self.constants[k] = str(v) if k in TEXT_CONSTANTS else v if k == "shape" else float(v)
         self.db.set_setting("constants", self.constants)
         self.db.event("constant.changed", {k: v for k, v in values.items() if k in allowed})
 
@@ -276,8 +285,7 @@ class Deriver:
                     raise ValueError("not calibrated")
                 loads = self.bal_cal.loads(raw)
                 c = self.constant_env()
-                loads["moment"] = moment_quarter_chord(loads["moment"], loads["lift"], loads["drag"],
-                                                       c["chord"], c["pivot"], c["aoa"])
+                loads["moment"] = moment_about(loads["moment"], loads["lift"], loads["drag"], c["ref_offset"], c["aoa"])
             except (ZeroDivisionError, KeyError, TypeError, ValueError):
                 # A broken balance calibration must not stop the formulas below.
                 loads = {"lift": None, "drag": None, "moment": None}
