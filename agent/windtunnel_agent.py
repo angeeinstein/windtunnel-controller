@@ -431,6 +431,16 @@ def prune_jobs():
 def run_job(job_id):
     """Entry point of the job process (in its transient unit)."""
     job = job_read(job_id)
+    # A stop (job.stop, or systemd stopping the unit) can come at any moment, also before the
+    # command has started: it is passed on to the command's process group once there is one.
+    running = {"process": None, "stop": False}
+
+    def on_term(*_):
+        running["stop"] = True
+        if running["process"]:
+            os.killpg(running["process"].pid, signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, on_term)
     job.update(pid=os.getpid(), started=time.time())
     job_write(job)
     env = {**os.environ, "TERM": "dumb", "LANG": "C.UTF-8", "HOME": "/root",
@@ -446,7 +456,9 @@ def run_job(job_id):
                 output.write(f"{error}\nFailed.\n".encode())
                 code = 127
             else:
-                signal.signal(signal.SIGTERM, lambda *_: os.killpg(process.pid, signal.SIGTERM))
+                running["process"] = process
+                if running["stop"]:
+                    os.killpg(process.pid, signal.SIGTERM)
                 code = process.wait()
                 output.write(("\nFinished.\n" if code == 0 else f"\nFailed (exit code {code}).\n").encode())
     finally:
@@ -1145,6 +1157,11 @@ def job_stop(args):
     job = job_read(args["job"])
     if job["kind"] != "serial-monitor":
         raise Refused("only reading a node's console can be stopped", "refused")
+    # Just started: run-job writes its pid within a moment of being launched.
+    deadline = time.monotonic() + 5
+    while job_state(job) == "running" and not job_alive(job) and time.monotonic() < deadline:
+        time.sleep(0.1)
+        job = job_read(job["id"])
     if job_state(job) == "running" and job_alive(job):
         with contextlib.suppress(ProcessLookupError):
             os.kill(job["pid"], signal.SIGTERM)  # run-job passes it on; the reader ends cleanly
@@ -1160,6 +1177,7 @@ def monitor(port, seconds, reset):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     end = time.monotonic() + float(seconds)
     first = True
+    lost = False  # said once per time the board is gone
     while time.monotonic() < end:
         try:
             con = serial.Serial()
@@ -1185,8 +1203,12 @@ def monitor(port, seconds, reset):
                 try:
                     data = con.read(512)
                 except (OSError, serial.SerialException):
-                    print("The board left USB (it restarts); waiting for it.", flush=True)
+                    if not lost:
+                        print("The board left USB (it restarts); waiting for it.", flush=True)
+                    lost = True
+                    time.sleep(0.5)  # not at once: a port another program also reads fails again at once
                     break
+                lost = False
                 *lines, rest = (rest + data).split(b"\n")
                 for line in lines:
                     text = line.decode("utf-8", "replace").rstrip("\r")

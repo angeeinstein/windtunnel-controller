@@ -44,6 +44,9 @@ function reasonText(r: number): string {
   return `reason ${r}`;
 }
 
+/** Reset reasons (firmware device.cpp) of a start that followed a failure, not a restart. */
+const CRASH_RESETS = ['panic', 'int_wdt', 'task_wdt', 'wdt', 'brownout', 'power_glitch', 'cpu_lockup'];
+
 const ipv4 = (s: string) => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
 
 export class ConsoleWatch {
@@ -51,6 +54,7 @@ export class ConsoleWatch {
   deviceId = '';
   firmware = '';
   boots = 0;
+  crashBoots = 0; // starts after a crash, a watchdog or a brownout (not after a restart by hand)
   resetReason = '';
   download = false; // the boot ROM waits for a flasher
   notProvisioned = false;
@@ -81,6 +85,7 @@ export class ConsoleWatch {
       // A (new) start of the firmware: what an earlier start found no longer counts.
       this.boots += 1;
       [, this.deviceId, this.firmware, this.resetReason] = m;
+      if (CRASH_RESETS.includes(this.resetReason)) this.crashBoots += 1;
       this.deviceId = this.deviceId.replace(/,$/, '');
       this.download = false;
       this.wifiFailures = [];
@@ -166,7 +171,7 @@ function problemOf(w: ConsoleWatch, quietS: number, host: string): Problem | nul
     return { title: 'The node has no network settings', text: 'Its settings area is empty. Flash it again from here.' };
   if (w.noToken)
     return { title: 'The node has no node key', text: 'The server will not accept it. Flash it again from here.' };
-  if (w.crash || w.boots >= 3)
+  if (w.crash || w.crashBoots >= 2)
     return {
       title: 'The node restarts again and again',
       text:

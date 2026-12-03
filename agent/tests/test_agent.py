@@ -394,6 +394,16 @@ class JobTest(AgentTest):
         self.assertIn("I (812) net: connecting to WiFi 'Home'\n", status["log_tail"])
         self.assertIn("W (3920) net: WiFi disconnected (reason 201), retrying in 1000 ms\n", status["log_tail"])
 
+    def test_a_stop_right_after_the_start_is_not_lost(self):
+        """job.stop before run-job has written its pid (fresh review): it waits for it, and
+        run-job passes the stop on even if it came before the command started."""
+        job_id = agent.job_start("serial-monitor", "Console", [sys.executable, "-c", "import time; time.sleep(60)"])
+        started = time.time()
+        self.assertTrue(self.request("job.stop", {"job": job_id})["ok"])
+        status = self.wait_for_job(job_id, seconds=15)
+        self.assertNotEqual(status["state"], "running")
+        self.assertLess(time.time() - started, 15)
+
     def test_only_reading_a_console_can_be_stopped(self):
         job_id = agent.job_start("serial-flash", "Flash", [sys.executable, "-c", "pass"])
         self.wait_for_job(job_id)

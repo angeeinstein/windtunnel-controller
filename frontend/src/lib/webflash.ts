@@ -105,7 +105,8 @@ export async function flashFromBrowser(nodeName: string, p: FlashProgress): Prom
         calculateMD5Hash: (image) => SparkMD5.ArrayBuffer.hash(image.slice().buffer),
       });
       p.line('Done. Restarting the node…');
-      await restart(transport, nativeUsb);
+      // Written and checked: a board on its own USB may leave the bus halfway through its restart.
+      await restart(transport, nativeUsb).catch(() => undefined);
       return port;
     } catch (e) {
       // The board is restarted so it does not stay in its download mode. The PIN ran out (the
@@ -167,12 +168,15 @@ export class BrowserConsole {
       return true;
     } catch {
       await this.port.close().catch(() => undefined);
-      const same = (q: SerialPort) => {
-        const i = q.getInfo();
-        return i.usbVendorId === this.info.usbVendorId && i.usbProductId === this.info.usbProductId;
-      };
-      const again = (await navigator.serial.getPorts()).find((q) => q !== this.port && !q.readable && same(q));
-      if (again) this.port = again;
+      // Only a board on the chip's own USB comes back as a new port after restarting, and only
+      // once its old port is gone: a port that is just busy is opened again, never another board.
+      const ports = await navigator.serial.getPorts();
+      if (this.info.usbVendorId === ESPRESSIF_USB && !ports.includes(this.port)) {
+        const again = ports.find(
+          (q) => !q.readable && q.getInfo().usbVendorId === this.info.usbVendorId && q.getInfo().usbProductId === this.info.usbProductId,
+        );
+        if (again) this.port = again;
+      }
       return false;
     }
   }
