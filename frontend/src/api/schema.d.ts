@@ -326,6 +326,42 @@ export interface paths {
         patch: operations["patch_constants_api_constants_patch"];
         trace?: never;
     };
+    "/api/airfoils": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Airfoils */
+        get: operations["airfoils_api_airfoils_get"];
+        put?: never;
+        /** Add Airfoil */
+        post: operations["add_airfoil_api_airfoils_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/airfoils/{airfoil_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Airfoil */
+        put: operations["put_airfoil_api_airfoils__airfoil_id__put"];
+        post?: never;
+        /** Delete Airfoil */
+        delete: operations["delete_airfoil_api_airfoils__airfoil_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/formulas": {
         parameters: {
             query?: never;
@@ -388,7 +424,10 @@ export interface paths {
         /** Calibrations */
         get: operations["calibrations_api_calibrations_get"];
         put?: never;
-        /** Save Calibration */
+        /**
+         * Save Calibration
+         * @description The airspeed calibration from captured points (the balance has its own: /calibrations/balance).
+         */
         post: operations["save_calibration_api_calibrations_post"];
         delete?: never;
         options?: never;
@@ -441,6 +480,23 @@ export interface paths {
         put?: never;
         /** Capture */
         post: operations["capture_api_calibration_capture_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calibrations/balance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Balance Calibration */
+        post: operations["save_balance_calibration_api_calibrations_balance_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1184,6 +1240,24 @@ export interface components {
             /** Template */
             template: string;
         };
+        /** AirfoilBody */
+        AirfoilBody: {
+            /** Tag */
+            tag: string;
+            /** Name */
+            name: string;
+            /** Chord */
+            chord: number;
+            /** Span */
+            span: number;
+            /** Pivot */
+            pivot: number;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+        };
         /** ApBody */
         ApBody: {
             /** Ssid */
@@ -1196,20 +1270,56 @@ export interface components {
              */
             channel?: number;
         };
-        /** CalibrationBody */
-        CalibrationBody: {
+        /** BalanceCalibrationBody */
+        BalanceCalibrationBody: {
+            /** Zero */
+            zero: {
+                [key: string]: number;
+            };
+            /** Points */
+            points: components["schemas"]["BalancePoint"][];
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+            /**
+             * Save
+             * @default false
+             */
+            save?: boolean;
+        };
+        /** BalancePoint */
+        BalancePoint: {
+            /** Raw */
+            raw: {
+                [key: string]: number;
+            };
             /**
              * Kind
              * @enum {string}
              */
-            kind: "airspeed" | "balance";
+            kind: "mass" | "pull";
+            /** Grams */
+            grams: number;
+            /**
+             * Position Mm
+             * @default 0
+             */
+            position_mm?: number;
+        };
+        /** CalibrationBody */
+        CalibrationBody: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "airspeed";
             /** Points */
             points: [
                 number,
                 number
             ][];
-            /** Cell */
-            cell?: string | null;
             /**
              * Reference
              * @default
@@ -1233,13 +1343,12 @@ export interface components {
              * @enum {string}
              */
             kind: "airspeed" | "balance";
-            /** Cell */
-            cell?: string | null;
             /**
              * Seconds
              * @default 5
              */
             seconds?: number;
+            load?: components["schemas"]["TestLoad"] | null;
         };
         /** ConfigBody */
         ConfigBody: {
@@ -1252,12 +1361,16 @@ export interface components {
         ConstantsBody: {
             /** Model */
             model?: string | null;
+            /** Airfoil */
+            airfoil?: string | null;
             /** Aoa */
             aoa?: number | null;
             /** Chord */
             chord?: number | null;
             /** Span */
             span?: number | null;
+            /** Pivot */
+            pivot?: number | null;
             /** P Amb */
             p_amb?: number | null;
         };
@@ -1500,6 +1613,27 @@ export interface components {
             airspeed?: number | null;
             /** Fan */
             fan?: number | null;
+        };
+        /**
+         * TestLoad
+         * @description The weight on the balance during a capture: none (zero), on the model, or over the pulley.
+         */
+        TestLoad: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "none" | "mass" | "pull";
+            /**
+             * Grams
+             * @default 0
+             */
+            grams?: number;
+            /**
+             * Position Mm
+             * @default 0
+             */
+            position_mm?: number;
         };
         /** TimeBody */
         TimeBody: {
@@ -2214,6 +2348,133 @@ export interface operations {
             };
         };
     };
+    airfoils_api_airfoils_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    add_airfoil_api_airfoils_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AirfoilBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_airfoil_api_airfoils__airfoil_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                airfoil_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AirfoilBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_airfoil_api_airfoils__airfoil_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                airfoil_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     formulas_api_formulas_get: {
         parameters: {
             query?: never;
@@ -2452,6 +2713,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CaptureBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_balance_calibration_api_calibrations_balance_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BalanceCalibrationBody"];
             };
         };
         responses: {

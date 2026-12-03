@@ -19,6 +19,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .airfoils import AirfoilError, constants_of
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
@@ -26,7 +27,7 @@ from .control import measure_fan
 from .export import export_channels, file_name, free_path, make_writer, preview, write_csv
 from .formula import FormulaError
 from .nodes import TEMPLATES, NodeError
-from .physics import fit_polynomial
+from .physics import BALANCE_OUTPUTS, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
 
 if TYPE_CHECKING:
@@ -333,20 +334,93 @@ def constants(c: Core = Depends(core)) -> dict:
 
 class ConstantsBody(Body):
     model: str | None = Field(None, max_length=120)
+    airfoil: str | None = Field(None, max_length=20)  # a library number: sets model, chord, span and pivot
     aoa: float | None = Field(None, ge=-90, le=90)
     chord: float | None = Field(None, gt=0, le=5)
     span: float | None = Field(None, gt=0, le=5)
+    pivot: float | None = Field(None, ge=0, le=5)
     p_amb: float | None = Field(None, ge=500, le=1200)
+
+
+MODEL_SHAPE = ("model", "chord", "span", "pivot")
 
 
 @router.patch("/constants")
 async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     values = body.model_dump(exclude_none=True)
+    if values.get("airfoil"):
+        row = c.airfoils.by_tag(values["airfoil"])
+        if row is None:
+            raise fail(404, "unknown_airfoil", f"There is no airfoil number {values['airfoil']} in the library.")
+        values.update(constants_of(row))
+    elif any(k in values for k in MODEL_SHAPE):
+        values["airfoil"] = ""  # own values: no longer the library's airfoil
+    if "chord" in values or "pivot" in values:
+        chord, pivot = values.get("chord", c.deriver.constants["chord"]), values.get("pivot", c.deriver.constants["pivot"])
+        if pivot > chord:
+            raise fail(400, "invalid_pivot", f"The rod ({pivot * 1000:.1f} mm from the leading edge) would be behind the "
+                       f"trailing edge (chord {chord * 1000:.1f} mm). Change the rod position first.")
     c.deriver.set_constants(values)
-    if "aoa" in values and c.plant is not None:
-        c.plant.aoa_deg = values["aoa"]
+    c.sync_plant()
     c.ui.event("constants.changed", c.deriver.constants_dict())  # other screens show what the formulas use
     return c.deriver.constants_dict()
+
+
+class AirfoilBody(Body):
+    tag: str = Field(min_length=1, max_length=20)
+    name: str = Field(min_length=1, max_length=120)
+    chord: float = Field(gt=0, le=5)
+    span: float = Field(gt=0, le=5)
+    pivot: float = Field(ge=0, le=5)
+    note: str = Field("", max_length=500)
+
+
+def _airfoils(c: Core) -> dict:
+    return {"airfoils": c.airfoils.list(), "next_tag": c.airfoils.next_tag()}
+
+
+def _follow_library(c: Core, row: dict | None, deleted: bool = False) -> None:
+    """The model constants follow a change to the library airfoil that is in the tunnel."""
+    current = c.deriver.constants.get("airfoil")
+    if row is None or not current or current != row.get("old_tag", row["tag"]):
+        return
+    c.deriver.set_constants({"airfoil": ""} if deleted else constants_of(row))
+    c.sync_plant()
+    c.ui.event("constants.changed", c.deriver.constants_dict())
+
+
+@router.get("/airfoils")
+def airfoils(c: Core = Depends(core)) -> dict:
+    return _airfoils(c)
+
+
+@router.post("/airfoils")
+async def add_airfoil(body: AirfoilBody, c: Core = Depends(core)) -> dict:
+    try:
+        c.airfoils.save(None, body.model_dump())
+    except AirfoilError as e:
+        raise fail(400, "invalid_airfoil", str(e)) from e
+    c.ui.event("airfoils.changed", {})
+    return _airfoils(c)
+
+
+@router.put("/airfoils/{airfoil_id}")
+async def put_airfoil(airfoil_id: RowId, body: AirfoilBody, c: Core = Depends(core)) -> dict:
+    old = c.airfoils.get(airfoil_id)
+    try:
+        row = c.airfoils.save(airfoil_id, body.model_dump())
+    except AirfoilError as e:
+        raise fail(404 if old is None else 400, "invalid_airfoil", str(e)) from e
+    _follow_library(c, {**row, "old_tag": old["tag"]} if old else None)
+    c.ui.event("airfoils.changed", {})
+    return _airfoils(c)
+
+
+@router.delete("/airfoils/{airfoil_id}")
+async def delete_airfoil(airfoil_id: RowId, c: Core = Depends(core)) -> dict:
+    _follow_library(c, c.airfoils.delete(airfoil_id), deleted=True)
+    c.ui.event("airfoils.changed", {})
+    return _airfoils(c)
 
 
 @router.get("/formulas")
@@ -399,7 +473,8 @@ async def delete_formula(key: str, c: Core = Depends(core)) -> dict:
 def calibrations(c: Core = Depends(core)) -> dict:
     from dataclasses import asdict
     rows = c.db.query("SELECT id,kind,created,active FROM calibrations ORDER BY id DESC LIMIT 50")
-    return {"airspeed": asdict(c.deriver.air_cal), "balance": asdict(c.deriver.bal_cal), "history": [dict(r) for r in rows],
+    bal = c.deriver.bal_cal
+    return {"airspeed": asdict(c.deriver.air_cal), "balance": asdict(bal) if bal else None, "history": [dict(r) for r in rows],
             "sources": c.deriver.sources}
 
 
@@ -443,43 +518,110 @@ async def zero_airspeed(c: Core = Depends(core)) -> dict:
     return {"zero_offset": cal["zero_offset"]}
 
 
-@router.post("/calibration/tare-balance")
-async def tare_balance(c: Core = Depends(core)) -> dict:
-    await _still_air_window(c, "Taring the balance")
-    from dataclasses import asdict
-    cal = asdict(c.deriver.bal_cal)
+def _cell_means(c: Core, seconds: float) -> dict[str, dict[str, float]]:
+    """Mean, standard deviation and count of each load cell over the last `seconds`."""
+    out: dict[str, dict[str, float]] = {}
     for cell, key in c.deriver.sources["cells"].items():
-        st = c.store.stats(key, 2.0)
+        st = c.store.stats(key, seconds)
         if not st.n:
             raise fail(409, "no_data", "No load-cell data. Check the force-balance node.")
-        cal["cells"][cell]["tare"] = st.mean
+        out[cell] = {"mean": st.mean, "sd": st.sd, "n": st.n}
+    return out
+
+
+@router.post("/calibration/tare-balance")
+async def tare_balance(c: Core = Depends(core)) -> dict:
+    if c.deriver.bal_cal is None:
+        raise fail(409, "not_calibrated", "The balance is not calibrated yet. Calibrate it on the Calibration screen; "
+                   "zeroing is the first step there.")
+    await _still_air_window(c, "Zeroing the balance")
+    from dataclasses import asdict
+    cal = asdict(c.deriver.bal_cal)
+    cal["zero"] = {cell: m["mean"] for cell, m in _cell_means(c, 2.0).items()}
     c.deriver.save_calibration("balance", cal)
     c.ui.event("calibration.changed", {"kind": "balance"})
-    return {"tare": {k: v["tare"] for k, v in cal["cells"].items()}}
+    return {"zero": cal["zero"]}
+
+
+class TestLoad(Body):
+    """The weight on the balance during a capture: none (zero), on the model, or over the pulley."""
+    kind: Literal["none", "mass", "pull"]
+    grams: float = Field(0.0, ge=0, le=20000)
+    position_mm: float = Field(0.0, ge=-1000, le=1000)
 
 
 class CaptureBody(Body):
     kind: Literal["airspeed", "balance"]
-    cell: str | None = None
     seconds: float = Field(5.0, ge=1, le=30)
+    load: TestLoad | None = None  # balance: what is on it, so the demo can simulate it
 
 
 @router.post("/calibration/capture", dependencies=ADMIN)
 async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
-    key = c.deriver.sources["dp"] if body.kind == "airspeed" else c.deriver.sources["cells"].get(body.cell or "")
-    if not key:
-        raise fail(400, "invalid_cell", "Unknown load cell")
-    await asyncio.sleep(body.seconds)
-    st = c.store.stats(key, body.seconds)
-    if not st.n:
-        raise fail(409, "no_data", "No data from the sensor")
-    return {"mean": st.mean, "sd": st.sd, "n": st.n}
+    if body.kind == "airspeed":
+        await asyncio.sleep(body.seconds)
+        st = c.store.stats(c.deriver.sources["dp"], body.seconds)
+        if not st.n:
+            raise fail(409, "no_data", "No data from the sensor")
+        return {"mean": st.mean, "sd": st.sd, "n": st.n}
+    # The balance in still air: the fan is held off while the cells are averaged.
+    what = "Calibrating the balance"
+    _require_still(c)
+    c.control.hold = what
+    try:
+        if c.plant is not None:  # demo: the simulated balance carries the weight the person describes
+            load = body.load or TestLoad(kind="none")
+            c.plant.test_load = (load.kind, load.grams, load.position_mm)
+            await asyncio.sleep(0.5)
+        await asyncio.sleep(body.seconds)
+        if c.control.mode != "stopped":
+            raise fail(409, "fan_running", "The fan was started during the measurement. Capture again.")
+        cells = _cell_means(c, body.seconds)
+    finally:
+        if c.control.hold == what:  # only its own hold
+            c.control.hold = None
+        if c.plant is not None:
+            c.plant.test_load = None
+    return {"raw": {k: m["mean"] for k, m in cells.items()}, "sd": {k: m["sd"] for k, m in cells.items()},
+            "n": min(int(m["n"]) for m in cells.values())}
+
+
+class BalancePoint(Body):
+    raw: dict[str, float]
+    kind: Literal["mass", "pull"]
+    grams: float = Field(gt=0, le=20000)
+    position_mm: float = Field(0.0, ge=-1000, le=1000)
+
+
+class BalanceCalibrationBody(Body):
+    zero: dict[str, float]
+    points: list[BalancePoint] = Field(min_length=1, max_length=100)
+    note: str = Field("", max_length=500)
+    save: bool = False  # False: only fit, to show the result before it is saved
+
+
+@router.post("/calibrations/balance", dependencies=ADMIN)
+async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depends(core)) -> dict:
+    inputs = list(c.deriver.sources["cells"])
+    points = [p.model_dump() for p in body.points]
+    if set(body.zero) != set(inputs) or any(set(p["raw"]) != set(inputs) for p in points):
+        raise fail(400, "bad_points", "The points do not match the balance's load cells. Start the calibration again.")
+    try:
+        matrix, residuals = fit_balance(inputs, body.zero, points)
+    except ValueError as e:
+        raise fail(400, "bad_points", str(e)) from e
+    worst = {o: max(abs(r[i]) for r in residuals) for i, o in enumerate(BALANCE_OUTPUTS)}
+    if body.save:
+        c.deriver.save_calibration("balance", {
+            "inputs": inputs, "zero": body.zero, "matrix": matrix, "points": points, "residuals": residuals,
+            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()})
+        c.ui.event("calibration.changed", {"kind": "balance"})
+    return {"inputs": inputs, "matrix": matrix, "residuals": residuals, "worst": worst}
 
 
 class CalibrationBody(Body):
-    kind: Literal["airspeed", "balance"]
+    kind: Literal["airspeed"]
     points: list[tuple[float, float]] = Field(min_length=2, max_length=200)
-    cell: str | None = None
     reference: str = Field("", max_length=200)
     tubing: str = Field("", max_length=200)
     note: str = Field("", max_length=500)
@@ -487,40 +629,20 @@ class CalibrationBody(Body):
 
 @router.post("/calibrations", dependencies=ADMIN)
 async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> dict:
+    """The airspeed calibration from captured points (the balance has its own: /calibrations/balance)."""
     from dataclasses import asdict
-    if body.kind == "airspeed":
-        pts = [(s - c.deriver.air_cal.zero_offset, p) for s, p in body.points]
-        try:
-            coeffs = fit_polynomial(pts, degree=2, through_origin=True)
-        except ValueError as e:
-            raise fail(400, "bad_points", str(e)) from e
-        resid = [p - sum(k * s**i for i, k in enumerate(coeffs)) for s, p in pts]
-        cal = asdict(c.deriver.air_cal)
-        cal.update({"coeffs": coeffs, "points": body.points, "reference": body.reference or cal["reference"],
-                    "calibrated": _today(),
-                    "tubing": body.tubing or cal["tubing"], "note": body.note or "Calibrated in the UI"})
-        c.deriver.save_calibration("airspeed", cal)
-        return {"coeffs": coeffs, "residuals": resid}
-    cal = asdict(c.deriver.bal_cal)
-    if body.cell not in cal["cells"]:
-        raise fail(400, "invalid_cell", "Unknown load cell")
-    # points: (raw counts, mass in g) → slope counts/N
-    pts = [(m * 9.80665 / 1000.0, raw) for raw, m in body.points]
-    n = len(pts)
-    sx, sy = sum(p[0] for p in pts), sum(p[1] for p in pts)
-    sxx, sxy = sum(p[0] ** 2 for p in pts), sum(p[0] * p[1] for p in pts)
-    den = n * sxx - sx * sx
-    if abs(den) < 1e-12:
-        raise fail(400, "bad_points", "Use at least two different masses")
-    k = (n * sxy - sx * sy) / den
-    if not math.isfinite(k) or abs(k) < 1.0:
-        raise fail(400, "bad_points", "The readings hardly change with the mass (less than 1 count per newton). "
-                   "Check that the weights hang on the selected cell, then capture again.")
-    cal["cells"][body.cell]["k"] = k
-    cal["method"] = f"{n}-point weights, {body.note}".strip(", ")
-    cal["calibrated"] = _today()
-    c.deriver.save_calibration("balance", cal)
-    return {"k": k}
+    pts = [(s - c.deriver.air_cal.zero_offset, p) for s, p in body.points]
+    try:
+        coeffs = fit_polynomial(pts, degree=2, through_origin=True)
+    except ValueError as e:
+        raise fail(400, "bad_points", str(e)) from e
+    resid = [p - sum(k * s**i for i, k in enumerate(coeffs)) for s, p in pts]
+    cal = asdict(c.deriver.air_cal)
+    cal.update({"coeffs": coeffs, "points": body.points, "reference": body.reference or cal["reference"],
+                "calibrated": _today(),
+                "tubing": body.tubing or cal["tubing"], "note": body.note or "Calibrated in the UI"})
+    c.deriver.save_calibration("airspeed", cal)
+    return {"coeffs": coeffs, "residuals": resid}
 
 
 def _today() -> str:

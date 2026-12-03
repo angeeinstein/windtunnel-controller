@@ -10,7 +10,7 @@ import math
 import random
 from dataclasses import dataclass, field
 
-from ..physics import AirspeedCalibration, air_density
+from ..physics import BALANCE_OUTPUTS, AirspeedCalibration, _solve, air_density, calibration_load
 
 FAN_MAP = [(0, 0.0), (5, 0.0), (10, 0.6), (15, 1.8), (20, 3.1), (25, 4.5), (30, 5.8), (35, 7.4), (40, 8.8),
            (45, 10.0), (50, 11.5), (55, 12.9), (60, 14.1), (65, 15.4), (70, 16.8), (75, 18.0), (80, 19.3),
@@ -35,15 +35,25 @@ class Plant:
     p_amb: float = 975.0       # hPa
     aoa_deg: float = 4.0
     chord: float = 0.10
-    span: float = 0.30
+    span: float = 0.20
+    pivot: float = 0.025       # the rod's distance from the leading edge
     rng: random.Random = field(default_factory=lambda: random.Random(7))
     sensor_cal: AirspeedCalibration = field(default_factory=AirspeedCalibration)
     zero_error: float = 0.003  # SDP raw offset at zero flow (removable with "zero")
+    # The balance as the bachelor thesis built it (docs/hardware/force-balance.md): two lift cells
+    # 99 mm apart along the flow, the front one 29 mm ahead of the rod, and the drag acting 335 mm
+    # above them, so drag tilts the lift cells. Counts per newton differ (different cells, one
+    # mounted the other way round); the drag cell feels a little of the lift.
     cells_offset: dict[str, float] = field(default_factory=lambda: {"lift_front": 81234.0, "lift_rear": -40211.0,
                                                                      "drag": 12650.0})
-    cells_k: dict[str, float] = field(default_factory=lambda: {"lift_front": 20850.0, "lift_rear": 21120.0,
-                                                                "drag": 20400.0})
-    balance_d: float = 0.08
+    cells_k: dict[str, float] = field(default_factory=lambda: {"lift_front": -21480.0, "lift_rear": 20730.0,
+                                                                "drag": 51200.0})
+    cell_x: tuple[float, float] = (-0.029, 0.070)  # lift cells along the flow from the rod, m
+    drag_height: float = 0.335                       # the rod above the lift cells, m
+    drag_feels_lift: float = 0.02
+    # A calibration weight the person says is on the balance: (kind, grams, position_mm); see
+    # physics.calibration_load. Set by the capture endpoint in demo mode only.
+    test_load: tuple[str, float, float] | None = None
 
     def step(self, dt: float) -> None:
         self.drive += max(-10 * dt, min(6 * dt, self.u - self.drive))
@@ -69,19 +79,40 @@ class Plant:
         return s + 0.0025 * self.gauss() + self.zero_error, self.t_air + 0.03 * self.gauss()
 
     def loads(self) -> tuple[float, float, float]:
+        """Aerodynamic lift, drag (N) and pitching moment about the rod (N·m, nose-up positive)."""
         q = 0.5 * self.rho * self.v * self.v
         area = self.chord * self.span
         a = math.radians(self.aoa_deg)
         cl = 2 * math.pi * a * 0.85
         cd = 0.014 + 0.045 * cl * cl
-        return q * area * cl, q * area * cd, q * area * self.chord * -0.02
+        lift, drag, m_c4 = q * area * cl, q * area * cd, q * area * self.chord * -0.02
+        d = self.chord / 4 - self.pivot  # the quarter chord behind the rod
+        return lift, drag, m_c4 - lift * d * math.cos(a) - drag * d * math.sin(a)
+
+    def cell_forces(self, lift: float, drag: float, moment: float) -> dict[str, float]:
+        """What each cell feels (N) under these loads at the rod: the two lift cells carry the lift
+        and the moment, the drag's included (it acts drag_height above them)."""
+        xf, xr = self.cell_x
+        m = moment + drag * self.drag_height
+        front = (m + xr * lift) / (xr - xf)
+        return {"lift_front": front, "lift_rear": lift - front, "drag": drag + self.drag_feels_lift * lift}
 
     def cell_raw(self) -> dict[str, float]:
         lift, drag, moment = self.loads()
+        if self.test_load:
+            tl, td, tm = calibration_load(*self.test_load) if self.test_load[0] != "none" else (0.0, 0.0, 0.0)
+            lift, drag, moment = lift + tl, drag + td, moment + tm
         buffet = 0.004 * self.v
-        f = {
-            "lift_front": 0.55 * lift + moment / self.balance_d + buffet * self.gauss(),
-            "lift_rear": 0.45 * lift - moment / self.balance_d + buffet * self.gauss(),
-            "drag": drag + 0.6 * buffet * self.gauss(),
-        }
+        f = self.cell_forces(lift + buffet * self.gauss(), drag + 0.6 * buffet * self.gauss(), moment)
         return {k: self.cells_offset[k] + f[k] * self.cells_k[k] + 35 * self.gauss() for k in f}
+
+    def exact_calibration(self) -> dict:
+        """The calibration a perfect weight calibration of this simulated balance would give."""
+        names = list(self.cells_k)
+        # Counts per unit lift, drag and moment: the columns of counts = A · loads.
+        cols = [self.cell_forces(*(1.0 if i == j else 0.0 for j in range(3))) for i in range(3)]
+        a = [[cols[j][n] * self.cells_k[n] for j in range(3)] for n in names]
+        inv_cols = [_solve(a, [1.0 if r == o else 0.0 for r in range(3)]) for o in range(3)]
+        matrix = [[inv_cols[k][o] for k in range(3)] for o in range(len(BALANCE_OUTPUTS))]
+        return {"inputs": names, "zero": dict(self.cells_offset), "matrix": matrix, "points": [], "residuals": [],
+                "method": "Demo: the exact calibration of the simulated balance", "calibrated": "Demo"}

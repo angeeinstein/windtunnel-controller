@@ -46,6 +46,11 @@ SCHEMA = [
     """
     DELETE FROM settings WHERE key = 'pin_hash';
     """,
+    # version 3: the airfoil library (D50): the models the institute has, by the number written on them
+    """
+    CREATE TABLE airfoils (id INTEGER PRIMARY KEY, tag TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+        chord REAL NOT NULL, span REAL NOT NULL, pivot REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
+    """,
 ]
 
 
@@ -120,6 +125,8 @@ class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.conn = connect(path)
+        # A database made just now (not one with data from earlier starts): demo seeding uses it.
+        self.created = self.conn.execute("PRAGMA user_version").fetchone()[0] == 0
         migrate(self.conn, path)
         self.lock = threading.Lock()
         self._readers = threading.local()  # per-thread read connections, see read()

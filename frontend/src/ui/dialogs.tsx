@@ -108,7 +108,10 @@ function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: r
       else if (e.key === 'Backspace') ref.current('⌫');
       else if (e.key === '.' || e.key === ',') ref.current('.');
       else if (e.key === '-') ref.current('-');
-      else if (e.key === 'Enter') document.getElementById('kp-set')?.click();
+      else if (e.key === 'Enter') {
+        e.preventDefault(); // not also a press of the button behind the pad that opened it
+        document.getElementById('kp-set')?.click();
+      }
     };
     document.addEventListener('keydown', kd);
     return () => document.removeEventListener('keydown', kd);
@@ -237,7 +240,10 @@ function PinPad({ pin, setPin, length, status, okLabel, onOk, busy }: {
     const kd = (e: KeyboardEvent) => {
       if (/^[0-9]$/.test(e.key)) ref.current(e.key);
       else if (e.key === 'Backspace') ref.current('⌫');
-      else if (e.key === 'Enter') ref.current('ok');
+      else if (e.key === 'Enter') {
+        e.preventDefault();
+        ref.current('ok');
+      }
     };
     document.addEventListener('keydown', kd);
     return () => document.removeEventListener('keydown', kd);

@@ -95,7 +95,7 @@ def test_formula_test_and_constants(client):
     r = client.post("/api/formulas/test", json={"expression": "import os"}).json()
     assert r["ok"] is False
     c = client.patch("/api/constants", json={"aoa": 6.5}).json()
-    assert c["aoa"] == 6.5 and abs(c["area"] - 0.03) < 1e-9
+    assert c["aoa"] == 6.5 and abs(c["area"] - 0.02) < 1e-9
 
 
 def test_node_handshake_and_adoption(client):
@@ -308,14 +308,75 @@ def test_constants_and_controller_changes_reach_other_screens(client):
     assert seen["controller.changed"]["kp"] == 2.5
 
 
-def test_balance_calibration_rejects_a_flat_cell(client):
-    """Same counts for two masses (unloaded cell) would save k = 0 (Codex P2)."""
+def test_balance_calibration_from_known_loads(client):
+    """The wizard's points give the matrix; a dry run shows the result without saving it."""
+    from windtunnel.physics import calibration_load
+    from windtunnel.sim.plant import Plant
+
+    plant = Plant()
+
+    def counts(kind, grams, x):
+        f = plant.cell_forces(*calibration_load(kind, grams, x))
+        return {k: plant.cells_offset[k] + f[k] * plant.cells_k[k] + (7 if kind == "pull" else -5) for k in f}
+
+    pts = [{"raw": counts(k, g, x), "kind": k, "grams": g, "position_mm": x}
+           for k, g, x in (("mass", 500, -30), ("mass", 700, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0))]
+    body = {"zero": plant.cells_offset, "points": pts}
+    assert client.post("/api/calibrations/balance", json=body).status_code == 403  # needs the PIN
     client.post("/api/auth/unlock", json={"pin": "1234"})
-    r = client.post("/api/calibrations", json={"kind": "balance", "cell": "lift_front", "points": [[100, 0], [100, 1000]]})
-    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_points"
-    r = client.post("/api/calibrations", json={"kind": "balance", "cell": "lift_front",
-                                               "points": [[0, 0], [98066.5, 1000]]})
-    assert r.status_code == 200 and abs(r.json()["k"] - 10000) < 1e-6
+    before = client.get("/api/calibrations").json()["balance"]
+    r = client.post("/api/calibrations/balance", json=body)
+    assert r.status_code == 200 and max(r.json()["worst"].values()) < 0.01
+    assert client.get("/api/calibrations").json()["balance"] == before  # a dry run saves nothing
+    r = client.post("/api/calibrations/balance", json={**body, "save": True, "note": "test"})
+    saved = client.get("/api/calibrations").json()["balance"]
+    assert saved["matrix"] == r.json()["matrix"] and saved["method"] == "5 known loads, test"
+    r = client.post("/api/calibrations/balance", json={**body, "points": [p for p in pts if p["kind"] == "mass"]})
+    assert r.status_code == 400 and "Pull on the string" in r.json()["error"]["message"]
+
+
+def test_airfoil_library_sets_the_model(client):
+    lib = client.get("/api/airfoils").json()
+    assert [a["tag"] for a in lib["airfoils"]] == ["1", "2", "3"] and lib["next_tag"] == "4"  # demo entries
+    new = {"tag": "4", "name": "Clark Y", "chord": 0.14, "span": 0.2, "pivot": 0.035, "note": "printed 2026"}
+    assert client.post("/api/airfoils", json=new).status_code == 200
+    r = client.post("/api/airfoils", json={**new, "name": "Other"})
+    assert r.status_code == 400 and "already used by Clark Y" in r.json()["error"]["message"]
+    r = client.post("/api/airfoils", json={**new, "tag": "5", "pivot": 0.2})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_airfoil"
+    c = client.patch("/api/constants", json={"airfoil": "4"}).json()
+    assert (c["model"], c["chord"], c["pivot"], c["airfoil"]) == ("Clark Y", 0.14, 0.035, "4")
+    assert abs(c["area"] - 0.028) < 1e-12
+    # The library airfoil in the tunnel is measured again: the model follows.
+    aid = next(a["id"] for a in client.get("/api/airfoils").json()["airfoils"] if a["tag"] == "4")
+    client.put(f"/api/airfoils/{aid}", json={**new, "tag": "14", "chord": 0.141})
+    c = client.get("/api/constants").json()
+    assert (c["airfoil"], c["chord"]) == ("14", 0.141)
+    # Own values make it a model of its own; deleting the entry keeps the values.
+    assert client.patch("/api/constants", json={"chord": 0.15}).json()["airfoil"] == ""
+    client.patch("/api/constants", json={"airfoil": "14"})
+    client.delete(f"/api/airfoils/{aid}")
+    c = client.get("/api/constants").json()
+    assert (c["airfoil"], c["model"], c["chord"]) == ("", "Clark Y", 0.141)
+    assert client.patch("/api/constants", json={"airfoil": "99"}).status_code == 404
+    assert client.patch("/api/constants", json={"pivot": 0.5}).status_code == 400
+    assert client.patch("/api/constants", json={"aoa": 3}).status_code == 200  # only lengths are checked
+    # A number with a character str.isdigit takes for a digit ("²") must not break the library.
+    assert client.post("/api/airfoils", json={**new, "tag": "²"}).status_code == 200
+    assert client.get("/api/airfoils").status_code == 200
+
+
+def test_demo_start_never_calibrates_a_real_balance(tmp_path):
+    """A demo start on the tunnel's own database must not save the simulated balance's calibration
+    nor add demo airfoils (backend review)."""
+    from windtunnel.db import Database
+
+    Database(tmp_path / "windtunnel.db").set_setting("constants", {"chord": 0.12})  # an existing tunnel database
+    with TestClient(create_app(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)) as c:
+        assert c.get("/api/calibrations").json()["balance"] is not None  # the demo uses it in memory
+        assert c.get("/api/airfoils").json()["airfoils"] == []
+    db = Database(tmp_path / "windtunnel.db")
+    assert not db.query("SELECT 1 FROM calibrations WHERE kind='balance'")
 
 
 def test_exports_never_overwrite_each_other(tmp_path):

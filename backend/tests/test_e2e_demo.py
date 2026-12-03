@@ -46,6 +46,24 @@ def test_demo_end_to_end(tmp_path):
         assert v > 4, f"airspeed did not rise: {v}"
         httpx.post(base + "/api/control/stop")
         assert httpx.get(base + "/api/state").json()["control"]["mode"] == "stopped"
+        # The balance wizard on the simulated balance: zero, weights at two places, a pull, fit.
+        while abs(httpx.get(base + "/api/state").json()["values"]["airspeed"]["v"]) > 1.0:
+            time.sleep(0.5)
+        admin = httpx.Client(base_url=base, timeout=10)
+        assert admin.post("/api/auth/unlock", json={"pin": "1234"}).status_code == 200
+
+        def capture(load):
+            r = admin.post("/api/calibration/capture", json={"kind": "balance", "seconds": 1, "load": load})
+            assert r.status_code == 200, r.text
+            return r.json()["raw"]
+
+        zero = capture({"kind": "none"})
+        loads = [("mass", 500, -30), ("mass", 700, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0)]
+        pts = [{"raw": capture({"kind": k, "grams": g, "position_mm": x}), "kind": k, "grams": g, "position_mm": x}
+               for k, g, x in loads]
+        r = admin.post("/api/calibrations/balance", json={"zero": zero, "points": pts, "save": True})
+        assert r.status_code == 200, r.text
+        assert r.json()["worst"]["lift"] < 0.05 and r.json()["worst"]["moment"] < 0.005
     finally:
         server.should_exit = True
         th.join(timeout=10)
