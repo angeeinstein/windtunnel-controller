@@ -2,7 +2,7 @@
    calibration, force balance cells, tare, weight calibration, controller tuning. */
 import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
-import type { AirspeedCalibration, CalibrationsResponse, ControllerSettings } from '../api/models';
+import type { AirspeedCalibration, BalanceFit, BalanceLoad, BalancePoint, CalibrationsResponse, ControllerSettings } from '../api/models';
 import { cssVar, dateTime, fmt, vconv, vunit } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -10,6 +10,8 @@ import { newestJob, noteStop, onEvent, setLive, stopsSoFar, useLive } from '../s
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
+import { AirfoilDrawing, type Mark } from '../ui/AirfoilDrawing';
+import { modelTitle } from '../lib/model';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const cellName = (c: string) => (c.charAt(0).toUpperCase() + c.slice(1)).replace(/_/g, ' ');
@@ -58,7 +60,6 @@ export function CalibrationView() {
   useEffect(() => onEvent('controller.changed', reloadCtl), [reloadCtl]);
   useNow(500);
   const values = useLive.getState().values;
-  const control = useLive((s) => s.control);
 
   if (!cal) {
     return (
@@ -78,16 +79,6 @@ export function CalibrationView() {
   const acc = accuracy(A);
   const c1 = A.coeffs[1] ?? 0;
   const c2 = A.coeffs[2] ?? 0;
-  const tare = () =>
-    control?.mode !== 'stopped'
-      ? toast('Stop the fan first')
-      : confirmDialog('Tare balance', 'Averages 2 s of each load cell and stores it as zero. Do not touch the model.', 'Tare now', () =>
-          void api.post('/api/calibration/tare-balance').then(() => {
-            toast('Balance tared');
-            reload();
-          }, fail),
-        );
-
   return (
     <div className="page">
       <div className="page-h">
@@ -135,57 +126,7 @@ export function CalibrationView() {
           </div>
         </section>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <section className="panel">
-            <div className="ph">
-              <h2>Force balance</h2>
-              <span className="sp" />
-              <button className="btn sm" onClick={tare}>
-                Tare
-              </button>
-              <button
-                className="btn sm"
-                onClick={() => requireAdmin(() => openOverlay((close) => <BalanceWizard close={close} cal={cal} onSaved={reload} />), 'Calibrating the balance needs the admin PIN.')}
-              >
-                <Icon name="lock" />
-                Calibrate
-              </button>
-            </div>
-            <div className="tw">
-              <table className="t">
-                <thead>
-                  <tr>
-                    <th>Load cell</th>
-                    <th className="r">Factor</th>
-                    <th className="r">Tare</th>
-                    <th className="r">Now</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(B.cells).map(([cell, c]) => {
-                    const v = values[cal.sources.cells[cell]];
-                    return (
-                      <tr key={cell}>
-                        <td>{cellName(cell)}</td>
-                        <td className="r num">{fmt(c.k, 0)} counts/N</td>
-                        <td className="r num">{fmt(c.tare, 0)}</td>
-                        <td className="r num">{v?.fresh ? fmt(v.v, 0) : '—'}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <div className="pb">
-              <dl className="kv">
-                <dt>Geometry</dt>
-                <dd>Lift cells {fmt(B.lever_m * 1000, 0)} mm apart; moment about the balance centre</dd>
-                <dt>Calibrated</dt>
-                <dd>
-                  {created('balance')} · {B.method}
-                </dd>
-              </dl>
-            </div>
-          </section>
+          <BalancePanel cal={cal} onSaved={reload} />
           <FanPanel />
           <section className="panel">
             <div className="ph">
@@ -741,12 +682,12 @@ function fanAt(u: number): void {
 
 function useCapture() {
   const [busy, setBusy] = useState(false);
-  const capture = (body: { kind: 'airspeed' | 'balance'; cell?: string }, then: (mean: number) => void) =>
+  const capture = (then: (mean: number) => void) =>
     adminAction(async () => {
       setBusy(true);
       try {
-        const r = await api.post('/api/calibration/capture', { body: { ...body, seconds: 5 } });
-        then(r.mean);
+        const r = await api.post('/api/calibration/capture', { body: { kind: 'airspeed', seconds: 5 } });
+        if (r.mean !== undefined) then(r.mean);
       } finally {
         setBusy(false);
       }
@@ -818,7 +759,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
           className="btn pri"
           disabled={busy}
           onClick={() =>
-            capture({ kind: 'airspeed' }, (x) =>
+            capture((x) =>
               keypad({
                 title: 'Reference reading',
                 unit: 'Pa',
@@ -902,100 +843,381 @@ function PointTable({
   );
 }
 
+// ---------------------------------------------------------------- force balance (D50)
+const OUT = [
+  ['lift', 'Lift', 'N', 3],
+  ['drag', 'Drag', 'N', 3],
+  ['moment', 'Moment', 'N·m', 4],
+] as const;
+
+/** "500 g, 30 mm in front of the rod" / "500 g over the pulley" */
+function loadText(p: BalanceLoad): string {
+  if (p.kind === 'pull') return `${fmt(p.grams, 0)} g over the pulley`;
+  const d = Math.abs(p.position_mm);
+  return `${fmt(p.grams, 0)} g, ${d < 0.05 ? 'on the rod' : `${fmt(d, 0)} mm ${p.position_mm < 0 ? 'in front of' : 'behind'} the rod`}`;
+}
+
+function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSaved: () => void }) {
+  const B = cal.balance;
+  const control = useLive((s) => s.control);
+  const values = useLive.getState().values;
+  const tare = () =>
+    control?.mode !== 'stopped'
+      ? toast('Stop the fan first')
+      : confirmDialog('Tare balance', 'Averages 2 s of each load cell and stores it as zero. Do not touch the model.', 'Tare now', () =>
+          void api.post('/api/calibration/tare-balance').then(() => {
+            toast('Balance tared');
+            onSaved();
+          }, fail),
+        );
+  const worst = B && B.residuals.length ? OUT.map((_, i) => Math.max(...B.residuals.map((r) => Math.abs(r[i])))) : null;
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Force balance</h2>
+        <span className="sp" />
+        {B ? (
+          <button className="btn sm" onClick={tare}>
+            Tare
+          </button>
+        ) : null}
+        <button
+          className={`btn sm ${B ? '' : 'pri'}`}
+          onClick={() => requireAdmin(() => openOverlay((close) => <BalanceWizard close={close} cal={cal} onSaved={onSaved} />), 'Calibrating the balance needs the admin PIN.')}
+        >
+          <Icon name="lock" />
+          Calibrate
+        </button>
+      </div>
+      {B ? null : (
+        <div className="pb" style={{ paddingBottom: 0 }}>
+          <div className="note warn">
+            Not calibrated yet: lift, drag and moment are not computed. Calibrate the balance with known weights; it takes about 5 minutes.
+          </div>
+        </div>
+      )}
+      <div className="tw">
+        <table className="t">
+          <thead>
+            <tr>
+              <th>Load cell</th>
+              {B ? <th className="r">Zero</th> : null}
+              <th className="r">Now</th>
+              {B ? <th className="r">Change</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {Object.entries(cal.sources.cells).map(([cell, key]) => {
+              const v = values[key];
+              const z = B?.zero[cell];
+              return (
+                <tr key={cell}>
+                  <td>{cellName(cell)}</td>
+                  {B ? <td className="r num">{fmt(z, 0)}</td> : null}
+                  <td className="r num">{v?.fresh ? fmt(v.v, 0) : '—'}</td>
+                  {B ? <td className="r num">{v?.fresh && v.v !== null && z !== undefined ? fmt(v.v - z, 0) : '—'}</td> : null}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {B ? (
+        <div className="pb">
+          <dl className="kv">
+            <dt>Calibrated</dt>
+            <dd>
+              {B.calibrated} · {B.method}
+            </dd>
+            <dt>Fit</dt>
+            <dd className="num">
+              {worst
+                ? `largest difference from the known weights: lift ${fmt(worst[0], 3)} N · drag ${fmt(worst[1], 3)} N · moment ${fmt(worst[2], 4)} N·m`
+                : 'no calibration points stored'}
+            </dd>
+            <dt>Moment</dt>
+            <dd>about the quarter chord, nose-up positive (measured about the rod, moved with the model’s chord, rod position and angle)</dd>
+          </dl>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+type Step = 0 | 1 | 2 | 3;
+const STEPS = ['Tare', 'Weights on the model', 'Pull over the pulley', 'Check and save'];
+
 function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: CalibrationsResponse; onSaved: () => void }) {
-  const cells = Object.keys(cal.balance.cells);
-  const [cell, setCell] = useState(cells[0] ?? '');
-  const [all, setAll] = useState<Record<string, [number, number][]>>({});
-  const pts = all[cell] ?? [];
-  const setPts = (f: (p: [number, number][]) => [number, number][]) => setAll((a) => ({ ...a, [cell]: f(a[cell] ?? []) }));
-  const { busy, capture } = useCapture();
-  let k: number | null = null;
-  if (pts.length >= 2) {
-    const xy = pts.map(([raw, m]) => [(m * 9.80665) / 1000, raw]);
-    const n = xy.length;
-    let sx = 0;
-    let sy = 0;
-    let sxx = 0;
-    let sxy = 0;
-    for (const [x, y] of xy) {
-      sx += x;
-      sy += y;
-      sxx += x * x;
-      sxy += x * y;
-    }
-    const den = n * sxx - sx * sx;
-    k = Math.abs(den) > 1e-12 ? (n * sxy - sx * sy) / den : null;
-  }
-  const save = () => {
-    if (pts.length < 2) {
-      toast('Capture at least 2 points with different masses');
-      return;
-    }
-    adminAction(async () => {
-      const r = await api.post('/api/calibrations', { body: { kind: 'balance', cell, points: pts, note: `${cellName(cell)} with known masses` } });
-      onSaved();
-      toast(`${cellName(cell)}: ${fmt(r.k, 0)} counts/N saved`);
-      setAll((a) => ({ ...a, [cell]: [] }));
-    }, 'Calibrating the balance needs the admin PIN.');
-  };
+  const M = useLive((s) => s.constants);
+  const values = useLive((s) => s.values);
+  const [step, setStep] = useState<Step>(0);
+  const [zero, setZero] = useState<Record<string, number> | null>(null);
+  const [points, setPoints] = useState<BalancePoint[]>([]);
+  const [grams, setGrams] = useState<number | null>(null);
+  const [front, setFront] = useState(false);
+  const [dist, setDist] = useState<number | null>(null);
+  const [pullGrams, setPullGrams] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [fit, setFit] = useState<BalanceFit | null>(null);
+  const [fitErr, setFitErr] = useState('');
   const dismiss = useDismiss(close);
-  const unsavedPts = Object.values(all).reduce((a, p) => a + p.length, 0);
+  const masses = points.filter((p) => p.kind === 'mass');
+  const pulls = points.filter((p) => p.kind === 'pull');
+  const places = new Set(masses.map((p) => Math.round(p.position_mm * 10))).size;
+  const position = dist === null ? null : front ? -dist : dist;
+
+  const capture = (load: BalanceLoad | null, then: (raw: Record<string, number>) => void) =>
+    adminAction(async () => {
+      setBusy(true);
+      try {
+        const r = await api.post('/api/calibration/capture', { body: { kind: 'balance', seconds: 5, load: load ?? { kind: 'none' } } });
+        if (r.raw) then(r.raw);
+      } finally {
+        setBusy(false);
+      }
+    }, 'Calibrating the balance needs the admin PIN.');
+  const add = (load: BalanceLoad) => capture(load, (raw) => setPoints((p) => [...p, { ...load, raw }]));
+  // Each weight is typed afresh (the button shows the last one; Cancel keeps it).
+  const ask = (title: string, unit: string, value: null, max: number, hint: string, onOk: (v: number) => void) =>
+    keypad({ title, unit, value, min: unit === 'g' ? 1 : 0, max, dig: 1, hint, onOk });
+
+  useEffect(() => {
+    if (step !== 3 || !zero) return;
+    setFit(null);
+    setFitErr('');
+    adminAction(
+      () =>
+        api.post('/api/calibrations/balance', { body: { zero, points } }).then(setFit, (e: unknown) => {
+          setFitErr(errorMessage(e));
+        }),
+      'Calibrating the balance needs the admin PIN.',
+    );
+  }, [step, zero, points]);
+
+  const save = () =>
+    adminAction(async () => {
+      await api.post('/api/calibrations/balance', { body: { zero: zero!, points, save: true, note: M ? `with ${modelTitle(M)}` : '' } });
+      close();
+      onSaved();
+      toast('Balance calibration saved');
+    }, 'Calibrating the balance needs the admin PIN.');
+
+  // The weights on the drawing: one mark per place, the one being set up highlighted.
+  const byPlace = new Map<number, number[]>();
+  for (const p of masses) byPlace.set(p.position_mm, [...(byPlace.get(p.position_mm) ?? []), p.grams]);
+  const marks: Mark[] = [...byPlace].map(([pos, gs]) => ({ pos_mm: pos, kind: 'mass', label: gs.map((g) => fmt(g, 0)).join(' · ') + ' g' }));
+  if (step === 1 && position !== null) marks.push({ pos_mm: position, kind: 'mass', label: grams ? `${fmt(grams, 0)} g` : 'here', current: true });
+  if (step === 2) marks.push({ pos_mm: 0, kind: 'pull', label: pullGrams ? `${fmt(pullGrams, 0)} g` : 'string', current: true });
+
+  const canNext = step === 0 ? !!zero : step === 1 ? places >= 2 : step === 2 ? pulls.length >= 1 : false;
+  const why = step === 1 && places < 2 ? 'Put weights at two different places to go on.' : step === 2 && !pulls.length ? 'Capture at least one pull to go on.' : '';
+  const live = (
+    <div className="tw">
+      <table className="t">
+        <thead>
+          <tr>
+            <th>Load cell</th>
+            <th className="r">Now</th>
+            {zero ? <th className="r">Change from zero</th> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {Object.entries(cal.sources.cells).map(([cell, key]) => {
+            const v = values[key];
+            return (
+              <tr key={cell}>
+                <td>{cellName(cell)}</td>
+                <td className="r num">{v?.fresh ? fmt(v.v, 0) : '—'}</td>
+                {zero ? <td className="r num">{v?.fresh && v.v !== null ? fmt(v.v - zero[cell], 0) : '—'}</td> : null}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+  const table = (pts: BalancePoint[]) =>
+    pts.length ? (
+      <div className="tw">
+        <table className="t">
+          <tbody>
+            {pts.map((p) => (
+              <tr key={points.indexOf(p)}>
+                <td>{loadText(p)}</td>
+                <td className="r">
+                  <button className="iconbtn" aria-label="Remove this point" onClick={() => setPoints((x) => x.filter((q) => q !== p))}>
+                    <Icon name="x" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ) : null;
+
   return (
     <Modal
       title="Calibrate force balance"
       close={close}
-      unsaved={discardPoints(unsavedPts)}
+      wide
+      unsaved={zero || points.length ? 'Discard this calibration? The captured points are lost.' : null}
       footer={
         <>
-          <button className="btn" onClick={dismiss}>
-            Close
-          </button>
-          <button className="btn pri" onClick={save}>
-            Save calibration
-          </button>
+          {step > 0 ? (
+            <button className="btn" onClick={() => setStep((step - 1) as Step)}>
+              <Icon name="back" />
+              Back
+            </button>
+          ) : (
+            <button className="btn" onClick={dismiss}>
+              Cancel
+            </button>
+          )}
+          <span style={{ flex: 1 }} />
+          {step < 3 ? (
+            <button className="btn pri" disabled={!canNext || busy} title={why || undefined} onClick={() => setStep((step + 1) as Step)}>
+              Next
+              <Icon name="next" />
+            </button>
+          ) : (
+            <button className="btn pri" disabled={!fit} onClick={save}>
+              Save calibration
+            </button>
+          )}
         </>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <p style={{ margin: 0 }}>Choose a load cell, hang a known mass on the model and capture. Start with no mass, then add weights.</p>
-        <div className="seg sm">
-          {cells.map((c) => (
-            <button key={c} className={c === cell ? 'on' : ''} onClick={() => setCell(c)}>
-              {cellName(c)}
-            </button>
+        <ol className="wsteps">
+          {STEPS.map((t, i) => (
+            <li key={t} className={i === step ? 'cur' : i < step ? 'done' : ''}>
+              <b>{i + 1}</b> {t}
+            </li>
           ))}
-        </div>
-        <PointTable pts={pts} setPts={setPts} xHead="Raw [counts]" yHead="Mass [g]" xDig={0} />
-        <button
-          className="btn pri"
-          disabled={busy}
-          onClick={() =>
-            capture({ kind: 'balance', cell }, (x) =>
-              keypad({
-                title: 'Known mass',
-                unit: 'g',
-                value: null,
-                min: 0,
-                max: 20000,
-                dig: 1,
-                hint: `Raw average ${fmt(x, 0)} counts. Enter the total mass hanging on the model.`,
-                onOk: (v) => setPts((p) => [...p, [x, v]]),
-              }),
-            )
-          }
-        >
-          <Icon name="plus" />
-          {busy ? 'Averaging 5 s…' : 'Capture point (average 5 s)'}
-        </button>
-        <div className="note">
-          {k !== null ? (
-            <>
-              Factor: <b className="num">{fmt(k, 0)}</b> counts/N from {pts.length} points (now {fmt(cal.balance.cells[cell]?.k, 0)}).
-            </>
+        </ol>
+        {step === 0 ? (
+          <>
+            <ol style={{ margin: 0, paddingLeft: 20 }}>
+              <li>Stop the fan.</li>
+              <li>
+                Mount the model at <b>0°</b> angle of attack: the weights’ places are measured along the chord.
+              </li>
+              <li>Take everything off the model and the balance, then tare.</li>
+            </ol>
+            {live}
+            <button className="btn pri" disabled={busy} onClick={() => capture(null, (raw) => setZero(raw))}>
+              {busy ? 'Averaging 5 s…' : zero ? 'Tare again (average 5 s)' : 'Tare (average 5 s)'}
+            </button>
+            {zero ? <div className="note ok">Tared. Next: weights on the model.</div> : null}
+          </>
+        ) : null}
+        {step === 1 && M ? (
+          <>
+            <p style={{ margin: 0 }}>
+              One weight at a time: set it up below, put it on the model at that place, wait until the readings are calm, capture, take it off. Use two
+              places as far apart as the model allows (one in front of the rod, one behind it), with two different weights at each.
+            </p>
+            <AirfoilDrawing name={M.model} chord={M.chord} span={M.span} pivot={M.pivot} marks={marks} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button className="btn" onClick={() => ask('Weight', 'g', null, 5000, 'The mass of the weight, in grams.', setGrams)}>
+                Weight <b className="num">{grams === null ? '—' : `${fmt(grams, 0)} g`}</b>
+              </button>
+              <div className="seg sm">
+                <button className={front ? 'on' : ''} onClick={() => setFront(true)}>
+                  In front of the rod
+                </button>
+                <button className={front ? '' : 'on'} onClick={() => setFront(false)}>
+                  Behind the rod
+                </button>
+              </div>
+              <button
+                className="btn"
+                onClick={() => ask('Distance from the rod', 'mm', null, 500, 'Along the chord, from the middle of the rod to the middle of the weight.', setDist)}
+              >
+                Distance <b className="num">{dist === null ? '—' : `${fmt(dist, 0)} mm`}</b>
+              </button>
+            </div>
+            <button
+              className="btn pri"
+              disabled={busy || grams === null || position === null}
+              onClick={() => add({ kind: 'mass', grams: grams!, position_mm: position! })}
+            >
+              <Icon name="plus" />
+              {busy ? 'Averaging 5 s…' : grams === null || position === null ? 'Enter the weight and where it is' : `Capture: ${loadText({ kind: 'mass', grams, position_mm: position })}`}
+            </button>
+            {table(masses)}
+            {live}
+          </>
+        ) : null}
+        {step === 2 && M ? (
+          <>
+            <p style={{ margin: 0 }}>
+              Tie the string around the model at the height of the rod and lead it straight downstream, level, over the pulley. Hang the weight on it,
+              wait until the readings are calm, capture. One or two weights are enough.
+            </p>
+            <AirfoilDrawing name={M.model} chord={M.chord} span={M.span} pivot={M.pivot} marks={marks} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn" onClick={() => ask('Weight on the string', 'g', null, 5000, 'The mass hanging on the string, in grams.', setPullGrams)}>
+                Weight <b className="num">{pullGrams === null ? '—' : `${fmt(pullGrams, 0)} g`}</b>
+              </button>
+              <button className="btn pri" disabled={busy || pullGrams === null} onClick={() => add({ kind: 'pull', grams: pullGrams!, position_mm: 0 })}>
+                <Icon name="plus" />
+                {busy ? 'Averaging 5 s…' : pullGrams === null ? 'Enter the weight' : `Capture: ${fmt(pullGrams, 0)} g over the pulley`}
+              </button>
+            </div>
+            {table(pulls)}
+            {live}
+          </>
+        ) : null}
+        {step === 3 ? (
+          fitErr ? (
+            <div className="note crit">{fitErr}</div>
+          ) : !fit ? (
+            <p className="muted">Computing…</p>
           ) : (
-            'Capture at least 2 points with different masses to see the factor.'
-          )}
-        </div>
+            <>
+              <p style={{ margin: 0 }}>How far off the known load the balance reads each weight with this calibration:</p>
+              <div className="tw">
+                <table className="t">
+                  <thead>
+                    <tr>
+                      <th>Weight</th>
+                      {OUT.map(([k, label, unit]) => (
+                        <th key={k} className="r">
+                          {label} [{unit}]
+                        </th>
+                      ))}
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {points.map((p, i) => (
+                      <tr key={i}>
+                        <td style={{ minWidth: 150 }}>{loadText(p)}</td>
+                        {OUT.map(([k, , , dig], j) => (
+                          <td key={k} className="r num">
+                            {fmt(Math.abs(fit.residuals[i][j]) < 0.5 * 10 ** -dig ? 0 : fit.residuals[i][j], dig)}
+                          </td>
+                        ))}
+                        <td className="r">
+                          <button className="iconbtn" aria-label="Remove this point" onClick={() => setPoints((x) => x.filter((_, n) => n !== i))}>
+                            <Icon name="x" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="note">
+                Largest differences: lift {fmt(fit.worst.lift, 3)} N, drag {fmt(fit.worst.drag, 3)} N, moment {fmt(fit.worst.moment, 4)} N·m (1 g of weight is
+                0.0098 N). One point far off the others: that weight was probably not where you entered, or the model was still moving. Remove it, or go
+                back and capture it again.
+              </div>
+            </>
+          )
+        ) : null}
       </div>
     </Modal>
   );

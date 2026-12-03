@@ -129,13 +129,34 @@ export interface NodeSummary {
   drops?: number;
 }
 
+/** The model in the test section (backend derive.py DEFAULT_CONSTANTS, D50). Lengths in m. */
 export interface Constants {
   model: string;
+  /** its number in the airfoil library; "" when the values are its own */
+  airfoil: string;
   aoa: number;
   chord: number;
   span: number;
+  /** the rod's distance from the leading edge */
+  pivot: number;
   p_amb: number;
   area?: number;
+}
+
+/** An airfoil in the library (backend airfoils.py): `tag` is the number written on it. */
+export interface Airfoil {
+  id: number;
+  tag: string;
+  name: string;
+  chord: number;
+  span: number;
+  pivot: number;
+  note: string;
+}
+
+export interface AirfoilsResponse {
+  airfoils: Airfoil[];
+  next_tag: string;
 }
 
 export interface Run {
@@ -307,17 +328,41 @@ export interface AirspeedCalibration {
   note: string;
 }
 
+/** A calibration weight (backend physics.calibration_load): on the model at position_mm from
+    the rod (behind it positive), or pulling over the pulley. */
+export interface BalanceLoad {
+  kind: 'mass' | 'pull';
+  grams: number;
+  position_mm: number;
+}
+
+export interface BalancePoint extends BalanceLoad {
+  raw: Record<string, number>;
+}
+
+/** loads = matrix · (raw − zero); rows lift, drag, moment about the rod (D50). */
 export interface BalanceCalibration {
-  cells: Record<string, { k: number; tare: number }>;
-  lift_cells: string[];
-  drag_cells: string[];
-  lever_m: number;
+  inputs: string[];
+  zero: Record<string, number>;
+  matrix: number[][];
+  points: BalancePoint[];
+  /** reading − known load per point: lift N, drag N, moment N·m */
+  residuals: number[][];
   method: string;
+  calibrated: string;
+}
+
+export interface BalanceFit {
+  inputs: string[];
+  matrix: number[][];
+  residuals: number[][];
+  worst: { lift: number; drag: number; moment: number };
 }
 
 export interface CalibrationsResponse {
   airspeed: AirspeedCalibration;
-  balance: BalanceCalibration;
+  /** null: not calibrated, the balance gives no forces */
+  balance: BalanceCalibration | null;
   history: { id: number; kind: string; created: number; active: number }[];
   sources: { dp: string; temp: string; cells: Record<string, string> };
 }

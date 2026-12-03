@@ -48,10 +48,15 @@ interface ResponseMap {
   'put /api/formulas/{key}': M.FormulasResponse;
   'delete /api/formulas/{key}': M.FormulasResponse;
   'get /api/calibrations': M.CalibrationsResponse;
-  'post /api/calibrations': { coeffs?: number[]; residuals?: number[]; k?: number };
+  'post /api/calibrations': { coeffs: number[]; residuals: number[] };
+  'post /api/calibrations/balance': M.BalanceFit;
   'post /api/calibration/zero-airspeed': { zero_offset: number };
-  'post /api/calibration/tare-balance': { tare: Record<string, number> };
-  'post /api/calibration/capture': { mean: number; sd: number; n: number };
+  'post /api/calibration/tare-balance': { zero: Record<string, number> };
+  'post /api/calibration/capture': { mean?: number; sd?: number | Record<string, number>; n: number; raw?: Record<string, number> };
+  'get /api/airfoils': M.AirfoilsResponse;
+  'post /api/airfoils': M.AirfoilsResponse;
+  'put /api/airfoils/{airfoil_id}': M.AirfoilsResponse;
+  'delete /api/airfoils/{airfoil_id}': M.AirfoilsResponse;
   'get /api/sequences': { sequences: M.Sequence[]; status: M.SequenceStatus | null };
   'post /api/sequences': M.Sequence;
   'put /api/sequences/{seq_id}': M.Sequence;

@@ -8,9 +8,10 @@ import { chanUnit, fmt } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { setChannels, setLive, useLive } from '../store/live';
-import { adminAction, confirmDialog, keypad, promptText, requireAdmin } from '../ui/dialogs';
+import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
+import { ModelPanel } from './ModelPanel';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const KIND: Record<ChannelKind, [string, string]> = {
@@ -105,6 +106,7 @@ export function ChannelsView() {
           </div>
         </section>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <ModelPanel />
           <ConstantsPanel />
           <section className="panel">
             <div className="ph">
@@ -133,10 +135,10 @@ export function ChannelsView() {
   );
 }
 
-type ConstKey = 'aoa' | 'chord' | 'span' | 'p_amb';
+type ConstKey = 'aoa' | 'p_amb';
 
 /** Units of the model constants as formulas see them (backend derive.py constant_env). */
-const CONST_UNITS: Record<string, string> = { aoa: '°', chord: 'm', span: 'm', area: 'm²', p_amb: 'hPa' };
+const CONST_UNITS: Record<string, string> = { aoa: '°', chord: 'm', span: 'm', area: 'm²', pivot: 'm', p_amb: 'hPa' };
 
 function ConstantsPanel() {
   const M = useLive((s) => s.constants);
@@ -146,18 +148,18 @@ function ConstantsPanel() {
       setLive({ constants: c });
       toast('Saved');
     }, fail);
-  const rows: [string, string, [ConstKey, string, number, number, number] | 'model' | null][] = [
-    ['Model', M.model, 'model'],
+  const rows: [string, string, [ConstKey, string, number, number, number] | null][] = [
     ['Angle of attack (by hand)', `${fmt(M.aoa, 1)} °`, ['aoa', '°', -15, 25, 1]],
-    ['Chord c', `${fmt(M.chord, 3)} m`, ['chord', 'm', 0.01, 1, 3]],
-    ['Span b', `${fmt(M.span, 3)} m`, ['span', 'm', 0.01, 1, 3]],
+    ['Chord c', `${fmt(M.chord, 3)} m`, null],
+    ['Span b', `${fmt(M.span, 3)} m`, null],
+    ['Rod from the leading edge', `${fmt(M.pivot, 4)} m`, null],
     ['Reference area A = c · b', `${fmt(M.chord * M.span, 4)} m²`, null],
     ['Ambient pressure', `${fmt(M.p_amb, 1)} hPa`, ['p_amb', 'hPa', 800, 1100, 1]],
   ];
   return (
     <section className="panel">
       <div className="ph">
-        <h2>Model &amp; constants</h2>
+        <h2>Constants</h2>
         <span className="sp" />
         <span className="muted" style={{ fontSize: 13 }}>
           anyone can change
@@ -175,11 +177,7 @@ function ConstantsPanel() {
                     <button
                       className="btn sm"
                       aria-label={`Change ${n}`}
-                      onClick={() =>
-                        e === 'model'
-                          ? promptText('Model', 'Name of the model in the test section', M.model, (s) => patch({ model: s }), 'Saved with every run.')
-                          : keypad({ title: n, unit: e[1], value: M[e[0]], min: e[2], max: e[3], dig: e[4], onOk: (x) => patch({ [e[0]]: x }) })
-                      }
+                      onClick={() => keypad({ title: n, unit: e[1], value: M[e[0]], min: e[2], max: e[3], dig: e[4], onOk: (x) => patch({ [e[0]]: x }) })}
                     >
                       <Icon name="edit" />
                     </button>

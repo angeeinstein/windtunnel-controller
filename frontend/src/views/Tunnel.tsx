@@ -13,6 +13,8 @@ import { connection } from '../store/connection';
 import { noteStop, serverNow, setLive, stopsSoFar, useLive } from '../store/live';
 import { confirmDialog, keypad } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
+import { modelTitle } from '../lib/model';
+import { openLibrary } from './Airfoils';
 
 const STATE: Record<ControllerStateName, [string, string]> = {
   stopped: ['Stopped', ''],
@@ -362,7 +364,9 @@ function NowPanel() {
           <dd>{control.state === 'steady' ? `${fmt(control.steady_for, 0)} s within ±${fmt(vconv(tol), 1)} ${vunit()}` : running ? 'not yet' : '—'}</dd>
           <dt>Model</dt>
           <dd>
-            {constants?.model ?? '—'} ·{' '}
+            <button className="btn sm" title="Choose the airfoil in the tunnel" onClick={() => openLibrary()}>
+              {constants ? modelTitle(constants) : '—'}
+            </button>{' '}
             <button
               className="btn sm"
               onClick={() =>

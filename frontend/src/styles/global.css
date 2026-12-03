@@ -346,3 +346,38 @@ a{color:var(--accent)}
   .live-badge{position:relative}
   .live-badge::after{content:"";position:absolute;inset:-9px -4px}
 }
+
+/* Airfoil drawing (ui/AirfoilDrawing.tsx, D50) */
+.airfoil{width:100%;max-width:560px;height:auto;display:block;margin:0 auto;font-family:var(--f-num);font-size:16px;user-select:none}
+.airfoil .section{fill:var(--panel-2);stroke:var(--fg);stroke-width:1.6}
+.airfoil .chordline{stroke:var(--faint);stroke-width:1;stroke-dasharray:6 4;fill:none}
+.airfoil .rod{fill:var(--fg)}
+.airfoil .rodline{stroke:var(--fg);stroke-width:1.5;stroke-dasharray:5 3}
+.airfoil .plan{fill:var(--panel-2);stroke:var(--fg);stroke-width:1.2}
+.airfoil .ext{stroke:var(--faint);stroke-width:1;fill:none}
+.airfoil .dimline{stroke:var(--muted);stroke-width:1.2;fill:none}
+.airfoil .cap{fill:var(--muted);font-size:13px}
+.airfoil .flow{stroke:var(--faint);stroke-width:1.5}
+.airfoil marker path{fill:currentColor}
+.airfoil .dim rect{fill:var(--panel);stroke:var(--line)}
+.airfoil .dim text{fill:var(--fg);font-weight:600}
+.airfoil .dim.edit{cursor:pointer}
+.airfoil .dim.edit rect{fill:var(--accent-soft);stroke:var(--accent)}
+.airfoil .dim.edit:hover rect,.airfoil .dim.edit:focus-visible rect{stroke-width:2}
+.airfoil .dim.edit:focus{outline:none}
+.airfoil .mark{color:var(--muted)}
+.airfoil .mark rect{fill:var(--muted)}
+.airfoil .mark path{stroke:var(--muted);stroke-width:2;fill:none}
+.airfoil .mark text{fill:var(--muted);font-size:14px;font-weight:600}
+.airfoil .mark.current{color:var(--accent)}
+.airfoil .mark.current rect{fill:var(--accent)}
+.airfoil .mark.current path{stroke:var(--accent)}
+.airfoil .mark.current text{fill:var(--accent)}
+.airfoil{color:var(--faint)}
+.t.lib tbody tr.on{background:var(--accent-soft)}
+.wsteps{display:flex;gap:6px;margin:0;padding:0;list-style:none;flex-wrap:wrap}
+.wsteps li{flex:1 1 120px;padding:6px 10px;border-radius:var(--r-sm);background:var(--panel-2);color:var(--muted);font-size:14px;border:1px solid var(--line-2)}
+.wsteps li b{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--line);color:var(--fg);font-size:12px;margin-right:4px}
+.wsteps li.cur{border-color:var(--accent);color:var(--fg);background:var(--accent-soft)}
+.wsteps li.cur b{background:var(--accent);color:var(--accent-fg)}
+.wsteps li.done b{background:var(--ok);color:#fff}
