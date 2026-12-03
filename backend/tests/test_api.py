@@ -320,7 +320,7 @@ def test_balance_calibration_from_known_loads(client):
         return {k: plant.cells_offset[k] + f[k] * plant.cells_k[k] + (7 if kind == "pull" else -5) for k in f}
 
     pts = [{"raw": counts(k, g, x), "kind": k, "grams": g, "position_mm": x}
-           for k, g, x in (("mass", 500, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0))]
+           for k, g, x in (("mass", 500, -30), ("mass", 700, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0))]
     body = {"zero": plant.cells_offset, "points": pts}
     assert client.post("/api/calibrations/balance", json=body).status_code == 403  # needs the PIN
     client.post("/api/auth/unlock", json={"pin": "1234"})
@@ -330,7 +330,7 @@ def test_balance_calibration_from_known_loads(client):
     assert client.get("/api/calibrations").json()["balance"] == before  # a dry run saves nothing
     r = client.post("/api/calibrations/balance", json={**body, "save": True, "note": "test"})
     saved = client.get("/api/calibrations").json()["balance"]
-    assert saved["matrix"] == r.json()["matrix"] and saved["method"] == "4 known loads, test"
+    assert saved["matrix"] == r.json()["matrix"] and saved["method"] == "5 known loads, test"
     r = client.post("/api/calibrations/balance", json={**body, "points": [p for p in pts if p["kind"] == "mass"]})
     assert r.status_code == 400 and "Pull on the string" in r.json()["error"]["message"]
 
@@ -360,6 +360,23 @@ def test_airfoil_library_sets_the_model(client):
     assert (c["airfoil"], c["model"], c["chord"]) == ("", "Clark Y", 0.141)
     assert client.patch("/api/constants", json={"airfoil": "99"}).status_code == 404
     assert client.patch("/api/constants", json={"pivot": 0.5}).status_code == 400
+    assert client.patch("/api/constants", json={"aoa": 3}).status_code == 200  # only lengths are checked
+    # A number with a character str.isdigit takes for a digit ("²") must not break the library.
+    assert client.post("/api/airfoils", json={**new, "tag": "²"}).status_code == 200
+    assert client.get("/api/airfoils").status_code == 200
+
+
+def test_demo_start_never_calibrates_a_real_balance(tmp_path):
+    """A demo start on the tunnel's own database must not save the simulated balance's calibration
+    nor add demo airfoils (backend review)."""
+    from windtunnel.db import Database
+
+    Database(tmp_path / "windtunnel.db").set_setting("constants", {"chord": 0.12})  # an existing tunnel database
+    with TestClient(create_app(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)) as c:
+        assert c.get("/api/calibrations").json()["balance"] is not None  # the demo uses it in memory
+        assert c.get("/api/airfoils").json()["airfoils"] == []
+    db = Database(tmp_path / "windtunnel.db")
+    assert not db.query("SELECT 1 FROM calibrations WHERE kind='balance'")
 
 
 def test_exports_never_overwrite_each_other(tmp_path):

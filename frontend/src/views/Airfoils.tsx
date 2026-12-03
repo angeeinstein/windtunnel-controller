@@ -35,21 +35,29 @@ export function editDimension(d: Dimension, shape: Shape, onOk: (s: Shape) => vo
     dig: 1,
     hint: DIM[d].hint,
     onOk: (v) => {
-      const next = { ...shape, [d]: v / 1000 };
-      if (d === 'chord' && next.pivot > next.chord) {
-        toast('The rod was behind the new trailing edge: check the rod position.', 'err');
-        next.pivot = next.chord / 4;
+      const next = { chord: shape.chord, span: shape.span, pivot: shape.pivot, [d]: v / 1000 };
+      if (next.pivot > next.chord) {
+        toast(`The rod (${fmt(next.pivot * 1000, 1)} mm from the leading edge) would be behind the trailing edge. Change the rod position first.`, 'err');
+        return;
       }
       onOk(next);
     },
   });
 }
 
-export function setConstants(body: Partial<Constants>, msg?: string): Promise<void> {
-  return api.patch('/api/constants', { body }).then((c) => {
-    setLive({ constants: c });
-    if (msg) toast(msg);
-  }, fail);
+/** Changes model constants; resolves to whether it worked (a failure is shown as a toast). */
+export function setConstants(body: Partial<Constants>, msg?: string): Promise<boolean> {
+  return api.patch('/api/constants', { body }).then(
+    (c) => {
+      setLive({ constants: c });
+      if (msg) toast(msg);
+      return true;
+    },
+    (e: unknown) => {
+      fail(e);
+      return false;
+    },
+  );
 }
 
 export function saveAirfoil(id: number | null, a: Omit<Airfoil, 'id'>): Promise<AirfoilsResponse> {
@@ -75,7 +83,7 @@ function Library({ close }: { close: Close }) {
     return (lib?.airfoils ?? []).filter((a) => !t || a.tag.toLowerCase() === t || a.tag.toLowerCase().startsWith(t) || a.name.toLowerCase().includes(t) || a.note.toLowerCase().includes(t));
   }, [lib, q]);
   const choose = (a: Airfoil) =>
-    void setConstants({ airfoil: a.tag }, `Airfoil ${a.tag} (${a.name}) is in the tunnel`).then(close);
+    void setConstants({ airfoil: a.tag }, `Airfoil ${a.tag} (${a.name}) is in the tunnel`).then((ok) => ok && close());
   return (
     <Modal
       title="Which airfoil is in the tunnel?"
@@ -121,7 +129,20 @@ function Library({ close }: { close: Close }) {
               </thead>
               <tbody>
                 {shown.map((a) => (
-                  <tr key={a.id} className={a.tag === current ? 'on' : undefined} onClick={() => choose(a)} style={{ cursor: 'pointer' }}>
+                  <tr
+                    key={a.id}
+                    className={a.tag === current ? 'on' : undefined}
+                    onClick={() => choose(a)}
+                    onKeyDown={(e) => {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        choose(a);
+                      }
+                    }}
+                    tabIndex={0}
+                    aria-label={`Put airfoil ${a.tag}, ${a.name}, in the tunnel`}
+                    style={{ cursor: 'pointer' }}
+                  >
                     <td className="num">
                       <b>{a.tag}</b>
                     </td>
@@ -158,13 +179,13 @@ function Library({ close }: { close: Close }) {
   );
 }
 
-/** Edit a library airfoil (id), add a new one (id null), or with nameOnly rename the model in the
-    tunnel without adding it to the library. */
-export function openEditor(id: number | null, start: Omit<Airfoil, 'id'>, nameOnly = false): void {
-  openOverlay((close) => <Editor close={close} id={id} start={start} nameOnly={nameOnly} />);
+/** Edit a library airfoil (id), add a new one (id null; with putInTunnel it is then the model in
+    the tunnel), or with nameOnly rename the model in the tunnel without adding it to the library. */
+export function openEditor(id: number | null, start: Omit<Airfoil, 'id'>, nameOnly = false, putInTunnel = false): void {
+  openOverlay((close) => <Editor close={close} id={id} start={start} nameOnly={nameOnly} putInTunnel={putInTunnel} />);
 }
 
-function Editor({ close, id, start, nameOnly }: { close: Close; id: number | null; start: Omit<Airfoil, 'id'>; nameOnly: boolean }) {
+function Editor({ close, id, start, nameOnly, putInTunnel }: { close: Close; id: number | null; start: Omit<Airfoil, 'id'>; nameOnly: boolean; putInTunnel: boolean }) {
   const [a, setA] = useState(start);
   const [err, setErr] = useState('');
   const dismiss = useDismiss(close);
@@ -176,12 +197,14 @@ function Editor({ close, id, start, nameOnly }: { close: Close; id: number | nul
   const save = () => {
     if (nameOnly) {
       if (!a.name.trim()) return setErr('Give the model a name.');
-      void setConstants({ model: a.name.trim() }, 'Saved').then(close);
+      void setConstants({ model: a.name.trim() }, 'Saved').then((ok) => ok && close());
       return;
     }
     saveAirfoil(id, a).then(
       () => {
-        toast(id === null ? `Airfoil ${a.tag.trim()} added to the library` : `Airfoil ${a.tag.trim()} saved`);
+        const tag = a.tag.trim();
+        toast(id === null ? `Airfoil ${tag} added to the library` : `Airfoil ${tag} saved`);
+        if (putInTunnel) void setConstants({ airfoil: tag });
         close();
       },
       (e: unknown) => setErr(errorMessage(e)),

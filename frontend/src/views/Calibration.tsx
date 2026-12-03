@@ -1,7 +1,7 @@
 /* Calibration screen (mockup WT.views.calibration): airspeed curve, zero, new airspeed
    calibration, force balance cells, tare, weight calibration, controller tuning. */
 import { useEffect, useRef, useState } from 'react';
-import { api, errorMessage } from '../api/client';
+import { api, ApiError, errorMessage } from '../api/client';
 import type { AirspeedCalibration, BalanceFit, BalanceLoad, BalancePoint, CalibrationsResponse, ControllerSettings } from '../api/models';
 import { cssVar, dateTime, fmt, vconv, vunit } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
@@ -69,11 +69,9 @@ export function CalibrationView() {
     );
   }
   const A = cal.airspeed;
-  const B = cal.balance;
-  const created = (kind: string) => {
-    const data = (kind === 'airspeed' ? A : B) as { calibrated?: string };
-    if (data.calibrated) return data.calibrated;
-    const h = cal.history.find((x) => x.kind === kind && x.active);
+  const airspeedDate = () => {
+    if ((A as { calibrated?: string }).calibrated) return (A as { calibrated?: string }).calibrated;
+    const h = cal.history.find((x) => x.kind === 'airspeed' && x.active);
     return h ? dateTime(h.created / 1e6) : '—';
   };
   const acc = accuracy(A);
@@ -108,7 +106,7 @@ export function CalibrationView() {
             <dl className="kv">
               <dt>Calibrated</dt>
               <dd>
-                {created('airspeed')} · {A.note}
+                {airspeedDate()} · {A.note}
               </dd>
               <dt>Reference</dt>
               <dd>{A.reference}</dd>
@@ -965,7 +963,10 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
   const dismiss = useDismiss(close);
   const masses = points.filter((p) => p.kind === 'mass');
   const pulls = points.filter((p) => p.kind === 'pull');
-  const places = new Set(masses.map((p) => Math.round(p.position_mm * 10))).size;
+  // As the backend checks (physics.fit_balance): two places at least 20 mm apart, and at least
+  // two points more than there are cells, so the check can show a misplaced weight.
+  const spread = masses.length ? Math.max(...masses.map((p) => p.position_mm)) - Math.min(...masses.map((p) => p.position_mm)) : 0;
+  const needed = Object.keys(cal.sources.cells).length + 2;
   const position = dist === null ? null : front ? -dist : dist;
 
   const capture = (load: BalanceLoad | null, then: (raw: Record<string, number>) => void) =>
@@ -983,18 +984,28 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
   const ask = (title: string, unit: string, value: null, max: number, hint: string, onOk: (v: number) => void) =>
     keypad({ title, unit, value, min: unit === 'g' ? 1 : 0, max, dig: 1, hint, onOk });
 
-  useEffect(() => {
-    if (step !== 3 || !zero) return;
+  // The fit for these points (shown in step 4). An expired PIN goes back to adminAction, which
+  // asks for it again; other errors are shown with a way to try again.
+  const refit = (pts: BalancePoint[]) => {
+    if (!zero) return;
     setFitErr('');
-    adminAction(
-      () =>
-        api.post('/api/calibrations/balance', { body: { zero, points } }).then(
-          (f) => setFitOf({ points, fit: f }),
-          (e: unknown) => setFitErr(errorMessage(e)),
-        ),
-      'Calibrating the balance needs the admin PIN.',
-    );
-  }, [step, zero, points]);
+    adminAction(async () => {
+      try {
+        const f = await api.post('/api/calibrations/balance', { body: { zero, points: pts } });
+        setFitOf({ points: pts, fit: f });
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'admin_required') throw e;
+        setFitErr(errorMessage(e));
+      }
+    }, 'Calibrating the balance needs the admin PIN.');
+  };
+  const removeAndRefit = (p: BalancePoint) => {
+    const next = points.filter((q) => q !== p);
+    setPoints(next);
+    refit(next);
+  };
+  const reach = M ? { front: M.pivot * 1000, behind: (M.chord - M.pivot) * 1000 } : null;
+  const offModel = position !== null && reach !== null && (position < -reach.front - 0.05 || position > reach.behind + 0.05);
 
   const save = () =>
     adminAction(async () => {
@@ -1011,8 +1022,17 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
   if (step === 1 && position !== null) marks.push({ pos_mm: position, kind: 'mass', label: grams ? `${fmt(grams, 0)} g` : 'here', current: true });
   if (step === 2) marks.push({ pos_mm: 0, kind: 'pull', label: pullGrams ? `${fmt(pullGrams, 0)} g` : 'string', current: true });
 
-  const canNext = step === 0 ? !!zero : step === 1 ? places >= 2 : step === 2 ? pulls.length >= 1 : false;
-  const why = step === 1 && places < 2 ? 'Put weights at two different places to go on.' : step === 2 && !pulls.length ? 'Capture at least one pull to go on.' : '';
+  const canNext = step === 0 ? !!zero : step === 1 ? spread >= 20 && masses.length >= 2 : step === 2 ? pulls.length >= 1 && points.length >= needed : false;
+  const why =
+    step === 0 && !zero
+      ? 'Tare first.'
+      : step === 1 && !canNext
+        ? 'Next: weights at two places at least 20 mm apart.'
+        : step === 2 && !pulls.length
+          ? 'Next: at least one pull.'
+          : step === 2 && points.length < needed
+            ? `Next: ${needed - points.length} more weight${needed - points.length === 1 ? '' : 's'} (on the model or the string), so the check can show a mistake.`
+            : '';
   const live = (
     <div className="tw">
       <table className="t">
@@ -1076,9 +1096,18 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
               Cancel
             </button>
           )}
-          <span style={{ flex: 1 }} />
+          <span className="muted" style={{ flex: 1, fontSize: 13, textAlign: 'right' }}>
+            {why}
+          </span>
           {step < 3 ? (
-            <button className="btn pri" disabled={!canNext || busy} title={why || undefined} onClick={() => setStep((step + 1) as Step)}>
+            <button
+              className="btn pri"
+              disabled={!canNext || busy}
+              onClick={() => {
+                if (step === 2) refit(points);
+                setStep((step + 1) as Step);
+              }}
+            >
               Next
               <Icon name="next" />
             </button>
@@ -1152,9 +1181,15 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
                 Distance <b className="num">{dist === null ? '—' : `${fmt(dist, 0)} mm`}</b>
               </button>
             </div>
+            {offModel && reach ? (
+              <div className="note warn">
+                That is off the model: with the rod {fmt(M.pivot * 1000, 1)} mm from the leading edge, the model reaches {fmt(reach.front, 0)} mm in front of the
+                rod and {fmt(reach.behind, 0)} mm behind it. Check the distance, or the model’s chord and rod position.
+              </div>
+            ) : null}
             <button
               className="btn pri"
-              disabled={busy || grams === null || position === null}
+              disabled={busy || grams === null || position === null || offModel}
               onClick={() => add({ kind: 'mass', grams: grams!, position_mm: position! })}
             >
               <Icon name="plus" />
@@ -1185,10 +1220,14 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
           </>
         ) : null}
         {step === 3 ? (
-          fitErr ? (
-            <div className="note crit">{fitErr}</div>
-          ) : !fit ? (
-            <p className="muted">Computing…</p>
+          fitErr || !fit ? (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+              {fitErr ? <div className="note crit" style={{ flex: 1 }}>{fitErr}</div> : <span className="muted" style={{ flex: 1 }}>Computing…</span>}
+              <button className="btn" onClick={() => refit(points)}>
+                <Icon name="refresh" />
+                Try again
+              </button>
+            </div>
           ) : (
             <>
               <p style={{ margin: 0 }}>How far off the known load the balance reads each weight with this calibration:</p>
@@ -1215,7 +1254,7 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
                           </td>
                         ))}
                         <td className="r">
-                          <button className="iconbtn" aria-label="Remove this point" onClick={() => setPoints((x) => x.filter((_, n) => n !== i))}>
+                          <button className="iconbtn" aria-label="Remove this point" onClick={() => removeAndRefit(p)}>
                             <Icon name="x" />
                           </button>
                         </td>

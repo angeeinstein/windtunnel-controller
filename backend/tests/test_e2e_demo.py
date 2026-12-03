@@ -58,7 +58,7 @@ def test_demo_end_to_end(tmp_path):
             return r.json()["raw"]
 
         zero = capture({"kind": "none"})
-        loads = [("mass", 500, -30), ("mass", 500, 40), ("pull", 500, 0)]
+        loads = [("mass", 500, -30), ("mass", 700, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0)]
         pts = [{"raw": capture({"kind": k, "grams": g, "position_mm": x}), "kind": k, "grams": g, "position_mm": x}
                for k, g, x in loads]
         r = admin.post("/api/calibrations/balance", json={"zero": zero, "points": pts, "save": True})

@@ -51,9 +51,12 @@ def formula_order(formulas: dict[str, Formula]) -> tuple[list[str], set[str]]:
 
 
 class Deriver:
-    def __init__(self, store: ChannelStore, db: Database) -> None:
+    def __init__(self, store: ChannelStore, db: Database, demo_balance: dict | None = None) -> None:
         self.store = store
         self.db = db
+        # Demo: the simulated balance's exact calibration, used while none is saved. It is never
+        # written to the database (a demo start on the tunnel must not calibrate the real balance).
+        self.demo_balance = demo_balance
         self.constants: dict[str, Any] = {**DEFAULT_CONSTANTS, **db.get_setting("constants", {})}
         self.sources = db.get_setting("sources", SOURCES)
         self.air_cal = AirspeedCalibration()
@@ -83,7 +86,9 @@ class Deriver:
         # The balance has no stand-in: until it is calibrated with known weights it gives no forces.
         data = self._active_calibration("balance")
         self.bal_cal = None
-        if data is not None:
+        if data is None and self.demo_balance is not None:
+            self.bal_cal = BalanceCalibration.from_dict(self.demo_balance)
+        elif data is not None:
             try:
                 self.bal_cal = BalanceCalibration.from_dict(data)
             except ValueError:

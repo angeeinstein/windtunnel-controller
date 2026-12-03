@@ -43,7 +43,7 @@ export function AirfoilDrawing({ name, chord, span, pivot, onEdit, marks = [] }:
   const pyH = 46;
   const rodLabelRight = rx - XL < 110;
   return (
-    <svg className="airfoil" viewBox={`0 0 ${W} ${pyTop + pyH + 8}`} role="img" aria-label={`${name}: chord ${mm(chord)}, rod ${mm(pivot)} from the leading edge, span ${mm(span)}`}>
+    <svg className="airfoil" viewBox={`0 0 ${W} ${pyTop + pyH + 8}`} role={onEdit ? 'group' : 'img'} aria-label={`${name}: chord ${mm(chord)}, rod ${mm(pivot)} from the leading edge, span ${mm(span)}`}>
       {/* rod position: leading edge → rod */}
       <path className="ext" d={`M${XL},${YC - 6} V22 M${rx},${ry - 6} V22`} />
       <DimLine x1={XL} x2={rx} y={28} />
@@ -94,7 +94,9 @@ function Dim({ x, y, text, title, onEdit, anchor = 'middle' }: { x: number; y: n
   const key = (e: KeyboardEvent) => {
     if (onEdit && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
-      onEdit();
+      // The number pad it opens listens for Enter on the document: this Enter must not reach it.
+      e.stopPropagation();
+      if (!e.repeat) onEdit();
     }
   };
   return (
@@ -106,6 +108,7 @@ function Dim({ x, y, text, title, onEdit, anchor = 'middle' }: { x: number; y: n
       tabIndex={onEdit ? 0 : undefined}
       aria-label={onEdit ? `${title}: ${text}. Change` : undefined}
     >
+      {onEdit ? <rect className="hit" x={x0 - 6} y={y - 22} width={w + 12} height={44} /> : null}
       <rect x={x0} y={y - 15} width={w} height={30} rx={15} />
       <text x={x0 + w / 2} y={y + 5.5} textAnchor="middle">
         {text}

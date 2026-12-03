@@ -355,9 +355,11 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
         values.update(constants_of(row))
     elif any(k in values for k in MODEL_SHAPE):
         values["airfoil"] = ""  # own values: no longer the library's airfoil
-    chord = values.get("chord", c.deriver.constants["chord"])
-    if values.get("pivot", c.deriver.constants["pivot"]) > chord:
-        raise fail(400, "invalid_pivot", "The rod must sit between the leading and the trailing edge (0 to the chord).")
+    if "chord" in values or "pivot" in values:
+        chord, pivot = values.get("chord", c.deriver.constants["chord"]), values.get("pivot", c.deriver.constants["pivot"])
+        if pivot > chord:
+            raise fail(400, "invalid_pivot", f"The rod ({pivot * 1000:.1f} mm from the leading edge) would be behind the "
+                       f"trailing edge (chord {chord * 1000:.1f} mm). Change the rod position first.")
     c.deriver.set_constants(values)
     c.sync_plant()
     c.ui.event("constants.changed", c.deriver.constants_dict())  # other screens show what the formulas use
@@ -562,16 +564,22 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
         if not st.n:
             raise fail(409, "no_data", "No data from the sensor")
         return {"mean": st.mean, "sd": st.sd, "n": st.n}
-    # The balance in still air: the fan stays off while the cells are averaged.
+    # The balance in still air: the fan is held off while the cells are averaged.
+    what = "Calibrating the balance"
     _require_still(c)
-    if c.plant is not None:  # demo: the simulated balance carries the weight the person describes
-        load = body.load or TestLoad(kind="none")
-        c.plant.test_load = (load.kind, load.grams, load.position_mm)
-        await asyncio.sleep(0.5)
+    c.control.hold = what
     try:
-        await _still_air_window(c, "Calibrating the balance", body.seconds)
+        if c.plant is not None:  # demo: the simulated balance carries the weight the person describes
+            load = body.load or TestLoad(kind="none")
+            c.plant.test_load = (load.kind, load.grams, load.position_mm)
+            await asyncio.sleep(0.5)
+        await asyncio.sleep(body.seconds)
+        if c.control.mode != "stopped":
+            raise fail(409, "fan_running", "The fan was started during the measurement. Capture again.")
         cells = _cell_means(c, body.seconds)
     finally:
+        if c.control.hold == what:  # only its own hold
+            c.control.hold = None
         if c.plant is not None:
             c.plant.test_load = None
     return {"raw": {k: m["mean"] for k, m in cells.items()}, "sd": {k: m["sd"] for k, m in cells.items()},
@@ -587,7 +595,7 @@ class BalancePoint(Body):
 
 class BalanceCalibrationBody(Body):
     zero: dict[str, float]
-    points: list[BalancePoint] = Field(min_length=3, max_length=100)
+    points: list[BalancePoint] = Field(min_length=1, max_length=100)
     note: str = Field("", max_length=500)
     save: bool = False  # False: only fit, to show the result before it is saved
 

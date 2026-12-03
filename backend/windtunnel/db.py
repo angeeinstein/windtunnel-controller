@@ -125,6 +125,8 @@ class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.conn = connect(path)
+        # A database made just now (not one with data from earlier starts): demo seeding uses it.
+        self.created = self.conn.execute("PRAGMA user_version").fetchone()[0] == 0
         migrate(self.conn, path)
         self.lock = threading.Lock()
         self._readers = threading.local()  # per-thread read connections, see read()

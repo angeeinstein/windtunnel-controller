@@ -57,7 +57,7 @@ About five minutes, with 400–700 g weights, the admin PIN, and the fan stopped
 1. **Tare.** The model mounted at **0°** angle of attack (the weights' places are measured along
    the chord), nothing on it.
 2. **Weights on the model.** One weight at a time, at a place entered as the distance in front of
-   or behind the rod. Two places as far apart as the model allows (one near the leading edge, one
+   or behind the rod. Two places as far apart as the model allows (at least 20 mm) (one near the leading edge, one
    near the trailing edge), two weights at each. A small printed cradle with a flat top keeps a
    weight from sliding off the curved surface. Strings hanging below do not work: there is too
    little room above the floor.

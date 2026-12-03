@@ -359,12 +359,14 @@ a{color:var(--accent)}
 .airfoil .cap{fill:var(--muted);font-size:13px}
 .airfoil .flow{stroke:var(--faint);stroke-width:1.5}
 .airfoil marker path{fill:currentColor}
-.airfoil .dim rect{fill:var(--panel);stroke:var(--line)}
+.airfoil .dim rect:not(.hit){fill:var(--panel);stroke:var(--line)}
 .airfoil .dim text{fill:var(--fg);font-weight:600}
 .airfoil .dim.edit{cursor:pointer}
-.airfoil .dim.edit rect{fill:var(--accent-soft);stroke:var(--accent)}
-.airfoil .dim.edit:hover rect,.airfoil .dim.edit:focus-visible rect{stroke-width:2}
+.airfoil .dim.edit rect:not(.hit){fill:var(--accent-soft);stroke:var(--accent)}
+.airfoil .dim .hit{fill:transparent;stroke:none}
+.airfoil .dim.edit:hover rect:not(.hit){stroke-width:2}
 .airfoil .dim.edit:focus{outline:none}
+.airfoil .dim.edit:focus-visible rect:not(.hit){stroke:var(--fg);stroke-width:3}
 .airfoil .mark{color:var(--muted)}
 .airfoil .mark rect{fill:var(--muted)}
 .airfoil .mark path{stroke:var(--muted);stroke-width:2;fill:none}

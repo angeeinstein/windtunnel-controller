@@ -69,8 +69,14 @@ def test_balance_fit_says_what_is_missing():
     names, zero, pts = list(plant.cells_k), dict(plant.cells_offset), wizard_points(plant)
     with pytest.raises(ValueError, match="Pull on the string"):
         fit_balance(names, zero, [p for p in pts if p["kind"] == "mass"])
-    with pytest.raises(ValueError, match="two different places"):
+    with pytest.raises(ValueError, match="two places at least 20 mm apart"):
         fit_balance(names, zero, [p for p in pts if p["position_mm"] != 45])
+    close = [{**p, "position_mm": -15.0} if p["position_mm"] == 45 else p for p in pts]
+    with pytest.raises(ValueError, match="two places at least 20 mm apart"):
+        fit_balance(names, zero, close)  # -30 and -15 mm: too close to tell lift from moment well
+    # As many points as cells: the fit would pass through each one and could not show a mistake.
+    with pytest.raises(ValueError, match="at least 5 weights"):
+        fit_balance(names, zero, [pts[0], pts[2], pts[4], pts[5]])
     dead = [{**p, "raw": {**p["raw"], "drag": zero["drag"] + 3}} for p in pts]
     with pytest.raises(ValueError, match="'drag' hardly changed"):
         fit_balance(names, zero, dead)

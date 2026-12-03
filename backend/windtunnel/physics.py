@@ -80,6 +80,8 @@ G = 9.80665  # m/s², standard gravity: grams of a calibration weight → newton
 # What a balance calibration gives (D50): lift and drag in N, and the pitching moment in N·m about
 # the rod the model is mounted on, nose-up positive. A six-axis balance would add outputs.
 BALANCE_OUTPUTS = ("lift", "drag", "moment")
+MIN_SPREAD_MM = 20.0  # the two places for weights at least this far apart along the chord
+EXTRA_POINTS = 2      # calibration points beyond one per cell, so the check can show a misplaced weight
 
 
 @dataclass
@@ -138,9 +140,14 @@ def fit_balance(inputs: list[str], zero: dict[str, float], points: list[dict]) -
     ValueError, in words for the person calibrating, when the points cannot give a matrix."""
     if not any(p["kind"] == "pull" for p in points):
         raise ValueError("Pull on the string at least once, so the drag can be calibrated.")
-    places = {round(float(p.get("position_mm", 0.0)), 1) for p in points if p["kind"] == "mass"}
-    if len(places) < 2:
-        raise ValueError("Put weights at two different places along the chord, so the moment can be calibrated.")
+    places = [float(p.get("position_mm", 0.0)) for p in points if p["kind"] == "mass"]
+    if not places or max(places) - min(places) < MIN_SPREAD_MM:
+        raise ValueError(f"Put weights at two places at least {MIN_SPREAD_MM:.0f} mm apart along the chord, so the "
+                         "moment can be calibrated. The farther apart, the better.")
+    if len(points) < len(inputs) + EXTRA_POINTS:
+        # With as many points as cells the fit passes through every point and cannot show a mistake.
+        raise ValueError(f"Capture at least {len(inputs) + EXTRA_POINTS} weights in all (now {len(points)}): with fewer, "
+                         "the check cannot show a weight that was misplaced. Two weights at each place, for example.")
     xs = [[float(p["raw"][n]) - zero[n] for n in inputs] for p in points]
     ys = [calibration_load(p["kind"], float(p["grams"]), float(p.get("position_mm", 0.0))) for p in points]
     for j, name in enumerate(inputs):
@@ -150,6 +157,9 @@ def fit_balance(inputs: list[str], zero: dict[str, float], points: list[dict]) -
                              "Check that it is connected and carries the model.")
     n = len(inputs)
     ata = [[sum(x[i] * x[k] for x in xs) for k in range(n)] for i in range(n)]
+    if _conditioning(ata) < 1e-6:
+        raise ValueError("These points cannot tell the cells apart: the loads are too much alike. Use weights at two "
+                         "places far apart and a pull on the string.")
     try:
         matrix = [_solve(ata, [sum(x[i] * y[o] for x, y in zip(xs, ys, strict=True)) for i in range(n)])
                   for o in range(len(BALANCE_OUTPUTS))]
@@ -158,6 +168,29 @@ def fit_balance(inputs: list[str], zero: dict[str, float], points: list[dict]) -
     residuals = [[sum(c * v for c, v in zip(row, x, strict=True)) - y[o] for o, row in enumerate(matrix)]
                  for x, y in zip(xs, ys, strict=True)]
     return matrix, residuals
+
+
+def _conditioning(a: list[list[float]]) -> float:
+    """How well a symmetric positive matrix can be solved, from 0 (not at all) to 1: the smallest
+    pivot of Gaussian elimination after scaling the diagonal to 1."""
+    n = len(a)
+    d = [math.sqrt(a[i][i]) if a[i][i] > 0 else 0.0 for i in range(n)]
+    if not all(d):
+        return 0.0
+    m = [[a[i][k] / (d[i] * d[k]) for k in range(n)] for i in range(n)]
+    smallest = 1.0
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(m[r][col]))
+        m[col], m[piv] = m[piv], m[col]
+        p = m[col][col]
+        smallest = min(smallest, abs(p))
+        if p == 0:
+            return 0.0
+        for r in range(col + 1, n):
+            f = m[r][col] / p
+            for k in range(col, n):
+                m[r][k] -= f * m[col][k]
+    return smallest
 
 
 def moment_quarter_chord(m_rod: float, lift: float, drag: float, chord: float, pivot: float, aoa_deg: float) -> float:

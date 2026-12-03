@@ -71,7 +71,7 @@ class Core:
         self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": [], "last_job": None}
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
-        self.deriver = Deriver(self.store, self.db)
+        self.deriver = Deriver(self.store, self.db, self.plant.exact_calibration() if self.plant else None)
         self.sync_plant()
         fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
                                                                    settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
@@ -101,11 +101,9 @@ class Core:
                 setattr(self.plant, attr, float(c[key]))
 
     def _seed_demo(self) -> None:
-        """Demo: a calibrated balance and a few library airfoils, so the screens show something."""
-        assert self.plant
-        if self.deriver.bal_cal is None:
-            self.deriver.save_calibration("balance", self.plant.exact_calibration())
-        if not self.airfoils.list():
+        """Demo: a few library airfoils, so the screens show something. Only into a database made
+        just now: a demo start on the tunnel's own database adds nothing to its library."""
+        if self.db.created:
             for tag, name, chord, pivot, note in (("1", "NACA 0012", 0.100, 0.025, "Demo entry: 3D-printed, PETG"),
                                                   ("2", "NACA 2412", 0.120, 0.030, "Demo entry: 3D-printed, PETG"),
                                                   ("3", "NACA 4415", 0.150, 0.0375, "Demo entry")):

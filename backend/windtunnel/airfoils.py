@@ -4,6 +4,7 @@ constants they were recorded with, so changing an entry later does not change ol
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .db import Database
@@ -33,7 +34,7 @@ class Airfoils:
 
     def next_tag(self) -> str:
         """The number to write on the next new airfoil: one more than the highest number so far."""
-        nums = [int(r["tag"]) for r in self.list() if r["tag"].isdigit()]
+        nums = [int(r["tag"]) for r in self.list() if _number(r["tag"])]
         return str(max(nums, default=0) + 1)
 
     def save(self, airfoil_id: int | None, values: dict[str, Any]) -> dict[str, Any]:
@@ -67,9 +68,14 @@ class Airfoils:
         return row
 
 
+def _number(tag: str) -> bool:
+    """Plain digits 0-9 only ("²" counts as a digit for str.isdigit, but int() refuses it)."""
+    return re.fullmatch(r"[0-9]+", tag) is not None
+
+
 def _tag_order(tag: str) -> tuple[int, int, str]:
     """Numbers in number order (2 before 10), then other tags alphabetically."""
-    return (0, int(tag), "") if tag.isdigit() else (1, 0, tag.lower())
+    return (0, int(tag), "") if _number(tag) else (1, 0, tag.lower())
 
 
 def constants_of(row: dict[str, Any]) -> dict[str, Any]:
