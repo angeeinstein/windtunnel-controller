@@ -22,6 +22,9 @@ app_firmware_pinned: >-
 # the RP1 chip by its device (1f00098000.pwm) at every start: since kernel 6.11 the pwmchip
 # numbers follow the probe order and can change between boots (the cooler's PWM, a HAT).
 app_pwm_chip: "{{ (wt_fan_pwm_chip | int | string) if wt_fan_pwm_chip != 'auto' else '\"auto\"' }}"
-# The real agent on the tunnel; in a demo the backend simulates it unless wt_demo_use_agent.
-app_agent_socket: >-
-  {{ '/run/windtunnel-agent/agent.sock' if (wt_profile == 'tunnel' or wt_demo_use_agent | bool) else '' }}
+# The agent is installed on every machine. In a demo the backend uses it for what works there
+# (software updates, repair, rollback) and simulates the groups a container or laptop does not
+# have; flashing too, unless real nodes are tried (wt_demo_real_nodes).
+app_agent_simulate: >-
+  {{ [] if wt_profile == 'tunnel'
+     else ['usb', 'ap', 'uplink', 'time', 'system'] + ([] if wt_demo_real_nodes | bool else ['serial']) }}

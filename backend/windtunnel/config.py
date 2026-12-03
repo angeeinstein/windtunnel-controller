@@ -44,6 +44,10 @@ class Settings:
     firmware_version: str = ""  # the version firmware/VERSION pins; empty: the newest installed (dev)
     secrets_dir: Path | None = None
     agent_socket: str = ""
+    # Demo: the agent's action groups the backend simulates (what a container does not have, see
+    # system.DemoAgent), e.g. ["usb", "ap", "uplink", "time", "system", "serial"]; the rest goes
+    # to the real agent. Empty with agent_socket set: everything real (the tunnel).
+    agent_simulate: list[str] = field(default_factory=list)
     fan: FanConfig = field(default_factory=FanConfig)
     sim: SimConfig = field(default_factory=SimConfig)
     nodes: NodeNetConfig = field(default_factory=NodeNetConfig)
@@ -68,6 +72,8 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     for key in ("mode", "host", "agent_socket", "firmware_version"):
         if key in raw:
             setattr(s, key, str(raw[key]))
+    if isinstance(raw.get("agent_simulate"), list):
+        s.agent_simulate = [str(g) for g in raw["agent_simulate"]]
     if "port" in raw:
         s.port = int(raw["port"])
     for key in ("data_dir", "frontend_dir", "firmware_dir", "secrets_dir"):

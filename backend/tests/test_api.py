@@ -1009,7 +1009,7 @@ def test_an_update_still_running_after_a_restart_is_followed_again(tmp_path):
         # a later restart finds it finished: only how it ended is kept
         core2 = Core(Settings(mode="dev", data_dir=tmp_path / "b", port=8765), start_sim=False)
         core2.agent = core.agent
-        core.agent.simulated = False
+        core.agent.simulates = lambda group: False
         core2.hold_until_resumed()
         check = core.agent.call
 
@@ -1071,7 +1071,7 @@ def test_the_fan_waits_at_startup_until_a_running_update_is_known(tmp_path):
 
     async def main() -> None:
         core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
-        core.agent.simulated = False  # as with the real agent
+        core.agent.simulates = lambda group: False  # as with the real agent
         core.hold_until_resumed()
         with pytest.raises(ValueError, match="update still running"):
             core.control.start("manual")
@@ -1153,3 +1153,43 @@ def test_a_nodes_hardware_report_is_cleaned_before_use():
     for pins in ({"input": [1]}, {**PINS_EXAMPLE, "io": [64]}, {**PINS_EXAMPLE, "analog": [True]},
                  {**PINS_EXAMPLE, "notes": [{"pins": [1], "text": 3}]}, "x"):
         assert _clean_hello({"fw": {}, "hw": {"chip": "esp32", "pins": pins}})["hw"]["pins"] is None, pins
+
+
+def test_a_demo_uses_the_real_agent_for_updates_and_simulates_what_the_machine_lacks(tmp_path):
+    """In a demo the real agent does updates, repair and rollback (and their jobs); USB sticks, the
+    access point, the uplink, the clock and power are simulated, flashing too unless real nodes
+    are tried. Before, one switch made either everything real (then "insert a stick" was refused)
+    or everything simulated (then updates did nothing)."""
+    import asyncio
+
+    from windtunnel.system import DemoAgent, SimulatedAgent
+
+    class Real:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def simulates(self, group: str) -> bool:
+            return False
+
+        async def call(self, action, args=None, timeout=30.0):
+            self.calls.append(action)
+            return {"jobs": [{"job": "real-1"}]} if action == "job.list" else {"job": "real-1"}
+
+    async def main() -> None:
+        real, sim = Real(), SimulatedAgent(tmp_path)
+        agent = DemoAgent(real, sim, ["usb", "ap", "uplink", "time", "system", "serial"])  # type: ignore[arg-type]
+        await agent.call("update.install")
+        await agent.call("job.status", {"job": "real-1"})
+        await agent.call("usb.simulate_insert")
+        await agent.call("ap.get")
+        flash = await agent.call("serial.flash", {"port": "/dev/ttyUSB0", "chip": "esp32", "images": []})
+        await agent.call("job.status", {"job": flash["job"]})  # the simulated job, from the simulated agent
+        listed = await agent.call("job.list")
+        assert real.calls == ["update.install", "job.status", "job.list"]
+        assert {j["job"] for j in listed["jobs"]} == {"real-1", flash["job"]}
+        assert agent.simulates("usb") and not agent.simulates("update")
+        real_nodes = DemoAgent(real, sim, ["usb", "ap", "uplink", "time", "system"])  # type: ignore[arg-type]
+        await real_nodes.call("serial.list")
+        assert real.calls[-1] == "serial.list"
+
+    asyncio.run(main())

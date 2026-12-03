@@ -30,5 +30,6 @@ wt_timezone: Europe/Vienna
 # On the tunnel Pi: run with simulated fan and nodes, e.g. before the hardware is wired.
 # wt_mode: demo
 
-# Demo profile: let the UI use the real agent (real software updates from the UI).
-# wt_demo_use_agent: true
+# Demo profile: try real ESP32 nodes (flashing over USB, no simulated nodes); see the
+# deployment guide, "Testing with real nodes in a demo", for the Wi-Fi settings beside it.
+# wt_demo_real_nodes: true

@@ -1,6 +1,6 @@
 # Managed by the wind tunnel controller (ansible/roles/app, docs/spec/conventions.md).
 # Changed by hand, it is put back by the next ./windtunnel apply: change the settings in
-# config/local.yml instead (wt_mode, wt_fan_*, wt_sim_nodes, wt_demo_use_agent, wt_node_*).
+# config/local.yml instead (wt_mode, wt_fan_*, wt_sim_nodes, wt_demo_real_nodes, wt_node_*).
 mode = "{{ wt_mode }}"                 # hardware | demo | dev
 host = "0.0.0.0"
 port = 80
@@ -9,7 +9,9 @@ frontend_dir = "/opt/windtunnel/app/frontend"
 firmware_dir = "/var/lib/windtunnel-firmware"   # root's own; the backend reads it
 firmware_version = "{{ app_firmware_pinned }}"   # from firmware/VERSION of this checkout
 secrets_dir = "/etc/windtunnel/secrets"
-agent_socket = "{{ app_agent_socket }}"   # empty = simulated agent
+agent_socket = "/run/windtunnel-agent/agent.sock"
+# Agent actions simulated here (a demo: what this machine does not have); empty on the tunnel.
+agent_simulate = {{ app_agent_simulate | to_json }}
 
 [fan]
 pwm_chip = {{ app_pwm_chip }}          # /sys/class/pwm/pwmchip<N>

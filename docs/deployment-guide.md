@@ -138,9 +138,10 @@ Open `http://<container address>/` (`./windtunnel info` lists the addresses). Th
 always shows a "Simulated data" badge. `./windtunnel demo-reset` deletes the recorded
 data and starts fresh.
 
-In a demo, the backend simulates the agent (updates, network, USB and power answer
-plausibly and do nothing). To install real updates from the UI, set
-`wt_demo_use_agent: true` and apply; `./windtunnel update` works in any case.
+In a demo, software updates, repair and rollback from the UI are real, as on the Pi.
+What a container or laptop does not have is simulated: USB sticks (the Data screen can
+pretend one is plugged in), the access point, the internet uplink, setting the clock,
+restart and shutdown, and flashing nodes (unless real nodes are tried, below).
 
 The same works on a Debian 13 VM or laptop. On a machine with your own account, run
 the installer as that user (not root).
@@ -163,9 +164,7 @@ point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
 2. **In the container**, in `~/windtunnel-controller/config/local.yml` (or
    `/root/windtunnel-controller/config/local.yml`):
    ```yaml
-   wt_demo_use_agent: true      # the real agent: flashing over USB
-   wt_agent_esptool: true       # and esptool for it
-   wt_sim_nodes: []             # no simulated nodes beside the real ones
+   wt_demo_real_nodes: true     # flashing over USB with esptool, no simulated nodes
    wt_node_wifi_ssid: "YourWiFi"        # the network the nodes join (WPA2)
    wt_node_wifi_psk: "its passphrase"   # stored in /etc/windtunnel/secrets, not in the config
    wt_node_server: "192.168.1.50"       # the container's address (./windtunnel info)
