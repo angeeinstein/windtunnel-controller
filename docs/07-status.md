@@ -5,7 +5,7 @@ into `main` (pull request #1) after about 35 Codex review rounds and one review 
 reviewers per area. Everything that can be tested without the tunnel hardware has been tested.
 **Nothing has run on the Pi, on a real ESP32 or on the tunnel yet.**
 
-* Node firmware **1.0.0, 1.0.2 and 1.0.3 are released** (GitHub releases `fw-v…`). `firmware/VERSION` now pins **1.0.4** (the fixes of the hardware review below): its release `fw-v1.0.4` is made after that pull request is merged; until then apply says the firmware could not be fetched.
+* Node firmware **1.0.0, 1.0.2 and 1.0.3 are released** (GitHub releases `fw-v…`). `firmware/VERSION` now pins **1.0.4** (from the hardware review below: during a short Wi-Fi stall data batches are skipped, a gap in `seq`, instead of the link stalling until the watchdog restarts the node; the HX711 is read in one piece, without false timeouts; the SDP8xx says in plain words whether the sensor is missing or the bus is stuck, and retries once a second; GPIO 0 and 12 refused as inputs, 37 and 38 refused; a new image confirms itself after 45 s with the server; `log.level debug` works): its release `fw-v1.0.4` is made after that pull request is merged; until then apply says the firmware could not be fetched.
 * A review by five separate reviewers (one per area) found about 50 bugs, all fixed with tests
   where they can run here; what is not a plain bug is collected in [08-ideas.md](08-ideas.md).
 * The first real install, the **demo profile in a Proxmox container**, is being tried
@@ -20,9 +20,9 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 
 | Part | How |
 |---|---|
-| Backend | 133 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, the balance calibration fit against the simulated balance (drag tilting the lift cells), and a full end-to-end run in demo mode with simulated nodes, the balance wizard included. ruff clean. |
+| Backend | 134 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, the balance calibration fit against the simulated balance (drag tilting the lift cells), and a full end-to-end run in demo mode with simulated nodes, the balance wizard included. ruff clean. |
 | Frontend | eslint + `tsc` + Vite build clean. Every screen and the main flows were clicked through in headless Chromium against the demo backend at 1920×1080 and 400×860 (the layout also at 360×740 to 2560×1440, phones in landscape included, with no page scrolling sideways; plot gestures with simulated touch): airspeed/fan control, slider live update, keypad, STOP, plots (pan/zoom/readout), runs, USB export (simulated), PIN, node configure/adopt/flash/OTA (simulated), sequences, formulas, calibration, theme/units. 1 h of 100 Hz data in two plots draws at about 20 ms per frame with 4× CPU slowdown. |
-| Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (57 % of an OTA slot). 1399 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
+| Firmware | Builds for `esp32dev` with ESP-IDF 5.5.3 without warnings (59 % of an OTA slot). 1486 host unit-test checks: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
 | Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 29 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
 
 ## On-site checklist (first install)

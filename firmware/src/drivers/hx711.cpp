@@ -117,29 +117,30 @@ class Hx711 : public Driver {
     vTaskDelete(nullptr);
   }
 
-  void clock_pulse() {
-    portENTER_CRITICAL(&mux_);  // keep the high phase short and bounded
-    gpio_set_level(sck_, 1);
-    esp_rom_delay_us(1);
-    gpio_set_level(sck_, 0);
-    portEXIT_CRITICAL(&mux_);
-  }
-
+  // Clocks out one conversion: 24 data bits, then 1-3 pulses that select the
+  // gain of the next one. All in one critical section (about 70 us; nothing
+  // else runs on this core meanwhile): an interrupt, a task switch or a flash
+  // write from the other core between two bits would make a pause, and at
+  // 80 SPS the HX711 may start its next conversion in it, so the bits after
+  // the pause would come from another conversion. SCK stays high about 1 us
+  // per pulse (above 60 us the HX711 powers down).
   int32_t read_conversion() {
     uint32_t v = 0;
+    portENTER_CRITICAL(&mux_);
     for (int i = 0; i < 24; ++i) {
-      portENTER_CRITICAL(&mux_);
       gpio_set_level(sck_, 1);
       esp_rom_delay_us(1);
       v = (v << 1) | uint32_t(gpio_get_level(dout_));
       gpio_set_level(sck_, 0);
-      portEXIT_CRITICAL(&mux_);
       esp_rom_delay_us(1);
     }
     for (int i = 0; i < gain_pulses_; ++i) {
-      clock_pulse();
+      gpio_set_level(sck_, 1);
+      esp_rom_delay_us(1);
+      gpio_set_level(sck_, 0);
       esp_rom_delay_us(1);
     }
+    portEXIT_CRITICAL(&mux_);
     return hx711_to_signed(v);
   }
 
@@ -147,6 +148,7 @@ class Hx711 : public Driver {
   // HX711 pulls DOUT high on the 25th clock pulse, so a low DOUT here is a
   // wiring fault (DOUT shorted to ground, no power), not data.
   bool on_ready() {
+    int64_t mono = clock::mono_us();
     int64_t ts = clock::unix_us();
     int32_t raw = read_conversion();
     if (gpio_get_level(dout_) == 0) {
@@ -160,7 +162,7 @@ class Hx711 : public Driver {
       return true;
     }
     report_ok();
-    if (count_ == 0) first_ts_ = ts;
+    if (count_ == 0) first_mono_ = mono;
     sum_ += raw;
     saturated_ = saturated_ || hx711_saturated(raw);
     if (++count_ < avg_) return true;
@@ -169,9 +171,12 @@ class Hx711 : public Driver {
     // around 2 periods before its data-ready (the group delay of a symmetric
     // filter is half its length). A sample (the mean of avg conversions) is
     // stamped there: the middle of its data-ready times, 2 periods earlier.
+    // That point is found on the monotonic clock and only then turned into
+    // Unix time: the clock may have been set between the first and the last
+    // conversion (at `welcome` it jumps from 1970 to now).
+    int64_t mid = ts - (mono - ((first_mono_ + mono) / 2 - 2 * period_us_));
     // Times keep increasing, except when the clock was stepped back (then the
     // previous sample is on the old timeline and is not a limit).
-    int64_t mid = (first_ts_ + ts) / 2 - 2 * period_us_;
     if (last_ts_ <= ts && mid <= last_ts_) mid = last_ts_ + 1;
     // Raw counts: tare and scale are calibration data on the server (one place, versioned).
     float v = static_cast<float>(sum_ / count_);
@@ -216,7 +221,14 @@ class Hx711 : public Driver {
         gpio_intr_disable(dout_);
         continue;
       }
-      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(timeout_ms_));
+      // Wait for data-ready until the deadline. A wake-up with DOUT still
+      // high (a glitch, or an edge latched before the interrupt was armed)
+      // is not a timeout: the rest of the time is waited.
+      int64_t deadline = clock::mono_us() + int64_t(timeout_ms_) * 1000;
+      for (int64_t left = deadline - clock::mono_us(); left > 0 && !stop_; left = deadline - clock::mono_us()) {
+        ulTaskNotifyTake(pdTRUE, std::max<TickType_t>(1, pdMS_TO_TICKS((left + 999) / 1000)));
+        if (gpio_get_level(dout_) == 0) break;
+      }
       gpio_intr_disable(dout_);
       if (stop_ || gpio_get_level(dout_) == 0) continue;
       if (clock::mono_us() < grace_until) continue;
@@ -241,7 +253,7 @@ class Hx711 : public Driver {
   bool discard_ = true, saturated_ = false;
   int count_ = 0;
   double sum_ = 0;
-  int64_t first_ts_ = 0;  // data-ready time of the first conversion of the current average
+  int64_t first_mono_ = 0;  // data-ready time (monotonic) of the first conversion of the current average
   int64_t last_ts_ = 0;   // time of the last sample pushed
 };
 

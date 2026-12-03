@@ -32,10 +32,21 @@ CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 
+# TCP send buffer 16 KiB (IDF default 5760 bytes): during a WiFi stall of a
+# few seconds, messages collect in the buffer instead of making the sender
+# wait (a send waits only once less than half of it is free). See
+# link.cpp send_on().
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
+
+# The lwIP task stays on core 0 with WiFi; core 1 is for acquisition and actuation
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+
 # SNTP: re-sync every 10 minutes (network-and-time.md)
 CONFIG_LWIP_SNTP_UPDATE_DELAY=600000
 CONFIG_LWIP_SNTP_MAX_SERVERS=1
 
-# Plain log lines (they are also forwarded to the server as `log` events)
+# Plain log lines (they are also forwarded to the server as `log` events).
+# Debug lines are compiled in but shown only after `log.level debug`.
 CONFIG_LOG_COLORS=n
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y

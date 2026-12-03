@@ -871,14 +871,25 @@ async def ota(body: OtaBody, c: Core = Depends(core)) -> dict:
             # The node replies only after download and verification (firmware/README.md): allow minutes.
             await c.hub.command(did, "ota.start", {"url": url, "sha256": fw["sha256"], "size": fw["size"], "version": fw["version"]},
                                 timeout=600)
-            for _ in range(240):
+            # Done once the new image has confirmed itself (state.ota "valid"): it does so after 45 s
+            # with the server, and the bootloader rolls it back if that has not happened within 150 s
+            # (node-protocol.md, OTA update).
+            seen = False
+            for _ in range(300):
                 await asyncio.sleep(1)
                 s = c.hub.sessions.get(did)
-                if s and s.hello.get("fw", {}).get("version") == fw["version"]:
-                    c.jobs.update(job, line=f"{did}: running {fw['version']}")
+                running = s.hello.get("fw", {}).get("version") if s else None
+                if running == fw["version"] and not seen:
+                    seen = True
+                    c.jobs.update(job, line=f"{did}: running {fw['version']}, waiting until it confirms it")
+                elif seen and running and running != fw["version"]:
+                    raise RuntimeError(f"{did} went back to {running}: the new firmware did not confirm itself")
+                if seen and s and s.state.get("ota") == "valid":
+                    c.jobs.update(job, line=f"{did}: {fw['version']} confirmed")
                     break
             else:
-                raise RuntimeError(f"{did} did not come back with the new firmware")
+                raise RuntimeError(f"{did} did not come back with the new firmware" if not seen
+                                   else f"{did} runs {fw['version']} but did not confirm it")
         return {"updated": body.ids}
 
     return c.jobs.start("ota", "Update node firmware", run).as_dict()

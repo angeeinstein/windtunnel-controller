@@ -6,10 +6,11 @@
 
 namespace wt::ota {
 
-// At boot: a freshly installed image (pending verify) must receive `welcome`
-// within 120 s, otherwise the node reboots and the bootloader rolls back.
+// At boot: a freshly installed image (pending verify) is confirmed once it
+// has kept a session with the server for 45 s without a restart. If that has
+// not happened 150 s after boot, the node reboots and the bootloader rolls
+// back; so does any crash or reset before then.
 void boot_check();
-void on_welcome();  // confirms a pending image
 bool busy();
 const char* image_state();  // "valid", "pending_verify", ...
 // ota.start {url, sha256, size, version}: runs in its own task, sends

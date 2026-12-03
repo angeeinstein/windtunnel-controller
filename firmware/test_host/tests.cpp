@@ -151,6 +151,25 @@ static void test_board() {
     CHECK(board::check_pin(g, PinRole::Output, &w).empty());
     CHECK(w.find("strapping") != std::string::npos);
   }
+  // A device on GPIO 0 or 12 can stop the node from starting: refused for inputs.
+  CHECK(board::check_pin(0, PinRole::Input, &w).find("download mode") != std::string::npos);
+  CHECK(board::check_pin(12, PinRole::Input, &w).find("1.8 V") != std::string::npos);
+  CHECK(board::check_pin(12, PinRole::Io, &w).find("1.8 V") != std::string::npos);
+  w.clear();
+  CHECK(board::check_pin(0, PinRole::Io, &w).empty());  // I2C pull-ups hold it high: normal start
+  CHECK(w.find("strapping") != std::string::npos);
+  for (int g : {2, 5, 15}) {
+    w.clear();
+    CHECK(board::check_pin(g, PinRole::Input, &w).empty());
+    CHECK(w.find("strapping") != std::string::npos);
+  }
+  // GPIO 37 and 38 exist on the chip but have no pin on the WROOM-32 module.
+  for (int g : {37, 38}) {
+    CHECK(board::check_pin(g, PinRole::Input, &w).find("not brought out") != std::string::npos);
+    CHECK(board::check_pin(g, PinRole::Analog, &w).find("not brought out") != std::string::npos);
+  }
+  w.clear();
+  CHECK(board::check_pin(39, PinRole::Analog, &w).empty());
   w.clear();
   CHECK(board::check_pin(21, PinRole::Io, &w).empty());
   CHECK(w.empty());
@@ -316,6 +335,14 @@ static void test_config_errors() {
   CHECK(has_issue(hx.warnings, "x", "pins.dout", "pull-up"));
   CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":4}})").warnings, "x", "pins.dout") == false);
   CHECK(has_issue(one(R"({"id":"x","driver":"adc","pins":{"pin":25}})").errors, "x", "pins.pin", "ADC1"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"adc","pins":{"pin":37}})").errors, "x", "pins.pin", "not brought out"));
+  // Strapping pins that a connected device could hold at the wrong level while the node starts
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":0,"sck":4}})").errors, "x", "pins.dout", "download mode"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":12,"sck":4}})").errors, "x", "pins.dout", "1.8 V"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":0},"params":{"pull":"up"}})").errors, "x", "pins.pin", "GPIO 0"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":12}})").errors, "x", "pins.pin", "GPIO 12"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"i2c_bus","pins":{"sda":12,"scl":22}})").errors, "x", "pins.sda", "GPIO 12"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"hx711","pins":{"dout":16,"sck":12}})").errors, "x", "pins.sck") == false);
   CHECK(has_issue(one(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22}},{"id":"p","driver":"sdp8xx","uses":{"bus":"b"}},{"id":"q","driver":"sdp8xx","uses":{"bus":"b"}})").errors,
                   "q", "params.address", "same address"));
 

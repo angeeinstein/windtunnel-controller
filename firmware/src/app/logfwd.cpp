@@ -16,10 +16,15 @@ namespace wt::logfwd {
 namespace {
 
 constexpr int kMaxPerSecond = 10;
-const char* const kNames[] = {"none", "error", "warn", "info", "debug", "verbose"};
+// Indexes are esp_log_level_t values. Verbose is not offered: the firmware
+// is built with debug as its most detailed level (sdkconfig.defaults).
+const char* const kNames[] = {"none", "error", "warn", "info", "debug"};
+constexpr int kLevels = sizeof kNames / sizeof kNames[0];
+// Tags kept silent on the console and the server.
+const char* const kQuietTags[] = {"i2c.master"};
 
 struct Line {
-  int level;  // 1..5
+  int level;  // 1..4
   char text[140];
 };
 
@@ -36,9 +41,15 @@ int level_of(char c) {
     case 'W': return 2;
     case 'I': return 3;
     case 'D': return 4;
-    case 'V': return 5;
     default: return 0;
   }
+}
+
+// Debug lines are produced only while they are asked for: they are many, and
+// the serial console waits for each line to go out.
+void apply_esp_levels(int remote) {
+  esp_log_level_set("*", remote >= ESP_LOG_DEBUG ? ESP_LOG_DEBUG : ESP_LOG_INFO);  // "*" clears per-tag levels
+  for (const char* tag : kQuietTags) esp_log_level_set(tag, ESP_LOG_NONE);
 }
 
 int hook(const char* fmt, va_list ap) {
@@ -64,12 +75,14 @@ int hook(const char* fmt, va_list ap) {
 void init() {
   g_q = xQueueCreate(16, sizeof(Line));
   g_orig = esp_log_set_vprintf(hook);
+  apply_esp_levels(g_level);
 }
 
 bool set_level(const char* s) {
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < kLevels; ++i) {
     if (std::strcmp(s, kNames[i]) == 0) {
       g_level = i;
+      apply_esp_levels(i);
       return true;
     }
   }

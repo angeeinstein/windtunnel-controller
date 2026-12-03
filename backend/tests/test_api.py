@@ -1,5 +1,6 @@
 """API tests without simulated nodes (TestClient) plus one node-protocol handshake over the real endpoint."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -230,10 +231,12 @@ def test_ota_sends_a_path_the_node_resolves(client):
     async def fake_command(did, op, args=None, timeout=None):
         sent.append(args)
         c.hub.sessions[did].hello["fw"]["version"] = fw_version
+        c.hub.sessions[did].state["ota"] = "valid"
         return {}
 
     class S:
         hello = {"fw": {"version": "1.0.0"}}
+        state: dict = {}
 
     c.hub.sessions["n1"] = S()
     c.hub.command = fake_command
@@ -248,6 +251,39 @@ def test_ota_sends_a_path_the_node_resolves(client):
         _t.sleep(0.1)
     assert j["state"] == "done", j
     assert sent[0]["url"] == "/firmware/9.9.9/node.bin"
+
+
+def test_an_update_that_rolls_back_fails_the_job(client):
+    """The node's new image confirms itself only after 45 s with the server; until then the
+    bootloader may roll it back, and the job must not report success before (hardware review)."""
+    c = client.app.state.core
+
+    class S:
+        hello = {"fw": {"version": "1.0.0"}}
+        state = {"ota": "pending_verify"}
+
+    async def fake_command(did, op, args=None, timeout=None):
+        c.hub.sessions[did].hello = {"fw": {"version": "9.9.9"}}
+
+        async def roll_back():
+            await asyncio.sleep(1.5)
+            c.hub.sessions[did].hello = {"fw": {"version": "1.0.0"}}
+        asyncio.get_running_loop().create_task(roll_back())
+        return {}
+
+    c.hub.sessions["n1"] = S()
+    c.hub.command = fake_command
+    c.firmware_info = lambda: {"version": "9.9.9", "app": "node.bin", "sha256": "ab", "size": 10}
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    job = client.post("/api/nodes/ota", json={"ids": ["n1"]}).json()
+    import time as _t
+    for _ in range(80):
+        j = client.get(f"/api/jobs/{job['id']}").json()
+        if j["state"] != "running":
+            break
+        _t.sleep(0.1)
+    assert j["state"] == "failed", j
+    assert "went back to 1.0.0" in str(j), j
 
 
 def test_fan_cannot_start_while_zeroing(client):

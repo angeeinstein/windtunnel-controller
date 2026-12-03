@@ -44,9 +44,9 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 
 | Task | Core | Priority | Notes |
 |---|---|---|---|
-| WiFi / lwIP / WebSocket client | 0 | IDF default | Network stack stays on core 0 |
+| WiFi / lwIP / WebSocket client | 0 | IDF default | Network stack stays on core 0 (the lwIP task is pinned there) |
 | `link_tx` (batcher + sender) | 0 | medium | Drains the ring buffers every `batch_ms` |
-| `acq_<component>` per sampling driver | 1 | high | E.g. HX711: woken by the DOUT-low (data-ready) interrupt, clocks out 24 bits with short critical sections, then timestamps and pushes the sample |
+| `acq_<component>` per sampling driver | 1 | high | E.g. HX711: woken by the DOUT-low (data-ready) interrupt, clocks out the 24 bits and gain pulses in one critical section (about 70 µs, so a read never spans two conversions), then timestamps and pushes the sample |
 | `acq_poll` | 1 | high | Shared task for polled drivers such as I²C sensors, on a periodic timer. It polls without holding the lock that `actuate` and setpoints use, so a slow or stuck sensor (an I²C timeout) never delays a setpoint, a keepalive or a failsafe check |
 | `actuate` | 1 | high | Applies setpoints and rate limits at a fixed rate (100 Hz), runs failsafe timers |
 | `status` | 0 | low | LED and periodic `state` |
