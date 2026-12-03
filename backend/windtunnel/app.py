@@ -19,13 +19,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .airfoils import Airfoils
 from .api import router
 from .channels import ChannelStore
 from .config import AP_ADDRESS, Settings, load_settings
 from .control import ControlService, PwmSysfs, SimulatedFan
 from .db import Database, SampleWriter
 from .derive import Deriver
+from .library import ModelLibrary
 from .nodes import NodeError, NodeHub
 from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
 from .sim.nodes import SimNode, make_nodes
@@ -76,8 +76,9 @@ class Core:
         fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
                                                                    settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
         self.control = ControlService(self.store, self.db, fan, self.ui.event)
-        self.runs = RunService(self.db, lambda: dict(self.deriver.constants))
-        self.airfoils = Airfoils(self.db)
+        # Runs keep the constants with the reference values the formulas used (area, ref_offset).
+        self.runs = RunService(self.db, self.deriver.constants_dict)
+        self.library = ModelLibrary(self.db)
         if self.plant:
             self._seed_demo()
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.ui.event)
@@ -97,17 +98,21 @@ class Core:
         """Demo: the simulated model is the one the constants describe."""
         if self.plant:
             c = self.deriver.constants
-            for attr, key in (("aoa_deg", "aoa"), ("p_amb", "p_amb"), ("chord", "chord"), ("span", "span"), ("pivot", "pivot")):
-                setattr(self.plant, attr, float(c[key]))
+            env = self.deriver.constant_env()
+            self.plant.aoa_deg, self.plant.p_amb = float(c["aoa"]), float(c["p_amb"])
+            self.plant.area, self.plant.chord, self.plant.ref_offset = env["area"], env["chord"], env["ref_offset"]
 
     def _seed_demo(self) -> None:
-        """Demo: a few library airfoils, so the screens show something. Only into a database made
-        just now: a demo start on the tunnel's own database adds nothing to its library."""
-        if self.db.created:
-            for tag, name, chord, pivot, note in (("1", "NACA 0012", 0.100, 0.025, "Demo entry: 3D-printed, PETG"),
-                                                  ("2", "NACA 2412", 0.120, 0.030, "Demo entry: 3D-printed, PETG"),
-                                                  ("3", "NACA 4415", 0.150, 0.0375, "Demo entry")):
-                self.airfoils.save(None, {"tag": tag, "name": name, "chord": chord, "span": 0.2, "pivot": pivot, "note": note})
+        """Demo: a few library models, so the screens show something. Only into a database made just
+        now: a demo start on the tunnel's own database adds nothing to its library."""
+        if not self.db.created:
+            return
+        for tag, name, code, chord, pivot in (("1", "NACA 0012", "0012", 0.100, 0.025), ("2", "NACA 2412", "2412", 0.120, 0.030),
+                                              ("3", "NACA 4415", "4415", 0.150, 0.0375), ("4", "NACA 23012", "23012", 0.120, 0.030)):
+            self.library.save(None, {"tag": tag, "kind": "airfoil", "name": name, "shape": {"kind": "naca", "code": code},
+                                     "chord": chord, "span": 0.2, "pivot": pivot, "note": "Demo entry: 3D-printed, PETG"})
+        self.library.save(None, {"tag": "12", "kind": "other", "name": "Glider model 1:20", "chord": 0.08, "area": 0.045,
+                                 "ref_offset": 0.015, "note": "Demo entry: reference point at the centre of gravity"})
 
     # --- info ------------------------------------------------------------------------------
     def version(self) -> dict:

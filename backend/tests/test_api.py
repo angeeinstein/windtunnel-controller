@@ -335,35 +335,113 @@ def test_balance_calibration_from_known_loads(client):
     assert r.status_code == 400 and "Pull on the string" in r.json()["error"]["message"]
 
 
-def test_airfoil_library_sets_the_model(client):
-    lib = client.get("/api/airfoils").json()
-    assert [a["tag"] for a in lib["airfoils"]] == ["1", "2", "3"] and lib["next_tag"] == "4"  # demo entries
-    new = {"tag": "4", "name": "Clark Y", "chord": 0.14, "span": 0.2, "pivot": 0.035, "note": "printed 2026"}
-    assert client.post("/api/airfoils", json=new).status_code == 200
-    r = client.post("/api/airfoils", json={**new, "name": "Other"})
+def test_model_library_sets_the_model(client):
+    lib = client.get("/api/models").json()
+    assert [m["tag"] for m in lib["models"]] == ["1", "2", "3", "4", "12"] and lib["next_tag"] == "13"  # demo entries
+    new = {"tag": "5", "kind": "airfoil", "name": "Clark Y", "chord": 0.14, "span": 0.2, "pivot": 0.035,
+           "shape": {"kind": "points", "name": "CLARK Y", "points": [[1, 0], [0.5, 0.06], [0.2, 0.06], [0, 0], [0.2, -0.03],
+                                                                     [0.5, -0.02], [0.8, -0.006], [1, 0]]},
+           "note": "printed 2026"}
+    assert client.post("/api/models", json=new).status_code == 200
+    r = client.post("/api/models", json={**new, "name": "Other"})
     assert r.status_code == 400 and "already used by Clark Y" in r.json()["error"]["message"]
-    r = client.post("/api/airfoils", json={**new, "tag": "5", "pivot": 0.2})
-    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_airfoil"
-    c = client.patch("/api/constants", json={"airfoil": "4"}).json()
-    assert (c["model"], c["chord"], c["pivot"], c["airfoil"]) == ("Clark Y", 0.14, 0.035, "4")
-    assert abs(c["area"] - 0.028) < 1e-12
-    # The library airfoil in the tunnel is measured again: the model follows.
-    aid = next(a["id"] for a in client.get("/api/airfoils").json()["airfoils"] if a["tag"] == "4")
-    client.put(f"/api/airfoils/{aid}", json={**new, "tag": "14", "chord": 0.141})
+    r = client.post("/api/models", json={**new, "tag": "6", "pivot": 0.2})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_model"
+    r = client.post("/api/models", json={**new, "tag": "6", "shape": {"kind": "points", "points": [[0, 0], [1, 0]]}})
+    assert r.status_code == 400 and "8 to 400 points" in r.json()["error"]["message"]
+    r = client.post("/api/models", json={**new, "tag": "6", "shape": {"kind": "naca", "code": "1"}})
+    assert r.status_code == 400
+    r = client.post("/api/models", json={**new, "tag": "6", "shape": {"kind": "points", "points": new["shape"]["points"]}})
+    six = next(m for m in r.json()["models"] if m["tag"] == "6")
+    assert r.status_code == 200 and six["shape"]["name"] == ""  # not "None"
+    client.delete(f"/api/models/{six['id']}")
+    c = client.patch("/api/constants", json={"model_tag": "5"}).json()
+    assert (c["model"], c["chord"], c["pivot"], c["model_tag"], c["kind"]) == ("Clark Y", 0.14, 0.035, "5", "airfoil")
+    assert c["shape"]["kind"] == "points" and len(c["shape"]["points"]) == 8
+    assert abs(c["area"] - 0.028) < 1e-12 and abs(c["ref_offset"] - 0.0) < 1e-12  # rod at c/4
+    # The library model in the tunnel is measured again: the model follows.
+    mid = next(m["id"] for m in client.get("/api/models").json()["models"] if m["tag"] == "5")
+    client.put(f"/api/models/{mid}", json={**new, "tag": "15", "chord": 0.141})
     c = client.get("/api/constants").json()
-    assert (c["airfoil"], c["chord"]) == ("14", 0.141)
+    assert (c["model_tag"], c["chord"]) == ("15", 0.141)
     # Own values make it a model of its own; deleting the entry keeps the values.
-    assert client.patch("/api/constants", json={"chord": 0.15}).json()["airfoil"] == ""
-    client.patch("/api/constants", json={"airfoil": "14"})
-    client.delete(f"/api/airfoils/{aid}")
+    assert client.patch("/api/constants", json={"chord": 0.15}).json()["model_tag"] == ""
+    client.patch("/api/constants", json={"model_tag": "15"})
+    client.delete(f"/api/models/{mid}")
     c = client.get("/api/constants").json()
-    assert (c["airfoil"], c["model"], c["chord"]) == ("", "Clark Y", 0.141)
-    assert client.patch("/api/constants", json={"airfoil": "99"}).status_code == 404
+    assert (c["model_tag"], c["model"], c["chord"]) == ("", "Clark Y", 0.141)
+    assert client.patch("/api/constants", json={"model_tag": "99"}).status_code == 404
     assert client.patch("/api/constants", json={"pivot": 0.5}).status_code == 400
     assert client.patch("/api/constants", json={"aoa": 3}).status_code == 200  # only lengths are checked
+    # A kind needs its dimensions: an airfoil becoming another model without an area is refused.
+    r = client.patch("/api/constants", json={"kind": "other"})
+    assert r.status_code == 400 and "reference area" in r.json()["error"]["message"]
+    c = client.patch("/api/constants", json={"kind": "other", "area": 0.05, "chord": 0.1, "ref_offset": -0.01}).json()
+    assert (c["span"], c["pivot"], c["shape"], c["area"], c["ref_offset"]) == (0.0, 0.0, {}, 0.05, -0.01)
+    assert client.patch("/api/constants", json={"kind": "airfoil"}).status_code == 400  # no span
+    # A different model mounted asks for a tare; a rename or adding it to the library does not.
+    assert c["tare_needed"] is True
+    client.app.state.core.deriver.set_tare_needed(False)
+    assert client.patch("/api/constants", json={"model": "Renamed"}).json()["tare_needed"] is False
+    assert client.patch("/api/constants", json={"chord": 0.12}).json()["tare_needed"] is True
+    client.app.state.core.deriver.set_tare_needed(False)
+    # Runs keep the reference values the formulas used.
+    run = client.post("/api/runs", json={"name": "ref"}).json()
+    assert run["meta"]["constants"]["area"] == 0.05
+    # Another model: reference area, length and point as entered; the formulas use them.
+    c = client.patch("/api/constants", json={"model_tag": "12"}).json()
+    assert (c["kind"], c["area"], c["chord"], c["ref_offset"]) == ("other", 0.045, 0.08, 0.015)
+    f = client.post("/api/formulas/test", json={"expression": "area * 1000 + ref_offset"}).json()
+    assert f["ok"] and abs(f["value"] - 45.015) < 1e-9
     # A number with a character str.isdigit takes for a digit ("²") must not break the library.
-    assert client.post("/api/airfoils", json={**new, "tag": "²"}).status_code == 200
-    assert client.get("/api/airfoils").status_code == 200
+    assert client.post("/api/models", json={**new, "tag": "²"}).status_code == 200
+    assert client.get("/api/models").status_code == 200
+
+
+def test_airfoils_become_models_on_upgrade(tmp_path):
+    """Entries of the airfoil library (database version 3) are kept as airfoil models; a NACA name
+    gives the shape; the chosen airfoil stays the model in the tunnel (D51)."""
+    import json as _json
+    import sqlite3
+
+    from windtunnel.db import SCHEMA, Database
+
+    path = tmp_path / "windtunnel.db"
+    conn = sqlite3.connect(path)
+    for i, script in enumerate(SCHEMA[:3], start=1):
+        conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
+    conn.executemany("INSERT INTO airfoils(tag,name,chord,span,pivot,note) VALUES(?,?,?,?,?,?)",
+                     [("1", "NACA 2412", 0.12, 0.2, 0.03, "mine"), ("2", "naca23015 rough", 0.1, 0.2, 0.025, ""),
+                      ("3", "Clark Y", 0.1, 0.2, 0.03, ""), ("4", "NACA 123456", 0.1, 0.2, 0.03, ""),
+                      ("5", "NACA 23112", 0.1, 0.2, 0.03, ""), ("6", "NACA 0000", 0.1, 0.2, 0.03, "")])
+    conn.execute("INSERT INTO settings(key,value) VALUES('constants',?)", (_json.dumps({"airfoil": "1", "aoa": 5.0}),))
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    rows = {r["tag"]: dict(r) for r in db.query("SELECT * FROM models")}
+    assert rows["1"]["name"] == "NACA 2412" and rows["1"]["note"] == "mine" and rows["1"]["kind"] == "airfoil"
+    assert _json.loads(rows["1"]["shape"]) == {"kind": "naca", "code": "2412"}
+    assert _json.loads(rows["2"]["shape"]) == {"kind": "naca", "code": "23015"}
+    # No section a drawing cannot make (it could not be saved again): a reflexed 5-digit, thickness 00.
+    assert all(_json.loads(rows[t]["shape"]) == {} for t in ("3", "4", "5", "6"))
+    assert db.get_setting("constants") == {"model_tag": "1", "aoa": 5.0, "shape": {"kind": "naca", "code": "2412"}}
+
+
+def test_own_model_keeps_its_section_on_upgrade(tmp_path):
+    """A model with its own values (no library number) gets the section its NACA name gives."""
+    import json as _json
+    import sqlite3
+
+    from windtunnel.db import SCHEMA, Database
+
+    path = tmp_path / "windtunnel.db"
+    conn = sqlite3.connect(path)
+    for i, script in enumerate(SCHEMA[:3], start=1):
+        conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
+    conn.execute("INSERT INTO settings(key,value) VALUES('constants',?)", (_json.dumps({"model": "NACA 4415", "airfoil": ""}),))
+    conn.commit()
+    conn.close()
+    assert Database(path).get_setting("constants") == {"model": "NACA 4415", "model_tag": "", "shape": {"kind": "naca", "code": "4415"}}
 
 
 def test_demo_start_never_calibrates_a_real_balance(tmp_path):
@@ -374,7 +452,7 @@ def test_demo_start_never_calibrates_a_real_balance(tmp_path):
     Database(tmp_path / "windtunnel.db").set_setting("constants", {"chord": 0.12})  # an existing tunnel database
     with TestClient(create_app(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)) as c:
         assert c.get("/api/calibrations").json()["balance"] is not None  # the demo uses it in memory
-        assert c.get("/api/airfoils").json()["airfoils"] == []
+        assert c.get("/api/models").json()["models"] == []
     db = Database(tmp_path / "windtunnel.db")
     assert not db.query("SELECT 1 FROM calibrations WHERE kind='balance'")
 

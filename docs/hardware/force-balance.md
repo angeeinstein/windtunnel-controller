@@ -40,12 +40,27 @@ The backend takes the three raw HX711 readings and gives
 The 3 × 3 matrix comes from a calibration with known weights, so every way a load shows on several
 cells (drag tilting the lift cells, a little lift on the drag cell) is measured instead of
 modelled. No lever arms or cell positions are needed. The moment about the rod is then moved to
-the **quarter chord** with the model's chord, rod position and angle of attack (Channels screen,
-*Model in the tunnel*):
+the model's **moment reference point** with its dimensions and angle of attack (Model screen;
+for an airfoil the quarter chord, d = c/4 − rod position):
 
-    M_c/4 = M_rod + L · d · cos α + D · d · sin α,    d = c/4 − rod position
+    M_ref = M_rod + L · d · cos α + D · d · sin α,    d = reference point behind the rod
 
 Nose-up is positive. `C_m = moment / (q · area · chord)` is a default formula.
+
+**How good the moment is** has still to be checked (D51); until then the Model screen marks it
+*rough* and does not draw it. It is the difference of two cells only 99 mm apart, and the
+calibration must remove a drag share of about 0.33 N·m per newton: 3 % error there leaves
+0.002–0.007 N·m at typical drag, while a NACA 2412 at 15 m/s gives only about 0.02 N·m. Weights
+placed 2 mm off in the calibration, or a rod position 2 mm off, add errors of the same size.
+The check after a calibration:
+
+1. A known weight at a place *not* used in the calibration: does the moment read m·g·x within a
+   few thousandths of a N·m?
+2. NACA 0012 at a few angles below the stall: C_m near 0.
+3. NACA 2412: C_m near −0.05.
+
+If that holds, the moment can be shown in full. A printed cradle with a centre mark for the
+weights removes most of the placement error.
 
 A six-axis balance, or another self-built one, needs only its channel mapping and one
 calibration; a commercial one could have its factory matrix entered instead.

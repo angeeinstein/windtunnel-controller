@@ -12,7 +12,7 @@ from windtunnel.physics import (
     calibration_load,
     fit_balance,
     fit_polynomial,
-    moment_quarter_chord,
+    moment_about,
 )
 from windtunnel.sim.plant import Plant
 
@@ -89,16 +89,17 @@ def test_calibration_weights_and_signs():
     assert calibration_load("pull", 500)[1] == pytest.approx(4.903325)
 
 
-def test_moment_moves_to_the_quarter_chord():
+def test_moment_moves_to_the_reference_point():
     # Lift acting at c/4 with the rod 10 mm ahead of it: nose-down about the rod, zero about c/4.
     chord, pivot = 0.12, 0.02
-    m_rod = -2.0 * (chord / 4 - pivot)
-    assert moment_quarter_chord(m_rod, 2.0, 0.0, chord, pivot, 0.0) == pytest.approx(0.0, abs=1e-12)
-    # Tilted: the quarter chord is lower and less far behind the rod.
-    a = math.radians(10)
     d = chord / 4 - pivot
+    assert moment_about(-2.0 * d, 2.0, 0.0, d, 0.0) == pytest.approx(0.0, abs=1e-12)
+    # Tilted: the reference point is lower and less far behind the rod.
+    a = math.radians(10)
     m_rod = -2.0 * d * math.cos(a) - 0.3 * d * math.sin(a)
-    assert moment_quarter_chord(m_rod, 2.0, 0.3, chord, pivot, 10.0) == pytest.approx(0.0, abs=1e-12)
+    assert moment_about(m_rod, 2.0, 0.3, d, 10.0) == pytest.approx(0.0, abs=1e-12)
+    # A reference point ahead of the mount (another model's): d negative.
+    assert moment_about(0.5 * 0.01, 0.5, 0.0, -0.01, 0.0) == pytest.approx(0.0, abs=1e-12)
 
 
 def test_old_per_cell_calibrations_are_not_used():

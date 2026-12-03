@@ -326,25 +326,25 @@ export interface paths {
         patch: operations["patch_constants_api_constants_patch"];
         trace?: never;
     };
-    "/api/airfoils": {
+    "/api/models": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Airfoils */
-        get: operations["airfoils_api_airfoils_get"];
+        /** Models */
+        get: operations["models_api_models_get"];
         put?: never;
-        /** Add Airfoil */
-        post: operations["add_airfoil_api_airfoils_post"];
+        /** Add Model */
+        post: operations["add_model_api_models_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/airfoils/{airfoil_id}": {
+    "/api/models/{model_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -352,11 +352,11 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put Airfoil */
-        put: operations["put_airfoil_api_airfoils__airfoil_id__put"];
+        /** Put Model */
+        put: operations["put_model_api_models__model_id__put"];
         post?: never;
-        /** Delete Airfoil */
-        delete: operations["delete_airfoil_api_airfoils__airfoil_id__delete"];
+        /** Delete Model */
+        delete: operations["delete_model_api_models__model_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1240,24 +1240,6 @@ export interface components {
             /** Template */
             template: string;
         };
-        /** AirfoilBody */
-        AirfoilBody: {
-            /** Tag */
-            tag: string;
-            /** Name */
-            name: string;
-            /** Chord */
-            chord: number;
-            /** Span */
-            span: number;
-            /** Pivot */
-            pivot: number;
-            /**
-             * Note
-             * @default
-             */
-            note?: string;
-        };
         /** ApBody */
         ApBody: {
             /** Ssid */
@@ -1361,8 +1343,11 @@ export interface components {
         ConstantsBody: {
             /** Model */
             model?: string | null;
-            /** Airfoil */
-            airfoil?: string | null;
+            /** Model Tag */
+            model_tag?: string | null;
+            /** Kind */
+            kind?: ("airfoil" | "other") | null;
+            shape?: components["schemas"]["ShapeBody"] | null;
             /** Aoa */
             aoa?: number | null;
             /** Chord */
@@ -1371,6 +1356,10 @@ export interface components {
             span?: number | null;
             /** Pivot */
             pivot?: number | null;
+            /** Area */
+            area?: number | null;
+            /** Ref Offset */
+            ref_offset?: number | null;
             /** P Amb */
             p_amb?: number | null;
         };
@@ -1533,6 +1522,46 @@ export interface components {
              */
             mode: "manual" | "airspeed";
         };
+        /** ModelBody */
+        ModelBody: {
+            /** Tag */
+            tag: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "airfoil" | "other";
+            /** Name */
+            name: string;
+            shape?: components["schemas"]["ShapeBody"] | null;
+            /** Chord */
+            chord: number;
+            /**
+             * Span
+             * @default 0
+             */
+            span?: number;
+            /**
+             * Pivot
+             * @default 0
+             */
+            pivot?: number;
+            /**
+             * Area
+             * @default 0
+             */
+            area?: number;
+            /**
+             * Ref Offset
+             * @default 0
+             */
+            ref_offset?: number;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+        };
         /** OtaBody */
         OtaBody: {
             /** Ids */
@@ -1598,6 +1627,26 @@ export interface components {
             steps: {
                 [key: string]: unknown;
             }[];
+        };
+        /**
+         * ShapeBody
+         * @description An airfoil's section shape, for drawings: a NACA code, or coordinates (library.check_shape).
+         */
+        ShapeBody: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "naca" | "points";
+            /** Code */
+            code?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Points */
+            points?: [
+                number,
+                number
+            ][] | null;
         };
         /** StartBody */
         StartBody: {
@@ -2348,7 +2397,7 @@ export interface operations {
             };
         };
     };
-    airfoils_api_airfoils_get: {
+    models_api_models_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2370,7 +2419,7 @@ export interface operations {
             };
         };
     };
-    add_airfoil_api_airfoils_post: {
+    add_model_api_models_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2379,7 +2428,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AirfoilBody"];
+                "application/json": components["schemas"]["ModelBody"];
             };
         };
         responses: {
@@ -2405,18 +2454,18 @@ export interface operations {
             };
         };
     };
-    put_airfoil_api_airfoils__airfoil_id__put: {
+    put_model_api_models__model_id__put: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                airfoil_id: number;
+                model_id: number;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AirfoilBody"];
+                "application/json": components["schemas"]["ModelBody"];
             };
         };
         responses: {
@@ -2442,12 +2491,12 @@ export interface operations {
             };
         };
     };
-    delete_airfoil_api_airfoils__airfoil_id__delete: {
+    delete_model_api_models__model_id__delete: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                airfoil_id: number;
+                model_id: number;
             };
             cookie?: never;
         };

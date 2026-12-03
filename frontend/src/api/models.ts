@@ -129,33 +129,46 @@ export interface NodeSummary {
   drops?: number;
 }
 
-/** The model in the test section (backend derive.py DEFAULT_CONSTANTS, D50). Lengths in m. */
-export interface Constants {
-  model: string;
-  /** its number in the airfoil library; "" when the values are its own */
-  airfoil: string;
-  aoa: number;
+/** An airfoil's section shape, for drawings (backend library.check_shape): a NACA 4- or 5-digit
+    code, or coordinates in chord fractions; {} when none is set. */
+export type SectionShape = { kind: 'naca'; code: string } | { kind: 'points'; name?: string; points: [number, number][] } | Record<string, never>;
+
+export type ModelKind = 'airfoil' | 'other';
+
+/** The dimensions that describe a model (lengths in m, area in m²). An airfoil: chord, span and
+    the rod's distance from the leading edge (pivot). Another model: reference area, reference
+    length (as `chord`) and the moment reference point's distance behind the mount (ref_offset). */
+export interface ModelDims {
+  kind: ModelKind;
+  name: string;
+  shape: SectionShape;
   chord: number;
   span: number;
-  /** the rod's distance from the leading edge */
   pivot: number;
-  p_amb: number;
-  area?: number;
+  area: number;
+  ref_offset: number;
 }
 
-/** An airfoil in the library (backend airfoils.py): `tag` is the number written on it. */
-export interface Airfoil {
+/** The model in the test section (backend derive.py DEFAULT_CONSTANTS, D50, D51). */
+export interface Constants extends Omit<ModelDims, 'name'> {
+  model: string;
+  /** its number in the model library; "" when the values are its own */
+  model_tag: string;
+  aoa: number;
+  p_amb: number;
+  /** a different model was mounted since the balance was last zeroed: tare (D51) */
+  tare_needed?: boolean;
+}
+
+/** A model in the library (backend library.py): `tag` is the number written on it. */
+export interface LibModel extends ModelDims {
   id: number;
   tag: string;
-  name: string;
-  chord: number;
-  span: number;
-  pivot: number;
   note: string;
 }
 
-export interface AirfoilsResponse {
-  airfoils: Airfoil[];
+export interface ModelsResponse {
+  models: LibModel[];
   next_tag: string;
 }
 

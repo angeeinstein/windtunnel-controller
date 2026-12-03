@@ -53,10 +53,10 @@ interface ResponseMap {
   'post /api/calibration/zero-airspeed': { zero_offset: number };
   'post /api/calibration/tare-balance': { zero: Record<string, number> };
   'post /api/calibration/capture': { mean?: number; sd?: number | Record<string, number>; n: number; raw?: Record<string, number> };
-  'get /api/airfoils': M.AirfoilsResponse;
-  'post /api/airfoils': M.AirfoilsResponse;
-  'put /api/airfoils/{airfoil_id}': M.AirfoilsResponse;
-  'delete /api/airfoils/{airfoil_id}': M.AirfoilsResponse;
+  'get /api/models': M.ModelsResponse;
+  'post /api/models': M.ModelsResponse;
+  'put /api/models/{model_id}': M.ModelsResponse;
+  'delete /api/models/{model_id}': M.ModelsResponse;
   'get /api/sequences': { sequences: M.Sequence[]; status: M.SequenceStatus | null };
   'post /api/sequences': M.Sequence;
   'put /api/sequences/{seq_id}': M.Sequence;

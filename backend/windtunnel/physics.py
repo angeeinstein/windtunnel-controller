@@ -193,10 +193,10 @@ def _conditioning(a: list[list[float]]) -> float:
     return smallest
 
 
-def moment_quarter_chord(m_rod: float, lift: float, drag: float, chord: float, pivot: float, aoa_deg: float) -> float:
-    """The pitching moment about the quarter chord from the one about the rod (nose-up positive).
-    pivot: the rod's distance from the leading edge along the chord. The quarter-chord point sits
-    d = c/4 − pivot behind the rod along the chord, which the angle of attack tilts."""
-    d = chord / 4.0 - pivot
+def moment_about(m_rod: float, lift: float, drag: float, d: float, aoa_deg: float) -> float:
+    """The pitching moment about the model's moment reference point from the one about the rod or
+    mount (nose-up positive). The reference point sits d behind the rod along the model's
+    reference line (for an airfoil the quarter chord: d = c/4 − rod position), which the angle of
+    attack tilts."""
     a = math.radians(aoa_deg)
     return m_rod + lift * d * math.cos(a) + drag * d * math.sin(a)

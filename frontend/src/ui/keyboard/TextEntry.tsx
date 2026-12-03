@@ -164,7 +164,7 @@ export function TextEntry({ title, kind, value, maxLength, layout, onOk, close }
               {k}
             </button>
           ))}
-          {[...channels, ...Object.keys(constants ?? {}).filter((c) => c !== 'model')].map((k) => (
+          {[...channels, ...Object.entries(constants ?? {}).filter(([, v]) => typeof v === 'number').map(([c]) => c)].map((k) => (
             <button key={k} className="mono chan" onPointerDown={keep} onClick={() => insert(k)}>
               {k}
             </button>

@@ -34,9 +34,9 @@ class Plant:
     t_air: float = 21.3        # °C
     p_amb: float = 975.0       # hPa
     aoa_deg: float = 4.0
-    chord: float = 0.10
-    span: float = 0.20
-    pivot: float = 0.025       # the rod's distance from the leading edge
+    chord: float = 0.10        # reference length
+    area: float = 0.02         # reference area
+    ref_offset: float = 0.0    # the moment reference point behind the rod (an airfoil: c/4 - rod)
     rng: random.Random = field(default_factory=lambda: random.Random(7))
     sensor_cal: AirspeedCalibration = field(default_factory=AirspeedCalibration)
     zero_error: float = 0.003  # SDP raw offset at zero flow (removable with "zero")
@@ -81,13 +81,13 @@ class Plant:
     def loads(self) -> tuple[float, float, float]:
         """Aerodynamic lift, drag (N) and pitching moment about the rod (N·m, nose-up positive)."""
         q = 0.5 * self.rho * self.v * self.v
-        area = self.chord * self.span
+        area = self.area
         a = math.radians(self.aoa_deg)
         cl = 2 * math.pi * a * 0.85
         cd = 0.014 + 0.045 * cl * cl
-        lift, drag, m_c4 = q * area * cl, q * area * cd, q * area * self.chord * -0.02
-        d = self.chord / 4 - self.pivot  # the quarter chord behind the rod
-        return lift, drag, m_c4 - lift * d * math.cos(a) - drag * d * math.sin(a)
+        lift, drag, m_ref = q * area * cl, q * area * cd, q * area * self.chord * -0.02
+        d = self.ref_offset  # the reference point behind the rod
+        return lift, drag, m_ref - lift * d * math.cos(a) - drag * d * math.sin(a)
 
     def cell_forces(self, lift: float, drag: float, moment: float) -> dict[str, float]:
         """What each cell feels (N) under these loads at the rod: the two lift cells carry the lift
