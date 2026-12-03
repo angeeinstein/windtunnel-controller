@@ -265,7 +265,8 @@ export interface UpdateInfo {
 }
 
 export interface SystemFlags {
-  agent_simulated: boolean;
+  /** USB sticks are simulated here (a demo): the screens offer to pretend one is plugged in */
+  usb_simulated: boolean;
   uplink: Uplink | null;
   update: UpdateInfo | null;
   usb: UsbDevice[] | null;

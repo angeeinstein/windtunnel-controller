@@ -18,7 +18,9 @@ class AgentError(Exception):
 class AgentClient:
     """One JSON line per request over the agent's Unix socket."""
 
-    simulated = False
+    def simulates(self, group: str) -> bool:
+        """Whether actions of this group ("usb", "serial", ...) are simulated: never here."""
+        return False
 
     def __init__(self, socket_path: str) -> None:
         self.path = socket_path
@@ -97,8 +99,10 @@ class SimulatedAgent:
     docs/spec/conventions.md), so demo mode exercises the same backend and UI code as the Pi.
     """
 
-    simulated = True
     AP_REVERT_S = 180
+
+    def simulates(self, group: str) -> bool:
+        return True
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -276,3 +280,27 @@ async def follow_agent_job(agent: Any, job_id: str, on_line: Any, poll: float = 
         unreachable_since = None
         await asyncio.sleep(poll)
     raise AgentError("The job did not finish in time")
+
+
+class DemoAgent:
+    """A demo on a container or laptop: the real agent for what works there (software updates,
+    repair and rollback, with their jobs; flashing real nodes when asked), the simulated agent for
+    the groups the machine does not have (USB sticks, the access point, the internet uplink,
+    setting the clock, restart and shutdown; flashing, unless real nodes are tried)."""
+
+    def __init__(self, real: AgentClient, sim: SimulatedAgent, simulate: list[str]) -> None:
+        self.real, self.sim, self.simulate = real, sim, set(simulate)
+
+    def simulates(self, group: str) -> bool:
+        return group in self.simulate
+
+    async def call(self, action: str, args: dict | None = None, timeout: float = 30.0) -> Any:
+        group = action.split(".", 1)[0]
+        if group == "job":  # a job lives in the agent that started it
+            if action == "job.list":
+                real = await self.real.call(action, args, timeout)
+                return {"jobs": [*real.get("jobs", []), *(await self.sim.call(action, args, timeout))["jobs"]]}
+            agent = self.sim if str((args or {}).get("job", "")) in self.sim.jobs else self.real
+        else:
+            agent = self.sim if group in self.simulate else self.real
+        return await agent.call(action, args, timeout)

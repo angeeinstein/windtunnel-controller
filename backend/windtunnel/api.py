@@ -924,7 +924,7 @@ class FlashBody(Body):
 @router.post("/nodes/flash", dependencies=ADMIN)
 async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
     fw = c.firmware_info()
-    if not fw.get("version") and not c.agent.simulated:
+    if not fw.get("version") and not c.agent.simulates("serial"):
         raise fail(409, "no_firmware", "No node firmware image is installed on this system.")
 
     async def run(job: Any) -> dict:
@@ -939,7 +939,7 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
             prov = c.prov_path(job.id)
             # Makes the provisioning image with a subprocess (1-2 s on the Pi): not on the event loop.
             images = await asyncio.to_thread(c.flash_images, fw, chip, body.name, prov)
-        elif c.agent.simulated and not fw.get("version"):
+        elif c.agent.simulates("serial") and not fw.get("version"):
             prov, images = c.prov_path(job.id), []  # a demo without firmware: the simulated agent "flashes"
         else:
             built = ", ".join(chip_name(k) for k in sorted(fw.get("chips", {})))
@@ -953,7 +953,7 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
             prov.unlink(missing_ok=True)  # it holds the AP passphrase and the node token
         if code != 0:
             raise RuntimeError("Flashing failed. Check the cable and hold BOOT while it connects.")
-        if c.agent.simulated and c.sim_spawn:
+        if c.agent.simulates("serial") and c.sim_spawn:
             c.sim_spawn("aoa")
         return {"ok": True}
 
@@ -1135,8 +1135,8 @@ async def usb_eject(body: DeviceBody, c: Core = Depends(core)) -> dict:
 
 @router.post("/usb/simulate-insert")
 async def usb_insert(c: Core = Depends(core)) -> dict:
-    if not c.agent.simulated:
-        raise fail(404, "not_found", "Only available in demo mode")
+    if not c.agent.simulates("usb"):
+        raise fail(404, "not_found", "Only where USB sticks are simulated (demo mode)")
     await c.agent.call("usb.simulate_insert")
     return await usb(c)
 

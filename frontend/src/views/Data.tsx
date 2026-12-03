@@ -206,7 +206,7 @@ export function DataView() {
 
 function UsbPanel() {
   const { devices, refresh } = useUsb();
-  const simulated = useLive((s) => s.simulated);
+  const simulated = useLive((s) => !!s.system?.usb_simulated); // USB sticks simulated (a demo)
   const usable = devices.filter((d) => d.present);
   const unusable = devices.filter((d) => !d.present);
   return (

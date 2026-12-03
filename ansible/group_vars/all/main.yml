@@ -84,15 +84,13 @@ wt_uv_version: 0.11.32
 wt_fan_pwm_chip: auto
 wt_fan_pwm_channel: 0
 wt_fan_frequency_hz: 2000
+# Demo: try real ESP32 nodes (docs/deployment-guide.md, "Testing with real nodes in a demo"):
+# flashing over USB with esptool instead of simulated, and no simulated nodes beside them.
+wt_demo_real_nodes: false
 # Simulated nodes started by the backend in demo and dev mode.
-wt_sim_nodes:
-  - pitot
-  - balance
+wt_sim_nodes: "{{ [] if wt_demo_real_nodes | bool else ['pitot', 'balance'] }}"
 # Download the node firmware pinned in firmware/VERSION from the GitHub release.
 wt_firmware_download: true
-# In demo mode the backend simulates the agent (config.toml agent_socket = ""). true: it
-# uses the real agent, e.g. to install real software updates from the UI.
-wt_demo_use_agent: false
 # Bench test with real nodes on another network (docs/deployment-guide.md, "Testing with real
 # nodes in a demo"): the Wi-Fi newly flashed nodes join, its passphrase, and the server they
 # connect to ("host" or "host:port", e.g. the container's address). Empty: the Pi's access
@@ -104,4 +102,4 @@ wt_node_server: ""
 # ---- agent --------------------------------------------------------------------------
 # esptool for flashing nodes plugged into the Pi's USB (in the agent's own venv).
 wt_esptool_version: 5.7.0
-wt_agent_esptool: "{{ wt_profile == 'tunnel' }}"
+wt_agent_esptool: "{{ wt_profile == 'tunnel' or wt_demo_real_nodes | bool }}"

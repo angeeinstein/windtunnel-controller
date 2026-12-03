@@ -58,7 +58,8 @@ frontend_dir = "/opt/windtunnel/app/frontend"
 firmware_dir = "/var/lib/windtunnel-firmware"
 firmware_version = "1.0.0"   # written by apply from firmware/VERSION: OTA and flashing use exactly this
 secrets_dir = "/etc/windtunnel/secrets"
-agent_socket = "/run/windtunnel-agent/agent.sock"   # empty = simulated agent
+agent_socket = "/run/windtunnel-agent/agent.sock"   # empty = everything simulated (tests, development)
+agent_simulate = ["usb", "ap", "uplink", "time", "system", "serial"]   # a demo: groups simulated; [] on the tunnel
 
 [fan]
 pwm_chip = 0          # /sys/class/pwm/pwmchip<N>
@@ -81,7 +82,7 @@ nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
 * One JSON request per connection on the Unix socket, terminated by `\n`: `{"action": "<name>", "args": {…}}`.
 * The response is a single JSON line: `{"ok": true, "result": …}` or `{"ok": false, "error": "…"}`.
 * Long actions return `{"ok": true, "result": {"job": "<id>"}}` and run in a transient systemd unit, one job at a time: while one runs, another job and `system.reboot` / `system.shutdown` are refused (`code: busy`).
-* These result shapes are the contract. The backend's `SimulatedAgent` (demo/dev mode) returns exactly the same shapes, so the demo exercises the same backend and UI code as the Pi.
+* These result shapes are the contract. The backend's `SimulatedAgent` returns exactly the same shapes, so the demo exercises the same backend and UI code as the Pi. In a demo the backend's `DemoAgent` sends the groups in `agent_simulate` (by the part before the dot: `usb`, `ap`, `uplink`, `time`, `system`, and `serial` unless real nodes are tried) to the simulated agent and everything else, software updates, repair and rollback with their jobs, to the real agent.
 
 | Action | Args | Result |
 |---|---|---|

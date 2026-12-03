@@ -44,7 +44,8 @@ uvicorn (1 process, 1 worker, D42) ── FastAPI app ── lifespan starts:
   Recorder         queue → writer thread → SQLite (WAL), retention         (thread)
   UiHub            UI WebSocket sessions, state broadcast at 10 Hz          (asyncio)
   Jobs             exports, firmware updates, agent jobs with progress      (asyncio + threads)
-  AgentClient      Unix-socket client to the root agent (or simulated agent)
+  AgentClient      Unix-socket client to the root agent; in a demo DemoAgent: the real agent for updates,
+                   simulated for what the machine lacks (USB, access point, uplink, clock, power)
 ```
 
 **systemd integration** (`hardware` mode):

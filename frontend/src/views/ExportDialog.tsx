@@ -80,7 +80,7 @@ export function UsbProblems({ devices }: { devices: UsbDevice[] }) {
 }
 
 function ExportDialog({ close, range, run }: { close: Close; range: [number, number] | null; run: Run | null }) {
-  const simulated = useLive((s) => s.simulated);
+  const simulated = useLive((s) => !!s.system?.usb_simulated); // USB sticks simulated (a demo)
   const decimal = useLive((s) => s.display.decimal);
   const jobs = useLive((s) => s.jobs);
   const [runs, setRuns] = useState<Run[]>(run ? [run] : []);

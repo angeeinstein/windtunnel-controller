@@ -30,7 +30,7 @@ from .nodes import NodeError, NodeHub
 from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
 from .sim.nodes import SimNode, make_nodes
 from .sim.plant import Plant
-from .system import AgentClient, AgentError, SimulatedAgent, follow_agent_job, normalize_usb
+from .system import AgentClient, AgentError, DemoAgent, SimulatedAgent, follow_agent_job, normalize_usb
 from .ui_hub import UiHub
 
 log = logging.getLogger("windtunnel")
@@ -107,7 +107,11 @@ class Core:
         # The first PIN: the demo PIN in a demo, otherwise 4 random digits (`./windtunnel info`).
         self.auth = Auth(self.db, Auth.DEMO_PIN if settings.simulated else f"{secrets.randbelow(10**4):04d}")
         self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
-        self.agent: Any = AgentClient(settings.agent_socket) if settings.agent_socket else SimulatedAgent(settings.data_dir)
+        # The tunnel: the real agent. A demo: the real one for what the machine can do, simulated
+        # for the rest (agent_simulate). Tests and development without an agent: all simulated.
+        self.agent: Any = (SimulatedAgent(settings.data_dir) if not settings.agent_socket
+                           else DemoAgent(AgentClient(settings.agent_socket), SimulatedAgent(settings.data_dir), settings.agent_simulate)
+                           if settings.agent_simulate else AgentClient(settings.agent_socket))
         self.sim_nodes: list[SimNode] = []
         self.sim_spawn: Callable[[str], None] | None = None
         self.tasks: list[asyncio.Task] = []
@@ -247,7 +251,8 @@ class Core:
         return ssid, psk
 
     def system_flags(self) -> dict:
-        return {"agent_simulated": bool(getattr(self.agent, "simulated", False)), "uplink": self.flags.get("uplink"),
+        # usb_simulated: USB sticks are simulated here (a demo), so the screens offer to pretend one is plugged in
+        return {"usb_simulated": self.agent.simulates("usb"), "uplink": self.flags.get("uplink"),
                 "update": self.flags.get("update"), "usb": self.flags.get("usb"), "last_job": self.flags.get("last_job"),
                 "writer_dropped": self.writer.dropped,
                 "writer_error": self.writer.error if self.writer.is_alive() else "The recorder stopped. Restart the Pi.",
@@ -312,7 +317,7 @@ class Core:
         """Called before the API serves: the fan cannot start until resume_system_job knows whether
         an update still runs (the agent may take a while to answer after a restart). Not for the
         simulated agent, which lives in this process and has no job left from before it."""
-        if not getattr(self.agent, "simulated", False) and not self.control.hold:
+        if not self.agent.simulates("update") and not self.control.hold:
             self.control.hold = STARTUP_HOLD
 
     async def resume_system_job(self) -> None:
