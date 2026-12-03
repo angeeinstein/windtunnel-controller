@@ -325,6 +325,13 @@
     group: windtunnel
     mode: "0750"
 
+- name: Look for the HTTPS certificate and its key
+  ansible.builtin.stat:
+    path: /etc/windtunnel/tls/{{ item }}
+  loop: [cert.pem, key.pem]
+  register: app_tls_files
+
+# Made again (both files) when either is missing.
 - name: Make the HTTPS certificate once (self-signed, valid 10 years)
   ansible.builtin.command:
     argv:
@@ -346,7 +353,8 @@
       - /CN={{ wt_hostname }}.local
       - -addext
       - "subjectAltName={{ app_tls_names | join(',') }}"
-    creates: /etc/windtunnel/tls/cert.pem
+  changed_when: true
+  when: not (app_tls_files.results | map(attribute='stat.exists') | min)
   notify: Restart the backend
 
 - name: Let the backend read the HTTPS key

@@ -48,3 +48,13 @@ decided.
   shows whether "2 conversion periods before data-ready" lines the force up with the pressure.
 * Whether the Pi's Chromium reports the touchscreen as `pointer: coarse` (then small buttons
   are a little taller on the kiosk too).
+
+## Only known host names (DNS rebinding)
+
+Since D54 the UI is also advertised on the uplink's network (a phone hotspot whose laptop also
+browses the internet). A malicious web page in a browser without Local Network Access (Firefox,
+Safari; Chrome blocks it) could rebind its own name to the Pi's address and send control requests
+there. Secrets stay safe (the admin cookie is host-bound and SameSite=strict), but running the fan
+needs no PIN (D37). A check of the Host header against the names the Pi has (`<hostname>.local`,
+`windtunnel`, `localhost`, IP addresses) would stop it; it would also refuse names a router hands
+out (`pi.fritz.box`), so it is left for when the basement gets a shared network (D54).

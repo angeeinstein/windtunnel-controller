@@ -1,7 +1,7 @@
 /* Nodes screen (mockup WT.views.nodes): node cards with components, identify, configure,
    restart, firmware update, Add node over USB (serial port → flash → new node → adopt). */
 import { useEffect, useMemo, useState } from 'react';
-import { api, errorMessage } from '../api/client';
+import { api, ApiError, errorMessage } from '../api/client';
 import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, PinMap, SerialPort } from '../api/models';
 import { chipName, dur, fmt } from '../lib/format';
 import { useLoad } from '../lib/hooks';
@@ -829,6 +829,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
   const [where, setWhere] = useState<'pi' | 'here'>('pi');
   const [local, setLocal] = useState<{ state: 'running' | 'done' | 'failed'; lines: string[]; pct: number; error?: string } | null>(null);
   const hereProblem = webSerialProblem();
+  const httpsPort = useLive((s) => s.system?.https_port ?? null);
 
   const load = () =>
     adminAction(async () => {
@@ -863,6 +864,11 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
         });
         setLocal((l) => l && { ...l, state: 'done', pct: 100 });
       } catch (e) {
+        if (e instanceof ApiError && e.code === 'admin_required') {
+          setLocal(null); // the PIN ran out: adminAction asks for it again, then this starts over
+          setStep(0);
+          throw e;
+        }
         setLocal((l) => l && { ...l, state: 'failed', error: errorMessage(e) });
       }
     }, 'Adding a node needs the admin PIN.');
@@ -898,12 +904,17 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
             {hereProblem ? (
               <div className="note warn">
                 {hereProblem}
-                {!window.isSecureContext ? (
+                {!window.isSecureContext && httpsPort ? (
                   <>
                     {' '}
-                    Open <a href={`https://${location.hostname}${location.pathname}#nodes`}>{`https://${location.hostname}`}</a> and accept the browser&apos;s
-                    warning once (the Pi&apos;s own certificate).
+                    Open{' '}
+                    <a href={`https://${location.hostname}${httpsPort === 443 ? '' : `:${httpsPort}`}${location.pathname}#nodes`}>
+                      {`https://${location.hostname}${httpsPort === 443 ? '' : `:${httpsPort}`}`}
+                    </a>{' '}
+                    and accept the browser&apos;s warning once (the Pi&apos;s own certificate).
                   </>
+                ) : !window.isSecureContext ? (
+                  ' HTTPS is not running on this system: see the log of the backend (./windtunnel logs).'
                 ) : null}
               </div>
             ) : null}

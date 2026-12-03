@@ -1271,9 +1271,60 @@ def test_the_backend_serves_http_and_https_together_and_stops_both(tmp_path: Pat
             else:
                 raise AssertionError("the servers did not come up")
         assert r1.status_code == r2.status_code == 200 and r2.json()["https_port"] == settings.https_port
+        assert main_server.config.app.state.core.https_up  # type: ignore[attr-defined]
         main_server.handle_exit(15, None)  # what SIGTERM does
         assert https_server.should_exit
         main_server._captured_signals.clear()  # uvicorn would send it to this process again at the end
         await asyncio.wait_for(task, 15)
 
     asyncio.run(main())
+
+
+def test_https_that_cannot_start_leaves_http_running(tmp_path: Path):
+    """Port 443 taken (another web server on a laptop) or a bad key: HTTPS fails on its own, logged,
+    and HTTP with the touchscreen keeps running; the screens get no https:// link (review)."""
+    import asyncio
+    import socket
+
+    import httpx
+
+    from windtunnel.app import create_app
+    from windtunnel.cli import make_servers, run_servers
+
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert.write_text("not a certificate")
+    key.write_text("not a key")
+    with socket.socket() as taken, socket.socket() as free:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+        free.close()
+        for bad_tls in (True, False):
+            if not bad_tls:  # a good certificate, but the port is taken
+                import subprocess
+                subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                                "-days", "1", "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost"],
+                               check=True, capture_output=True)
+            settings = Settings(mode="dev", data_dir=tmp_path / f"d{bad_tls}", host="127.0.0.1", port=port,
+                                https_port=taken.getsockname()[1], tls_cert=cert, tls_key=key)
+            main_server, https_server = make_servers(settings, create_app(settings), log_level="critical")
+
+            async def main() -> None:
+                task = asyncio.create_task(run_servers(main_server, https_server))  # noqa: B023
+                async with httpx.AsyncClient(trust_env=False) as client:
+                    for _ in range(100):
+                        await asyncio.sleep(0.1)
+                        try:
+                            r = await client.get(f"http://127.0.0.1:{port}/api/system")  # noqa: B023
+                        except httpx.TransportError:
+                            continue
+                        if main_server.companion_task and main_server.companion_task.done():  # noqa: B023
+                            break
+                    else:
+                        raise AssertionError("HTTPS neither failed nor HTTP answered")
+                assert not task.done() and r.status_code == 200 and r.json()["https_port"] is None
+                main_server.should_exit = True  # noqa: B023
+                await asyncio.wait_for(task, 15)
+
+            asyncio.run(main())

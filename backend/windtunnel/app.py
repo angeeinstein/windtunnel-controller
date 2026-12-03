@@ -94,6 +94,7 @@ class Core:
         self.store.on_channel(lambda ch: self.ui.event("channels.changed", {"key": ch.key}))
         self.jobs = Jobs(self.ui.event)
         self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": [], "last_job": None}
+        self.https_up = False  # the HTTPS server runs (cli._run_https): the screens offer https:// links
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
         self.deriver = Deriver(self.store, self.db, self.plant.exact_calibration() if self.plant else None)
@@ -285,7 +286,10 @@ class Core:
 
     def system_flags(self) -> dict:
         # usb_simulated: USB sticks are simulated here (a demo), so the screens offer to pretend one is plugged in
-        return {"usb_simulated": self.agent.simulates("usb"), "uplink": self.flags.get("uplink"),
+        return {"usb_simulated": self.agent.simulates("usb"),
+                # where https:// answers (D54): null while it does not run (no certificate, port taken)
+                "https_port": self.settings.https_port if self.https_up else None,
+                "uplink": self.flags.get("uplink"),
                 "update": self.flags.get("update"), "usb": self.flags.get("usb"), "last_job": self.flags.get("last_job"),
                 "writer_dropped": self.writer.dropped,
                 "writer_error": self.writer.error if self.writer.is_alive() else "The recorder stopped. Restart the Pi.",

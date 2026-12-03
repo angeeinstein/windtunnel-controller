@@ -985,12 +985,9 @@ async def flash(body: FlashBody, c: Core = Depends(core)) -> dict:
 # ---------------------------------------------------------------- system
 @router.get("/system")
 def system(c: Core = Depends(core)) -> dict:
-    s = c.settings
-    https = bool(s.tls_cert and s.tls_key and s.tls_cert.exists() and s.tls_key.exists())
-    return {**c.system_flags(), "mode": s.mode, "version": c.version(), "firmware": c.firmware_summary(),
-            # where the UI can be opened (D54): this machine's name and addresses, and HTTPS beside HTTP
-            "hostname": socket.gethostname(), "addresses": c.addresses(), "port": s.port,
-            "https_port": s.https_port if https else None}
+    return {**c.system_flags(), "mode": c.settings.mode, "version": c.version(), "firmware": c.firmware_summary(),
+            # where the UI can be opened (D54): this machine's name and addresses (https_port: flags)
+            "hostname": socket.gethostname(), "addresses": c.addresses(), "port": c.settings.port}
 
 
 async def _agent(c: Core, action: str, args: dict | None = None) -> Any:
