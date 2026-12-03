@@ -111,6 +111,7 @@ export function TextEntry({ title, kind, value, maxLength, layout, onOk, close }
     spellCheck: false,
     autoComplete: 'off',
     'data-own-keyboard': '',
+    maxLength: maxLength && maxLength > 0 ? maxLength : undefined, // also for a plugged-in keyboard and paste
     onChange: (e: { target: { value: string } }) => setV(e.target.value), // a plugged-in keyboard types here too
     'aria-label': title,
   };
