@@ -958,7 +958,9 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
   const [dist, setDist] = useState<number | null>(null);
   const [pullGrams, setPullGrams] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [fit, setFit] = useState<BalanceFit | null>(null);
+  // The fit with the points it was made from: shown only while those are still the points.
+  const [fitOf, setFitOf] = useState<{ points: BalancePoint[]; fit: BalanceFit } | null>(null);
+  const fit = fitOf && fitOf.points === points ? fitOf.fit : null;
   const [fitErr, setFitErr] = useState('');
   const dismiss = useDismiss(close);
   const masses = points.filter((p) => p.kind === 'mass');
@@ -983,13 +985,13 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
 
   useEffect(() => {
     if (step !== 3 || !zero) return;
-    setFit(null);
     setFitErr('');
     adminAction(
       () =>
-        api.post('/api/calibrations/balance', { body: { zero, points } }).then(setFit, (e: unknown) => {
-          setFitErr(errorMessage(e));
-        }),
+        api.post('/api/calibrations/balance', { body: { zero, points } }).then(
+          (f) => setFitOf({ points, fit: f }),
+          (e: unknown) => setFitErr(errorMessage(e)),
+        ),
       'Calibrating the balance needs the admin PIN.',
     );
   }, [step, zero, points]);
@@ -1106,7 +1108,19 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
               <li>Take everything off the model and the balance, then tare.</li>
             </ol>
             {live}
-            <button className="btn pri" disabled={busy} onClick={() => capture(null, (raw) => setZero(raw))}>
+            <button
+              className="btn pri"
+              disabled={busy}
+              onClick={() => {
+                const tare = () => capture(null, (raw) => {
+                  setZero(raw);
+                  setPoints([]); // they were measured against the old zero
+                });
+                if (points.length)
+                  confirmDialog('Tare again?', `The ${points.length} weights captured so far were measured against the old zero and are discarded.`, 'Tare again', tare);
+                else tare();
+              }}
+            >
               {busy ? 'Averaging 5 s…' : zero ? 'Tare again (average 5 s)' : 'Tare (average 5 s)'}
             </button>
             {zero ? <div className="note ok">Tared. Next: weights on the model.</div> : null}
