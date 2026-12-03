@@ -419,3 +419,19 @@ def test_unit_of_a_recorded_formula_cannot_change(tmp_path: Path):
     with pytest.raises(FormulaError, match="new formula"):
         core.deriver.save_formula("force", "Force", "N", "1", 1)
     core.deriver.save_formula("force", "Force (balance)", "mN", "1000", 1)  # same unit: fine
+
+
+def test_the_file_system_of_a_mountpoint_itself_is_found(monkeypatch, tmp_path):
+    """A USB export writes straight into the stick's mountpoint: fs_type gets the mountpoint itself,
+    which must give the stick's file system, not the one around it (Codex P2)."""
+    from pathlib import Path
+
+    from windtunnel import export
+
+    mounts = tmp_path / "mounts"
+    mounts.write_text("/dev/nvme0n1p2 / ext4 rw 0 0\n/dev/sda1 /run/windtunnel/usb/STICK vfat rw 0 0\n")
+    real = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: real(mounts) if str(self) == "/proc/mounts" else real(self, *a, **k))
+    assert export.fs_type(Path("/run/windtunnel/usb/STICK")) == "vfat"
+    assert export.fs_type(Path("/run/windtunnel/usb/STICK/data")) == "vfat"
+    assert export.fs_type(Path("/run/windtunnel/usb")) == "ext4"

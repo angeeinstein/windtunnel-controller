@@ -21,12 +21,14 @@ from .db import Database
 
 LATE_US = 5_000_000  # a batch start older than this: the node clock is off, receive time is used
 PAST_US = 30_000_000  # a sample older than this is not from the batch that just arrived
-# A node's clock against the Pi's, from the smallest gap between receiving a batch and its newest
-# sample over the last LAG_WINDOW batches (that gap is Wi-Fi and batching latency plus the clock
-# offset; the smallest one is nearly the offset alone). A node more than CLOCK_SLACK_US behind, or
-# any amount ahead, is shifted by it: after the Pi's clock steps (internet time after running on
-# the RTC) its samples would otherwise count as stale until the node's next time sync (10 min).
-LAG_WINDOW = 20
+# A node's clock against the Pi's, from the smallest gap between receiving a `state` and the node
+# time it carries (`ts`) over the last LAG_WINDOW of them (every 5 s; the gap is Wi-Fi latency plus
+# the clock offset, and the smallest one is nearly the offset alone). Not from the data: a sample's
+# time is when it was measured, which for averaging drivers (HX711: middle of its window, minus the
+# filter delay) is well before the batch is sent. A node more than CLOCK_SLACK_US behind, or any
+# amount ahead, is shifted by it: after the Pi's clock steps (internet time after running on the
+# RTC) its samples would otherwise count as stale until the node's next time sync (10 min).
+LAG_WINDOW = 4
 CLOCK_SLACK_US = 250_000
 CLOCK_SLACK_OFF_US = 100_000  # once shifting, until the offset is below this (no flapping)
 
@@ -376,6 +378,8 @@ class NodeHub:
         elif t == "data":
             self._ingest(s, msg)
         elif t == "state":
+            if isinstance(msg.get("ts"), (int, float)):
+                self._clock_offset(s, int(msg["ts"]))
             old_rates = _rates(s.state)
             s.state = {k: v for k, v in msg.items() if k != "t"}
             if s.adopted and _rates(s.state) != old_rates:
@@ -412,6 +416,16 @@ class NodeHub:
             self.db.event(f"node.{kind}", {**data, "device_id": s.device_id})
             self.events(f"node.{kind}", {**data, "device_id": s.device_id})
 
+    @staticmethod
+    def _clock_offset(s: Session, node_now: int) -> None:
+        """Takes the node's clock at sending a message (see LAG_WINDOW) and updates its shift."""
+        s.lags.append(now_us() - node_now)
+        offset = min(s.lags)
+        if offset < 0 or offset > (CLOCK_SLACK_OFF_US if s.shift_us else CLOCK_SLACK_US):
+            s.shift_us = offset  # the node's clock is ahead (negative lag) or clearly behind
+        else:
+            s.shift_us = 0
+
     def _ingest(self, s: Session, msg: dict) -> None:
         if not s.adopted:
             return
@@ -426,13 +440,6 @@ class NodeHub:
         s.drops += int(msg.get("drops") or 0)
         now = now_us()
         t0 = int(msg.get("t0") or now)
-        newest = t0 + max((int(d) for b in (msg.get("ch") or {}).values() for d in (b.get("dt") or [0])), default=0)
-        s.lags.append(now - newest)
-        offset = min(s.lags)
-        if offset < 0 or offset > (CLOCK_SLACK_OFF_US if s.shift_us else CLOCK_SLACK_US):
-            s.shift_us = offset  # the node's clock is ahead (negative lag) or clearly behind
-        else:
-            s.shift_us = 0
         t0 += s.shift_us
         # A clock far off with no history yet (a broken t0): fall back to receive time.
         if t0 > now + FUTURE_US or t0 < now - LATE_US:

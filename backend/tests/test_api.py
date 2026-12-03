@@ -742,7 +742,7 @@ def test_node_samples_a_few_seconds_ahead_are_retimed_not_dropped(tmp_path):
     hub._define_channels(did)
     from collections import deque
 
-    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=20), shift_us=0)
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=4), shift_us=0)
     key = f"{hub.alias_of(did)}.sdp.dp"
     for ahead_s in (0.5, 3.0):
         hub._ingest(sess, {"t": "data", "t0": now_us() + int(ahead_s * 1e6),
@@ -774,17 +774,24 @@ def test_a_node_clock_behind_the_pi_is_shifted_so_its_values_stay_current(tmp_pa
     hub.ensure_adopted(did, "Pitot", "pitot")
     core.db.execute("UPDATE nodes SET catalog_hash=? WHERE device_id=?", (CATALOG_HASH, did))
     hub._define_channels(did)
-    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=20), shift_us=0)
     key = f"{hub.alias_of(did)}.sdp.dp"
+    # In sync (normal Wi-Fi latency): nothing is shifted, also not samples stamped well before the
+    # batch was sent (an HX711 average: the middle of its window minus the filter delay; Codex P2).
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=4), shift_us=0)
     for _ in range(3):
-        hub._ingest(sess, {"t": "data", "t0": now_us() - 2_000_000 - 20_000,
-                           "ch": {"sdp.dp": {"dt": [0, 10_000, 20_000], "v": [1.0, 2.0, 3.0], "st": [0, 0, 0]}}})
+        hub._clock_offset(sess, now_us() - 8_000)
+    t0 = now_us() - 450_000
+    hub._ingest(sess, {"t": "data", "t0": t0, "ch": {"sdp.dp": {"dt": [0, 100_000], "v": [1.0, 2.0], "st": [0, 0]}}})
+    assert sess.shift_us == 0
+    assert core.store.latest[key][0] == t0 + 100_000  # stored at its own time, not moved
+    # Its state messages carry its clock, 2 s behind: its samples are shifted and stay fresh.
+    sess = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=4), shift_us=0)
+    for _ in range(3):
+        hub._clock_offset(sess, now_us() - 2_000_000 - 5_000)
     assert abs(sess.shift_us - 2_000_000) < 50_000
+    hub._ingest(sess, {"t": "data", "t0": now_us() - 2_000_000 - 20_000,
+                       "ch": {"sdp.dp": {"dt": [0, 10_000, 20_000], "v": [1.0, 2.0, 3.0], "st": [0, 0, 0]}}})
     assert core.store.current(key) is not None  # fresh, not stale
-    # In sync (normal Wi-Fi latency): nothing is shifted.
-    sess2 = SimpleNamespace(device_id=did, adopted=True, state={}, last_seq=None, drops=0, lags=deque(maxlen=20), shift_us=0)
-    hub._ingest(sess2, {"t": "data", "t0": now_us() - 80_000, "ch": {"sdp.dp": {"dt": [0, 10_000], "v": [1.0, 2.0], "st": [0, 0]}}})
-    assert sess2.shift_us == 0
 
 
 def test_the_fan_cannot_start_while_an_update_runs(client):

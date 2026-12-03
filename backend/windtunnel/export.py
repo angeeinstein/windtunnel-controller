@@ -234,7 +234,8 @@ def fs_type(path: Path) -> str:
             parts = line.split()
             if len(parts) >= 3:
                 mnt = parts[1].replace("\\040", " ")
-                if str(path).startswith(mnt.rstrip("/") + "/") and len(mnt) > len(best):
+                inside = str(path) == mnt or str(path).startswith(mnt.rstrip("/") + "/")  # the mountpoint itself too
+                if inside and len(mnt) >= len(best):
                     best, kind = mnt, parts[2]
     except OSError:
         pass

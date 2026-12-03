@@ -178,7 +178,7 @@ class SimNode:
 
     async def state_loop(self, ws: Any) -> None:
         while True:
-            await ws.send(json.dumps({"t": "state", "uptime_s": int(time.time() - self.boot), "rssi": self.rssi(),
+            await ws.send(json.dumps({"t": "state", "ts": int(time.time() * 1e6), "uptime_s": int(time.time() - self.boot), "rssi": self.rssi(),
                                       "heap": 182000, "time_synced": True,
                                       "ota": "valid" if time.time() >= self.confirm_at else "pending_verify",
                                       "identify": time.time() < self.identify_until,
