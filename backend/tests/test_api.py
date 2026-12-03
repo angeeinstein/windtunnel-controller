@@ -397,6 +397,40 @@ def test_a_console_stop_during_its_start_ends_it(client):
     assert c.console_job is None
 
 
+def test_overlapping_console_stops_wait_for_the_reading_to_end(client):
+    """Two restarts at once: the second stop waits until the first has ended the reading, so the
+    new start does not find the agent busy (Codex P2)."""
+    c = client.app.state.core
+    ended = {"m1": False}
+
+    async def fake_call(action, args=None, timeout=30.0):
+        if action == "job.stop":
+            async def end() -> None:
+                await asyncio.sleep(0.6)
+                ended[args["job"]] = True
+            asyncio.get_running_loop().create_task(end())
+            return {"stopping": True}
+        if action == "job.status":
+            return {"state": "done" if ended.get(args["job"]) else "running", "exit": 0}
+        return {}
+
+    c.agent.call = fake_call
+    c.console_job = "m1"
+
+    async def both() -> list:
+        order: list = []
+
+        async def stop(tag: str) -> None:
+            await c.stop_console()
+            order.append((tag, ended["m1"]))
+
+        await asyncio.gather(stop("first"), stop("second"))
+        return order
+
+    order = client.portal.call(both)
+    assert order == [("first", True), ("second", True)], order
+
+
 def test_update_check_has_the_agents_shape(client):
     client.post("/api/auth/unlock", json={"pin": "1234"})
     r = client.post("/api/system/update/check").json()
