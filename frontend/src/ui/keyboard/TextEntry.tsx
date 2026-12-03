@@ -48,11 +48,13 @@ export function TextEntry({ title, kind, value, maxLength, layout, onOk, close }
     const el = box.current;
     return el ? [el.selectionStart ?? v.length, el.selectionEnd ?? v.length] : [v.length, v.length];
   };
-  const insert = (t: string) => {
+  const insert = (text: string) => {
     const [a, b] = range();
-    let next = v.slice(0, a) + t + v.slice(b);
-    if (maxLength && maxLength > 0 && next.length > maxLength) next = next.slice(0, maxLength);
-    caret.current = Math.min(next.length, a + t.length);
+    // At the length limit a key adds only what still fits; the text already there stays.
+    const t = maxLength && maxLength > 0 ? text.slice(0, Math.max(0, maxLength - (v.length - (b - a)))) : text;
+    if (!t && text) return;
+    const next = v.slice(0, a) + t + v.slice(b);
+    caret.current = a + t.length;
     setV(next);
     if (shift === 'once') setShift('off');
   };
