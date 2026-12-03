@@ -252,6 +252,7 @@ body.conn-lost .live-badge{visibility:hidden}
 .modal.small{width:min(440px,100%)}
 .keypad .disp{font-family:var(--f-num);font-size:52px;font-weight:600;text-align:right;padding:8px 14px;border-radius:var(--r-sm);background:var(--panel-2);border:1px solid var(--line);min-height:76px;font-variant-numeric:tabular-nums}
 .keypad .disp small{font-size:20px;color:var(--muted);margin-left:6px}
+.keypad .disp .sign{float:left;min-width:56px;height:56px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--panel);font-size:28px;font-weight:700;cursor:pointer}
 /* the touchscreen's own keyboard (ui/keyboard, D49) */
 .modal.kbd{width:min(1240px,100%)}
 .kbd-field{display:flex;gap:8px;align-items:stretch}
@@ -347,35 +348,35 @@ a{color:var(--accent)}
   .live-badge::after{content:"";position:absolute;inset:-9px -4px}
 }
 
-/* Airfoil drawing (ui/AirfoilDrawing.tsx, D50) */
-.airfoil{width:100%;max-width:560px;height:auto;display:block;margin:0 auto;font-family:var(--f-num);font-size:16px;user-select:none}
-.airfoil .section{fill:var(--panel-2);stroke:var(--fg);stroke-width:1.6}
-.airfoil .chordline{stroke:var(--faint);stroke-width:1;stroke-dasharray:6 4;fill:none}
-.airfoil .rod{fill:var(--fg)}
-.airfoil .rodline{stroke:var(--fg);stroke-width:1.5;stroke-dasharray:5 3}
-.airfoil .plan{fill:var(--panel-2);stroke:var(--fg);stroke-width:1.2}
-.airfoil .ext{stroke:var(--faint);stroke-width:1;fill:none}
-.airfoil .dimline{stroke:var(--muted);stroke-width:1.2;fill:none}
-.airfoil .cap{fill:var(--muted);font-size:13px}
-.airfoil .flow{stroke:var(--faint);stroke-width:1.5}
-.airfoil marker path{fill:currentColor}
-.airfoil .dim rect:not(.hit){fill:var(--panel);stroke:var(--line)}
-.airfoil .dim text{fill:var(--fg);font-weight:600}
-.airfoil .dim.edit{cursor:pointer}
-.airfoil .dim.edit rect:not(.hit){fill:var(--accent-soft);stroke:var(--accent)}
-.airfoil .dim .hit{fill:transparent;stroke:none}
-.airfoil .dim.edit:hover rect:not(.hit){stroke-width:2}
-.airfoil .dim.edit:focus{outline:none}
-.airfoil .dim.edit:focus-visible rect:not(.hit){stroke:var(--fg);stroke-width:3}
-.airfoil .mark{color:var(--muted)}
-.airfoil .mark rect{fill:var(--muted)}
-.airfoil .mark path{stroke:var(--muted);stroke-width:2;fill:none}
-.airfoil .mark text{fill:var(--muted);font-size:14px;font-weight:600}
-.airfoil .mark.current{color:var(--accent)}
-.airfoil .mark.current rect{fill:var(--accent)}
-.airfoil .mark.current path{stroke:var(--accent)}
-.airfoil .mark.current text{fill:var(--accent)}
-.airfoil{color:var(--faint)}
+/* Model drawing with dimensions (ui/ModelDrawing.tsx, D50, D51) */
+.mdraw{width:100%;max-width:560px;height:auto;display:block;margin:0 auto;font-family:var(--f-num);font-size:16px;user-select:none}
+.mdraw .section{fill:var(--panel-2);stroke:var(--fg);stroke-width:1.6}
+.mdraw .chordline{stroke:var(--faint);stroke-width:1;stroke-dasharray:6 4;fill:none}
+.mdraw .rod{fill:var(--fg)}
+.mdraw .rodline{stroke:var(--fg);stroke-width:1.5;stroke-dasharray:5 3}
+.mdraw .plan{fill:var(--panel-2);stroke:var(--fg);stroke-width:1.2}
+.mdraw .ext{stroke:var(--faint);stroke-width:1;fill:none}
+.mdraw .dimline{stroke:var(--muted);stroke-width:1.2;fill:none}
+.mdraw .cap{fill:var(--muted);font-size:13px}
+.mdraw .flow{stroke:var(--faint);stroke-width:1.5}
+.mdraw marker path{fill:currentColor}
+.mdraw .dim rect:not(.hit){fill:var(--panel);stroke:var(--line)}
+.mdraw .dim text{fill:var(--fg);font-weight:600}
+.mdraw .dim.edit{cursor:pointer}
+.mdraw .dim.edit rect:not(.hit){fill:var(--accent-soft);stroke:var(--accent)}
+.mdraw .dim .hit{fill:transparent;stroke:none}
+.mdraw .dim.edit:hover rect:not(.hit){stroke-width:2}
+.mdraw .dim.edit:focus{outline:none}
+.mdraw .dim.edit:focus-visible rect:not(.hit){stroke:var(--fg);stroke-width:3}
+.mdraw .mark{color:var(--muted)}
+.mdraw .mark rect{fill:var(--muted)}
+.mdraw .mark path{stroke:var(--muted);stroke-width:2;fill:none}
+.mdraw .mark text{fill:var(--muted);font-size:14px;font-weight:600}
+.mdraw .mark.current{color:var(--accent)}
+.mdraw .mark.current rect{fill:var(--accent)}
+.mdraw .mark.current path{stroke:var(--accent)}
+.mdraw .mark.current text{fill:var(--accent)}
+.mdraw{color:var(--faint)}
 .t.lib tbody tr.on{background:var(--accent-soft)}
 .wsteps{display:flex;gap:6px;margin:0;padding:0;list-style:none;flex-wrap:wrap}
 .wsteps li{flex:1 1 120px;padding:6px 10px;border-radius:var(--r-sm);background:var(--panel-2);color:var(--muted);font-size:14px;border:1px solid var(--line-2)}
@@ -383,3 +384,52 @@ a{color:var(--accent)}
 .wsteps li.cur{border-color:var(--accent);color:var(--fg);background:var(--accent-soft)}
 .wsteps li.cur b{background:var(--accent);color:var(--accent-fg)}
 .wsteps li.done b{background:var(--ok);color:#fff}
+.mdraw .refpt circle{fill:none;stroke:var(--moment);stroke-width:2}
+.mdraw .refpt path{stroke:var(--moment);stroke-width:1.5}
+
+/* Model screen (views/ModelView.tsx, D51) */
+.modelv{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;min-height:0}
+.modelmain{display:flex;flex-direction:column;gap:16px;min-width:0}
+.mpanel{display:flex;flex-direction:column;gap:12px}
+.mhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.mname{font-size:22px}
+.mangle{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.mangle .big{font-family:var(--f-num);font-size:54px;font-weight:700;line-height:1;color:var(--set);min-width:4.2ch;font-variant-numeric:tabular-nums}
+.mangle .big small{font-size:24px;color:var(--muted)}
+.mangle .hint{margin:0;font-size:14px;color:var(--muted);max-width:52ch;flex:1;min-width:220px}
+.mstage{width:100%;max-width:900px;height:auto;display:block;margin:0 auto;user-select:none;-webkit-user-select:none}
+.mstage.turnable{cursor:grab;touch-action:none}
+.mstage.turnable:active{cursor:grabbing}
+.mstage .section{fill:var(--panel-2);stroke:var(--fg);stroke-width:2}
+.mstage .chordline{stroke:var(--faint);stroke-dasharray:5 4}
+.mstage .flow{stroke:var(--faint);stroke-width:1.4;fill:none}
+.mstage .flowhead{fill:var(--faint)}
+.mstage .rod{fill:var(--fg)}
+.mstage .refpt circle{fill:none;stroke:var(--moment);stroke-width:2.5}
+.mstage .refpt path{stroke:var(--moment);stroke-width:1.5}
+.mstage .grip{fill:var(--accent);fill-opacity:.15;stroke:var(--accent);stroke-width:2}
+.mstage .vl{stroke:var(--lift);stroke-width:4} .mstage path.lift{fill:var(--lift)}
+.mstage .vd{stroke:var(--drag);stroke-width:4} .mstage path.drag{fill:var(--drag)}
+.mstage text{font-family:var(--f-num);font-weight:700;font-size:17px}
+.mstage .tl{fill:var(--lift)} .mstage .td{fill:var(--drag)}
+.legend{margin:0;font-size:14px;text-align:center}
+.mtare{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.mtare span{flex:1;min-width:240px}
+.pill.mom{background:var(--panel-2);color:var(--moment)}
+@media (max-width:1500px){.modelv{grid-template-columns:minmax(0,1fr)}.modelv .vals{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));overflow:visible}}
+
+/* Model library and editor (views/Library.tsx) */
+.micon{display:block}
+.micon path{fill:var(--panel-2);stroke:var(--fg);stroke-width:1.3}
+td.kind,span.kind{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+td.kind.other,span.kind.other{color:var(--moment)}
+.chipset{display:flex;flex-wrap:wrap;gap:6px}
+.chipbtn{border:1px solid var(--line);background:var(--panel-2);border-radius:999px;padding:6px 12px;font-family:var(--f-num);font-weight:600;font-size:15px;cursor:pointer;min-height:38px}
+.chipbtn.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.digits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.dg{border:1px solid var(--line);border-radius:var(--r-sm);padding:8px;display:flex;flex-direction:column;gap:6px;background:var(--panel-2)}
+.dg small{font-size:12px;color:var(--muted);font-weight:600}
+.dg .st{display:flex;align-items:center;gap:6px}
+.dg .st button{width:44px;height:44px;border-radius:6px;border:1px solid var(--line);background:var(--panel);font-size:20px;font-weight:700;cursor:pointer}
+.dg .st b{flex:1;text-align:center;font-family:var(--f-num);font-size:26px}
+@media (max-width:600px){.digits{grid-template-columns:minmax(0,1fr)}}

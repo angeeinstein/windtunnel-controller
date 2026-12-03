@@ -1,0 +1,202 @@
+/* Model screen (D51): what is mounted in the tunnel, how it sits, and what it does. The model
+   from the library (or with its own values), its angle (drag the drawing or tap ±0.5°), the
+   measured lift and drag drawn on it, its reference values, and the value cards. The fan is set
+   on the Tunnel screen. */
+import { useEffect, useState } from 'react';
+import { api, errorMessage } from '../api/client';
+import type { Constants, ModelDims } from '../api/models';
+import { fmt } from '../lib/format';
+import { useLoad, useNow } from '../lib/hooks';
+import { Icon } from '../lib/icons';
+import { KIND_NAME, modelTitle, reference } from '../lib/model';
+import { onEvent, setLive, useLive } from '../store/live';
+import { confirmDialog } from '../ui/dialogs';
+import { ModelStage } from '../ui/ModelStage';
+import { toast } from '../ui/overlay-store';
+import { ValueCards, type Card } from '../ui/ValueCards';
+import { openEditor, openLibrary, setConstants } from './Library';
+
+const CARDS: Card[] = [
+  ['airspeed', false],
+  ['lift', false],
+  ['drag', false],
+  ['moment', false],
+  ['cl', true],
+  ['cd', true],
+  ['cm', true],
+];
+// The balance measures the moment only roughly until it has been checked on the tunnel (D51).
+const ROUGH = ['moment', 'cm'];
+
+const fail = (e: unknown) => toast(errorMessage(e), 'err');
+
+const dimsOf = (c: Constants): ModelDims => ({
+  kind: c.kind,
+  name: c.model,
+  shape: c.shape,
+  chord: c.chord,
+  span: c.span,
+  pivot: c.pivot,
+  area: c.area,
+  ref_offset: c.ref_offset,
+});
+
+export function ModelView() {
+  const M = useLive((s) => s.constants);
+  return (
+    <div className="modelv">
+      <div className="modelmain">{M ? <ModelPanel M={M} /> : <p className="muted">Loading…</p>}</div>
+      <ValueCards cards={CARDS} rough={ROUGH} />
+    </div>
+  );
+}
+
+function ModelPanel({ M }: { M: Constants }) {
+  useNow(450);
+  const { values } = useLive.getState();
+  const tareHint = useLive((s) => s.tareHint);
+  const control = useLive((s) => s.control);
+  const servo = useLive((s) => s.nodes.find((n) => n.online && n.components.some((c) => c.driver === 'servo_pwm')));
+  const [lib, reload] = useLoad(() => api.get('/api/models'));
+  useEffect(() => onEvent('models.changed', reload), [reload]);
+  // While the model is dragged the drawing follows the finger; the angle is saved when it is let go.
+  const [turning, setTurning] = useState<number | null>(null);
+  const aoa = turning ?? M.aoa;
+  const setAngle = (a: number) => {
+    if (Math.abs(a - M.aoa) < 1e-9) return;
+    void setConstants({ aoa: a });
+  };
+  const mean = (k: string) => {
+    const v = values[k];
+    return v?.fresh && v.stats?.n && v.stats.mean !== null ? v.stats.mean : null;
+  };
+  const dims = dimsOf(M);
+  const ref = reference(dims);
+  const entry = M.model_tag ? lib?.models.find((x) => x.tag === M.model_tag) : undefined;
+  const edit = () => {
+    if (!M.model_tag) openEditor({ mode: 'own', draft: { ...dims, tag: '', note: '' } });
+    else if (entry) openEditor({ mode: 'edit', id: entry.id, draft: entry });
+    else toast('Loading the library…');
+  };
+  const addToLibrary = () => openEditor({ mode: 'new', draft: { ...dims, tag: lib?.next_tag ?? '', note: '' }, putInTunnel: true });
+  const tare = () => {
+    const still = control?.mode === 'stopped' && !((values.airspeed?.v ?? 0) > 1.5);
+    if (!still) {
+      toast('Stop the fan and wait for still air first');
+      return;
+    }
+    confirmDialog('Tare balance', 'Averages 2 s of each load cell and stores the result as zero. Do not touch the model or the balance.', 'Tare now', () =>
+      api.post('/api/calibration/tare-balance').then(() => {
+        toast('Balance tared');
+        setLive({ tareHint: false });
+      }, fail),
+    );
+  };
+  return (
+    <>
+      <section className="panel">
+        <div className="ph">
+          <h2>Model in the tunnel</h2>
+          <span className="sp" />
+          <button className="btn sm pri" onClick={() => openLibrary()}>
+            Change model
+          </button>
+          <button className="btn sm" onClick={edit}>
+            <Icon name="edit" />
+            Edit
+          </button>
+        </div>
+        <div className="pb mpanel">
+          <div className="mhead">
+            <b className="mname">{modelTitle(M)}</b>
+            <span className={`pill ${M.kind === 'airfoil' ? 'ok' : 'mom'}`}>{KIND_NAME[M.kind]}</span>
+            {entry?.note ? <span className="muted">{entry.note}</span> : null}
+            {!M.model_tag ? (
+              <>
+                <span className="pill">not in the library</span>
+                <button className="btn sm" onClick={addToLibrary}>
+                  <Icon name="plus" />
+                  Add to library
+                </button>
+              </>
+            ) : null}
+          </div>
+          <div className="mangle">
+            <div className="big num">
+              {fmt(aoa, 1)}
+              <small>°</small>
+            </div>
+            <button className="btn" onClick={() => setAngle(Math.max(-20, M.aoa - 0.5))} aria-label="Angle 0.5 degrees down">
+              −0.5°
+            </button>
+            <button className="btn" onClick={() => setAngle(Math.min(25, M.aoa + 0.5))} aria-label="Angle 0.5 degrees up">
+              +0.5°
+            </button>
+            <p className="hint">
+              Angle of attack, set by hand: turn the model in the tunnel, then drag the drawing (or tap ±0.5°) to the same angle. It is stored with the data and used
+              for the coefficients.
+              {servo ? ` ${servo.name} is connected; turning the model with it comes later.` : ''}
+            </p>
+          </div>
+          <ModelStage
+            m={dims}
+            aoa={aoa}
+            lift={mean('lift')}
+            drag={mean('drag')}
+            onAngle={(a, done) => {
+              setTurning(done ? null : a);
+              if (done) setAngle(a);
+            }}
+          />
+          <p className="muted legend">
+            {M.kind === 'airfoil'
+              ? 'Dot: the rod. Cross: the quarter chord, where lift and drag are drawn (drag 10× longer) and the moment is taken.'
+              : 'Dot: the mount. Cross: the moment reference point, where lift and drag are drawn (drag 10× longer). The outline only shows the idea.'}{' '}
+            Lift and drag are the 5 s means of the balance.
+          </p>
+          {tareHint ? (
+            <div className="note warn mtare">
+              <span>A different model is mounted. With the fan stopped and nothing touching the model, tare the balance: this model weighs differently.</span>
+              <button className="btn sm" onClick={tare}>
+                Tare balance
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </section>
+      <section className="panel">
+        <div className="ph">
+          <h2>Reference values</h2>
+        </div>
+        <div className="pb">
+          <dl className="kv">
+            <dt>Reference area</dt>
+            <dd className="num">
+              {fmt(ref.area, 4)} m² <span className="muted">{M.kind === 'airfoil' ? '= chord · span' : 'entered'}</span>
+            </dd>
+            <dt>Reference length</dt>
+            <dd className="num">
+              {fmt(ref.length * 1000, 0)} mm <span className="muted">{M.kind === 'airfoil' ? '= chord' : 'entered'}</span>
+            </dd>
+            <dt>Moment about</dt>
+            <dd>
+              {M.kind === 'airfoil' ? 'the quarter chord' : 'the reference point'}, {fmt(Math.abs(ref.offset) * 1000, 1)} mm {ref.offset >= 0 ? 'behind' : 'in front of'} the{' '}
+              {M.kind === 'airfoil' ? 'rod' : 'mount'}
+            </dd>
+            {M.kind === 'airfoil' ? (
+              <>
+                <dt>Section</dt>
+                <dd>{'kind' in M.shape ? (M.shape.kind === 'naca' ? `NACA ${M.shape.code}` : `${M.shape.name || 'Coordinates'} (${M.shape.points.length} points)`) : 'not set'}</dd>
+              </>
+            ) : null}
+          </dl>
+          <p className="muted" style={{ fontSize: 13, margin: '10px 0 0' }}>
+            The formulas use these as <span className="mono">area</span>, <span className="mono">chord</span> (the reference length) and{' '}
+            <span className="mono">ref_offset</span>: C_L = lift / (q · area), C_m = moment / (q · area · chord). The moment is marked “rough” until the balance has
+            been checked with a weight at a known place. A change of angle needs no tare.
+          </p>
+        </div>
+      </section>
+    </>
+  );
+}

@@ -10,7 +10,7 @@ import { newestJob, noteStop, onEvent, setLive, stopsSoFar, useLive } from '../s
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
-import { AirfoilDrawing, type Mark } from '../ui/AirfoilDrawing';
+import { ModelDrawing, type Mark } from '../ui/ModelDrawing';
 import { modelTitle } from '../lib/model';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
@@ -1004,7 +1004,8 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
     setPoints(next);
     refit(next);
   };
-  const reach = M ? { front: M.pivot * 1000, behind: (M.chord - M.pivot) * 1000 } : null;
+  // An airfoil's extent is known (another model is drawn as an outline only): weights must be on it.
+  const reach = M && M.kind === 'airfoil' ? { front: M.pivot * 1000, behind: (M.chord - M.pivot) * 1000 } : null;
   const offModel = position !== null && reach !== null && (position < -reach.front - 0.05 || position > reach.behind + 0.05);
 
   const save = () =>
@@ -1161,7 +1162,7 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
               One weight at a time: set it up below, put it on the model at that place, wait until the readings are calm, capture, take it off. Use two
               places as far apart as the model allows (one in front of the rod, one behind it), with two different weights at each.
             </p>
-            <AirfoilDrawing name={M.model} chord={M.chord} span={M.span} pivot={M.pivot} marks={marks} />
+            <ModelDrawing m={{ kind: M.kind, name: M.model, shape: M.shape, chord: M.chord, span: M.span, pivot: M.pivot, area: M.area, ref_offset: M.ref_offset }} marks={marks} />
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <button className="btn" onClick={() => ask('Weight', 'g', null, 5000, 'The mass of the weight, in grams.', setGrams)}>
                 Weight <b className="num">{grams === null ? '—' : `${fmt(grams, 0)} g`}</b>
@@ -1205,7 +1206,7 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
               Tie the string around the model at the height of the rod and lead it straight downstream, level, over the pulley. Hang the weight on it,
               wait until the readings are calm, capture. One or two weights are enough.
             </p>
-            <AirfoilDrawing name={M.model} chord={M.chord} span={M.span} pivot={M.pivot} marks={marks} />
+            <ModelDrawing m={{ kind: M.kind, name: M.model, shape: M.shape, chord: M.chord, span: M.span, pivot: M.pivot, area: M.area, ref_offset: M.ref_offset }} marks={marks} />
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button className="btn" onClick={() => ask('Weight on the string', 'g', null, 5000, 'The mass hanging on the string, in grams.', setPullGrams)}>
                 Weight <b className="num">{pullGrams === null ? '—' : `${fmt(pullGrams, 0)} g`}</b>

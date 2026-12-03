@@ -45,6 +45,8 @@ export interface LiveState {
   jobs: Record<string, Job>;
   /** Bumped when runs change (events), so lists reload. */
   runsVersion: number;
+  /** A different model was put in the tunnel since the balance was last tared (D51). */
+  tareHint: boolean;
 }
 
 export const DEFAULT_DISPLAY: Display = { theme: 'auto', vunit: 'm/s', decimal: '.' };
@@ -71,6 +73,7 @@ export const useLive = create<LiveState>()(() => ({
   pin: null,
   jobs: {},
   runsVersion: 0,
+  tareHint: false,
 }));
 
 export const live = () => useLive.getState();

@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 
 const paths = {
   logo: '<path d="M3 7h11a3 3 0 1 0-3-3"/><path d="M3 12h16a3 3 0 1 1-3 3"/><path d="M3 17h8"/>',
+  model: '<path d="M2.5 13.5C5 9.5 11 8.5 21.5 12.5 13 14.5 6.5 15.5 2.5 13.5z"/><circle cx="8" cy="12.6" r="1" fill="currentColor"/>',
   tunnel: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><circle cx="12" cy="16" r="1.5"/>',
   data: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
   seq: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h1M4 12h1M4 18h1"/>',

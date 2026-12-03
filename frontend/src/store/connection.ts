@@ -1,9 +1,9 @@
 /* UI WebSocket: connect, reconnect with backoff, dispatch messages into the store and the
    series buffers, keep the plot subscriptions. */
 import { api } from '../api/client';
-import type { Job } from '../api/models';
+import type { Constants, Job } from '../api/models';
 import type { ClientMsg, ServerMsg } from '../api/ws';
-import { emitEvent, live, setChannels, setConn, setLive } from './live';
+import { emitEvent, live, setChannels, setConn, setLive, useLive } from './live';
 import { seriesStore } from './series';
 
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
@@ -193,7 +193,13 @@ class Connection {
     } else if (kind === 'pin.changed') {
       setLive({ pin: data as never });
     } else if (kind === 'constants.changed') {
-      setLive({ constants: data as never });
+      // A different model in the tunnel weighs differently: the Model screen asks for a tare.
+      const prev = useLive.getState().constants;
+      const next = data as unknown as Constants;
+      const swapped = !!prev && (prev.model_tag !== next.model_tag || prev.model !== next.model || prev.kind !== next.kind);
+      setLive((s) => ({ constants: next, tareHint: s.tareHint || swapped }));
+    } else if (kind === 'calibration.changed' && data.kind === 'balance') {
+      setLive({ tareHint: false });
     } else if (kind === 'controller.changed') {
       setLive({ controller: data as never });
     } else if (kind === 'run.started' || kind === 'run.ended') {

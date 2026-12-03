@@ -4,8 +4,8 @@ import { api, errorMessage } from '../api/client';
 import type { ControllerStateName, SequenceStatus } from '../api/models';
 import { ChartPanel } from '../chart/ChartPanel';
 import { openPlot } from '../chart/PlotDialog';
-import { loadSources, nodeDown } from '../lib/channels';
-import { chanUnit, dur, fmt, time, vback, vconv, vunit } from '../lib/format';
+import { loadSources } from '../lib/channels';
+import { dur, fmt, time, vback, vconv, vunit } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { isProgramRun, pauseProgram, stepText, stopProgram } from '../lib/program';
@@ -13,8 +13,8 @@ import { connection } from '../store/connection';
 import { noteStop, serverNow, setLive, stopsSoFar, useLive } from '../store/live';
 import { confirmDialog, keypad } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
+import { ValueCards, type Card } from '../ui/ValueCards';
 import { modelTitle } from '../lib/model';
-import { openLibrary } from './Airfoils';
 
 const STATE: Record<ControllerStateName, [string, string]> = {
   stopped: ['Stopped', ''],
@@ -51,7 +51,7 @@ export function TunnelView() {
         <ChartPanel title="Airspeed" keys={['airspeed', 'control.setpoint', 'fan.output']} span={120} onExpand={openPlot} />
         <ChartPanel title="Forces" keys={['lift', 'drag']} span={120} onExpand={openPlot} />
       </div>
-      <ValueCards />
+      <ValueCards cards={CARDS} />
     </div>
   );
 }
@@ -364,7 +364,7 @@ function NowPanel() {
           <dd>{control.state === 'steady' ? `${fmt(control.steady_for, 0)} s within ±${fmt(vconv(tol), 1)} ${vunit()}` : running ? 'not yet' : '—'}</dd>
           <dt>Model</dt>
           <dd>
-            <button className="btn sm" title="Choose the airfoil in the tunnel" onClick={() => openLibrary()}>
+            <button className="btn sm" title="The model in the tunnel: open the Model screen" onClick={() => (location.hash = 'model')}>
               {constants ? modelTitle(constants) : '—'}
             </button>{' '}
             <button
@@ -496,7 +496,7 @@ function Measurement() {
 }
 
 // ---------------------------------------------------------------- value cards
-const CARDS: [string, boolean][] = [
+const CARDS: Card[] = [
   ['airspeed', false],
   ['q', true],
   ['lift', false],
@@ -509,58 +509,3 @@ const CARDS: [string, boolean][] = [
   ['rho', true],
 ];
 
-function ValueCards() {
-  useNow(450); // the mockup refreshes the cards about twice a second
-  const { values, channels, nodes } = useLive.getState();
-  return (
-    <div className="vals">
-      {CARDS.map(([k, small]) => {
-        const c = channels[k];
-        if (!c) return null;
-        const val = values[k];
-        const x = val?.stats;
-        const stale = !val?.fresh || !x || !x.n || x.mean === null;
-        const isV = k === 'airspeed';
-        const { unit, factor } = chanUnit(c);
-        const down = nodeDown(k, channels, nodes);
-        let pill: [string, string] | null = null;
-        if (down) pill = ['node offline', 'crit'];
-        else if (isV && !stale && x!.mean! < 3 && x!.mean! > 0.2) pill = ['low confidence', 'warn'];
-        else if (c.kind === 'formula' && (stale || val?.st === 7)) pill = ['needs flow', ''];
-        const dig = c.digits;
-        return (
-          <div
-            key={k}
-            className={`panel val ${small ? 'small' : ''} ${stale ? 'stale' : ''}`}
-            style={{ '--c': `var(${c.color || '--line'})` } as CSSProperties}
-            role="button"
-            tabIndex={0}
-            data-card={k}
-            onClick={() => openPlot([k], null, 120)}
-            onKeyDown={(e) => e.key === 'Enter' && openPlot([k], null, 120)}
-          >
-            <div className="n">
-              {c.label}
-              {pill ? <span className={`pill ${pill[1]}`}>{pill[0]}</span> : null}
-            </div>
-            <div>
-              <span className="v">{stale ? '—' : fmt(x!.mean! * factor, dig)}</span>
-              {isV ? (stale ? null : <span className="u">{unit}</span>) : <span className="u">{unit}</span>}
-            </div>
-            <div className="q">
-              {stale ? (
-                'no data'
-              ) : (
-                <>
-                  ± {fmt((x!.sd ?? 0) * factor, dig + (dig < 2 ? 1 : 0))}
-                  <br />
-                  <span className="faint">5 s · {fmt(x!.rate, 0)} Hz</span>
-                </>
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}

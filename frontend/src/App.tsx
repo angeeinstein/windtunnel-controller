@@ -17,12 +17,14 @@ import { SequencesView } from './views/Sequences';
 import { ChannelsView } from './views/Channels';
 import { CalibrationView } from './views/Calibration';
 import { NodesView } from './views/Nodes';
+import { ModelView } from './views/ModelView';
 import { SystemView } from './views/System';
 import { uplinkName } from './ui/uplink';
 
 type NavItem = [route: string, label: string, icon: IconName, admin?: boolean] | 'sep';
 const NAV: NavItem[] = [
   ['tunnel', 'Tunnel', 'tunnel'],
+  ['model', 'Model', 'model'],
   ['data', 'Data', 'data'],
   ['sequences', 'Sequences', 'seq'],
   ['channels', 'Channels', 'chan'],
@@ -33,6 +35,7 @@ const NAV: NavItem[] = [
 
 const VIEWS: Record<string, () => ReactElement> = {
   tunnel: TunnelView,
+  model: ModelView,
   data: DataView,
   sequences: SequencesView,
   channels: ChannelsView,

@@ -11,7 +11,7 @@ import { setChannels, setLive, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
-import { ModelPanel } from './ModelPanel';
+import { modelTitle } from '../lib/model';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const KIND: Record<ChannelKind, [string, string]> = {
@@ -106,7 +106,6 @@ export function ChannelsView() {
           </div>
         </section>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <ModelPanel />
           <ConstantsPanel />
           <section className="panel">
             <div className="ph">
@@ -138,22 +137,28 @@ export function ChannelsView() {
 type ConstKey = 'aoa' | 'p_amb';
 
 /** Units of the model constants as formulas see them (backend derive.py constant_env). */
-const CONST_UNITS: Record<string, string> = { aoa: '°', chord: 'm', span: 'm', area: 'm²', pivot: 'm', p_amb: 'hPa' };
+const CONST_UNITS: Record<string, string> = { aoa: '°', area: 'm²', chord: 'm', span: 'm', pivot: 'm', ref_offset: 'm', p_amb: 'hPa' };
 
 function ConstantsPanel() {
   const M = useLive((s) => s.constants);
   if (!M) return null;
-  const patch = (body: Partial<Constants>) =>
+  const patch = (body: Partial<Pick<Constants, 'aoa' | 'p_amb'>>) =>
     void api.patch('/api/constants', { body }).then((c) => {
       setLive({ constants: c });
       toast('Saved');
     }, fail);
   const rows: [string, string, [ConstKey, string, number, number, number] | null][] = [
-    ['Angle of attack (by hand)', `${fmt(M.aoa, 1)} °`, ['aoa', '°', -15, 25, 1]],
-    ['Chord c', `${fmt(M.chord, 3)} m`, null],
-    ['Span b', `${fmt(M.span, 3)} m`, null],
-    ['Rod from the leading edge', `${fmt(M.pivot, 4)} m`, null],
-    ['Reference area A = c · b', `${fmt(M.chord * M.span, 4)} m²`, null],
+    ['Model (Model screen)', modelTitle(M), null],
+    ['Angle of attack (by hand)', `${fmt(M.aoa, 1)} °`, ['aoa', '°', -20, 25, 1]],
+    [M.kind === 'airfoil' ? 'Reference area A = c · b' : 'Reference area A', `${fmt(M.area ?? 0, 4)} m²`, null],
+    [M.kind === 'airfoil' ? 'Chord c (reference length)' : 'Reference length c', `${fmt(M.chord, 3)} m`, null],
+    ...(M.kind === 'airfoil'
+      ? ([
+          ['Span b', `${fmt(M.span, 3)} m`, null],
+          ['Rod from the leading edge', `${fmt(M.pivot, 4)} m`, null],
+        ] as [string, string, null][])
+      : []),
+    ['Moment reference point behind the rod', `${fmt(M.ref_offset, 4)} m`, null],
     ['Ambient pressure', `${fmt(M.p_amb, 1)} hPa`, ['p_amb', 'hPa', 800, 1100, 1]],
   ];
   return (

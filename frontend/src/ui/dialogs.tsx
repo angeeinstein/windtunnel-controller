@@ -156,6 +156,12 @@ function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: r
     >
       <div className="keypad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="disp">
+          {min < 0 ? (
+            // the pad has no minus key: negative values (an angle, a point in front) get this one
+            <button type="button" className="sign" onClick={() => key('-')} aria-label="Change the sign">
+              ±
+            </button>
+          ) : null}
           <span data-testid="kp-display">{(s || '0').replace('.', dec)}</span>
           <small>{unit}</small>
         </div>
