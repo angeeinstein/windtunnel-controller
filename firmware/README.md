@@ -227,6 +227,7 @@ src/main.cpp        start-up order
 src/core/           pure C++ (host-tested): catalogue, config validation, pin tables of every
                     chip (board), canonical JSON,
                     sha256, batch encoder, sample ring, lease/rate limit, codecs, sim generator,
+                    the arithmetic of the ADS1115, BME280 and AS5600 drivers,
                     boot_guard (crash and brownout counts, when to boot in safe mode)
 src/app/            ESP-IDF modules: link (WebSocket, discovery, session), commands, net (WiFi,
                     mDNS), timesync (SNTP), config_service, components (component layer,
@@ -240,8 +241,9 @@ tools/              package_release.py (the release zip of every chip)
 ```
 
 Tasks: WiFi/lwIP (pinned to core 0)/WebSocket, `link`, `link_rx` (commands), `link_tx` (batches,
-events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_poll`
-(polled drivers) and `actuate` (100 Hz) on core 1. On the single-core chips
+events, logs), `status` on core 0; `acq_<component>` (HX711), `acq_ads_<address>`
+(one per ADS1115 chip), `acq_poll` (polled drivers) and `actuate` (100 Hz) on
+core 1. On the single-core chips
 (S2, C3, C5, C6) all of them run on core 0, ordered by their priorities
 ([`src/app/tasks.hpp`](src/app/tasks.hpp)); the HX711 then holds the core for
 its 70 µs read, which WiFi tolerates. All long-running tasks are
@@ -367,7 +369,10 @@ Sent every 5 s and within 250 ms of a change, during a session:
 
 Component `state`: `ok`, `error` (with `error`), `stopped`, `failsafe`
 (actuator in failsafe). Actuators add `lease`: `idle` (no setpoint since
-start), `active`, `failsafe`. `rates` gives the rate in Hz that each input
+start), `active`, `failsafe`. A `note` says something about a component that
+works, in plain words (a `bme280` that found a BMP280: "BMP280: no humidity
+sensor"); an `ads1115` adds the `data_rate` it converts at (conversions per
+second). `rates` gives the rate in Hz that each input
 channel is guaranteed to send at, as configured (HX711: `rate_hz / avg`;
 gpio_in: `1000 / report_ms`, changes come in addition); the server judges a
 channel stale only after about three missed samples plus one batch. `problem` is true on any component error or
@@ -734,6 +739,9 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 |---|---|---|---|---|
 | `i2c_bus` | `sda`, `scl` (io) | `freq_hz` 10k–1M (400000), `pullup` (true) | – | `scan` |
 | `sdp8xx` | – (`uses.bus`) | `address` 37/38 = 0x25/0x26 (37), `rate_hz` 1–500 (100), `averaging` (true) | `dp` Pa, `temp` degC | – |
+| `ads1115` | – (`uses.bus`) | `address` 72–75 = 0x48–0x4B (72), `input` a0/a1/a2/a3 (against GND), a0-a1/a0-a3/a1-a3/a2-a3 (difference) (a0), `range_v` 6.144/4.096/2.048/1.024/0.512/0.256 (4.096), `rate_hz` 1–250 (10), `avg` 1–64 (1) | `mv` mV | – |
+| `bme280` | – (`uses.bus`) | `address` 118/119 = 0x76/0x77 (118), `rate_hz` 1–50 (10), `filter` 0/2/4/8/16 (4) | `pressure` hPa, `temp` degC, `humidity` % | – |
+| `as5600` | – (`uses.bus`) | `address` 54/64 = 0x36 (AS5600)/0x40 (AS5600L) (54), `rate_hz` 1–200 (50), `zero_deg` ±360 (0), `invert` (false), `avg` 1–64 (1) | `angle` deg, `raw` deg | – |
 | `hx711` | `dout` (input), `sck` (output) | `gain` 128/64/32 (128), `avg` 1–64 (1), `rate_hz` 10/80 (10) | `raw` counts | – |
 | `servo_pwm` | `signal` (output) | `min_us`/`max_us` 500–2500 (1000/2000), `min_deg`/`max_deg` ±360 (−45/45), `max_rate_deg_s` 0–1000, 0 = none (30) | out `angle` deg, in `angle_cmd` deg | – |
 | `gpio_in` | `pin` (input) | `pull` none/up/down (none), `invert`, `debounce_ms` 0–1000 (10), `poll_hz` 1–1000 (100), `report_ms` 100–60000 (1000) | `state` 0/1 | – |
@@ -746,14 +754,56 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 Driver behaviour:
 
 * **sdp8xx**: continuous differential-pressure mode (0x3615 with averaging,
-  0x361E without), read every 1/`rate_hz`; `dp` = raw / scale factor, `temp` = raw / 200. Read errors give `null` with `st` 2 (the I²C bus is
-  stuck: a line held low) or 3 (the sensor does not answer, sends no reading
-  or garbled data); after a failed read an address probe tells these apart.
-  After 10 bad reads in a row the component reports an error in plain words
-  and the bus is tried only once per second (restarting the measurement each
-  time) until a good reading comes back; the reads in between give `null`
-  without touching the bus. The `i2c.master` log tag is silenced so a stuck
+  0x361E without), read every 1/`rate_hz`; `dp` = raw / scale factor, `temp`
+  = raw / 200. A failing sensor is handled as every I²C sensor is (below),
+  restarting the measurement at each try. The `i2c.master` log tag is silenced so a stuck
   bus does not flood the serial console.
+* **I²C sensors** (`sdp8xx`, `ads1115`, `bme280`, `as5600`) share how they
+  fail: a bad read gives `null` with `st` 2 (the bus is stuck) or 3 (the
+  chip does not answer, sends no reading or garbled data), told apart by an
+  address probe; after 10 bad reads in a row the component reports the error
+  in plain words and the chip is tried only once a second (an SDP8xx or
+  BME280 set up again each time) until a good reading comes back, the reads
+  in between giving `null` without touching the bus. A chip missing at start is reported at once.
+  Each address on a bus belongs to one device; only `ads1115` inputs share
+  one (they are inputs of the same chip).
+* **ads1115**: one component per input; the components at one address are
+  inputs of one chip. Every conversion is a single shot: write the config
+  word (input, range, data rate, start), wait, read the config back (done,
+  and the chip still has the settings), read the result. One task per chip
+  (`acq_ads_<address>`) runs all conversions of its inputs one after the
+  other, so they never interleave; it holds the chip, not the bus, and other
+  devices on the bus are read in the meantime. An esp_timer ends each wait.
+  Each input converts at the slowest data rate (8–860 per second; slower is
+  less noisy) at which its `avg` conversions take at most an eighth of its
+  sample period, or at 860; the node refuses a config whose inputs on one
+  chip together need more than 90 % of the chip's time (each conversion
+  counted with its wait, 10 % for a slow chip clock, and its three transfers
+  at the bus clock). At 400 kHz that is four inputs at 100 Hz, or eight at
+  10 Hz. `mv` = the mean of `avg` conversions × `range_v` / 32768, signed for
+  a difference, stamped at the middle of the conversions; the ends of the
+  scale (±32767 counts) are sent with `st` 5.
+* **bme280**: normal mode: the chip measures on its own and a read takes its
+  latest result, so a read never waits. Pressure is oversampled ×16 up to
+  21 readings per second, ×8 up to 38, ×4 above (temperature ×2 at ×16
+  pressure, otherwise ×1; humidity ×1), with the longest standby time that
+  still gives a new result for every reading; `filter` is the chip's IIR
+  filter. Bosch's compensation formulas (double precision) turn the readings
+  into hPa, degC and % relative humidity; the calibration is read at set-up.
+  Every read also reads the chip's settings back, and a chip that restarted
+  (a power dip puts it to sleep) is set up again. The chip ID tells a BME280
+  (0x60) from a BMP280 (0x58): a BMP280 sends no `humidity` samples and its
+  state has `"note": "BMP280: no humidity sensor"`; any other chip is an
+  error.
+* **as5600**: reads the magnet status, then `avg` raw angles back to back
+  (at most 1000 readings per second, `rate_hz` × `avg`, since they hold up
+  the other polled sensors), averaged across the 0/360 wrap (359° and 1°
+  average to 0°), stamped at their middle. `raw` = the sensor's own reading,
+  0–360°; `angle` = (`raw` − `zero_deg`) × (−1 with `invert`), wrapped into
+  −180…180°. No magnet gives `null` with `st` 3; a field too weak or too
+  strong gives the angle with `st` 4. Each is the component's error in plain
+  words ("no magnet", "magnet too far", "magnet too close") until the magnet
+  is right.
 * **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
   module reads as timeout, not 0; pins without one, ESP32 GPIO 34–39 and
   ESP32-S2 GPIO 46, need an external one), 24 bits and the gain pulses per
@@ -799,6 +849,26 @@ Driver behaviour:
   on the server (versioned, with their measurement points), so there is one
   place that defines what a raw value means.
 
+### Wiring the I²C sensors
+
+* The ESP32's pins take 3.3 V at most, so I²C devices run at 3.3 V: their
+  SDA and SCL pull-ups go to 3.3 V. Power the ADS1115 and the BME280 (and the
+  AS5600) from the node's 3.3 V.
+* An ADS1115 input must never go above the ADS1115's own supply voltage,
+  whatever `range_v` says: at 3.3 V that is 3.3 V. The XGZP6847A pressure
+  sensors run from 5 V and put out 0.5–4.5 V, which is too much. Either put a
+  voltage divider in front of each input (for example 10 kOhm from the
+  sensor to the input and 20 kOhm from the input to GND, which makes
+  0.33–3.0 V, read with `range_v` 4.096; the node sends the divided voltage,
+  so the channel's calibration on the server includes the divider), or run
+  the ADS1115 from 5 V, but then only with an I²C level shifter between it
+  and the ESP32 (otherwise its SDA and SCL are pulled up to 5 V, which
+  damages the ESP32's pins).
+* Several ADS1115s on one bus need different addresses: tie each one's ADDR
+  pin to GND, VDD, SDA or SCL.
+* The AS5600 needs a diametrically magnetised magnet centred over the chip,
+  about 0.5–3 mm away; `raw` with the model at 0° is the `zero_deg` to set.
+
 ## Not tested here
 
 Built and host-tested only; nothing ran on an ESP32 yet, and none of the
@@ -825,7 +895,13 @@ OTA download + rollback (power-cycle a pending image without a server, and
 reset it within 45 s of its first session), `wifi.set` revert (also while the
 node is still connecting), data during a WiFi stall of a few seconds (skipped
 batches, no reconnect), the SDP8xx messages with the sensor unplugged and with
-SDA held low, SNTP against chrony on the Pi, and safe mode (that the
+SDA held low, the ADS1115 (single-ended and differential inputs against a
+known voltage, several inputs on one chip at their rates beside an SDP8xx at
+100 Hz, the error with the chip unplugged and its recovery), the BME280
+against a reference barometer, a BMP280 (no humidity, the note), a sensor
+power-cycled while running, the AS5600's angle, zero and direction on the
+model, and its magnet messages (no magnet, too far, too close), SNTP against
+chrony on the Pi, and safe mode (that the
 counts survive panic, watchdog and brownout resets, that `esp_reset_reason()`
 reports them as expected, that a stored config which crashes the node
 leads to safe mode after 3 crashes, and one that browns it out after 5

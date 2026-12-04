@@ -1,5 +1,7 @@
 #include "i2c_bus.hpp"
 
+#include <cstdio>
+
 #include "drivers.hpp"
 
 namespace wt {
@@ -47,6 +49,44 @@ Status I2cBus::action(const std::string& name, const Params& args, cJSON* result
   for (uint16_t a = 0x08; a < 0x78; ++a)
     if (i2c_master_probe(bus_, a, kProbeTimeoutMs) == ESP_OK) cJSON_AddItemToArray(found, cJSON_CreateNumber(a));
   return Status::Ok();
+}
+
+I2cBus* i2c_bus_of(const ComponentConfig& cfg, Context& ctx) {
+  auto* bus = static_cast<I2cBus*>(ctx.component(cfg.uses.at("bus")));
+  return bus && bus->handle() ? bus : nullptr;
+}
+
+Status i2c_add_device(const I2cBus& bus, uint16_t address, i2c_master_dev_handle_t* dev) {
+  i2c_device_config_t dc = {};
+  dc.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  dc.device_address = address;
+  dc.scl_speed_hz = bus.freq_hz();
+  esp_err_t e = i2c_master_bus_add_device(bus.handle(), &dc, dev);
+  if (e != ESP_OK) {
+    *dev = nullptr;
+    return Status::Error(err::kHwError, std::string("cannot add I2C device: ") + esp_err_to_name(e));
+  }
+  return Status::Ok();
+}
+
+I2cFailure i2c_failure(i2c_master_bus_handle_t bus, uint16_t address, const char* device) {
+  I2cFailure f;
+  unsigned a = address;
+  switch (i2c_master_probe(bus, address, kI2cXferTimeoutMs)) {
+    case ESP_ERR_NOT_FOUND:
+      f.st = kStSensorError;
+      std::snprintf(f.msg, sizeof f.msg, "no %s answers at 0x%02x (is it plugged in?)", device, a);
+      break;
+    case ESP_OK:
+      f.st = kStSensorError;
+      std::snprintf(f.msg, sizeof f.msg, "the %s at 0x%02x answers but sends no reading", device, a);
+      break;
+    default:  // ESP_ERR_TIMEOUT: a line is held low
+      f.st = kStTimeout;
+      std::snprintf(f.msg, sizeof f.msg, "the I2C bus is stuck or busy (check the wiring and pull-ups)");
+      break;
+  }
+  return f;
 }
 
 std::unique_ptr<Driver> make_i2c_bus() { return std::unique_ptr<Driver>(new I2cBus); }

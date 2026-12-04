@@ -1,10 +1,12 @@
 #include "config.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <set>
 
 #include "actuator.hpp"
+#include "ads1115.hpp"
 #include "board.hpp"
 
 namespace wt {
@@ -242,6 +244,7 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
   }
 
   std::map<int, std::string> pin_owner;  // gpio -> "component.pin"
+  std::set<std::string> bad_params;      // components whose params were refused (and are incomplete)
   index = 0;
   for (const cJSON* c = comps->child; c; c = c->next, ++index) {
     if (!cJSON_IsObject(c)) continue;
@@ -320,7 +323,10 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
     const cJSON* params = cJSON_GetObjectItemCaseSensitive(c, "params");
     std::string perr, pname;
     bool params_ok = parse_params(spec->params, params, &cc.params, &perr, &pname);
-    if (!params_ok) errors.push_back({id, pname.empty() ? "params" : "params." + pname, perr});
+    if (!params_ok) {
+      errors.push_back({id, pname.empty() ? "params" : "params." + pname, perr});
+      bad_params.insert(id);
+    }
 
     // Uses (bus references)
     const cJSON* uses = cJSON_GetObjectItemCaseSensitive(c, "uses");
@@ -407,7 +413,18 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
   }
 
   // Cross-component checks.
-  std::set<std::pair<std::string, int>> i2c_addrs;
+  // I2C addresses: one device per address on a bus. Several ads1115
+  // components at one address are inputs of the same chip; together they may
+  // need at most the chip's time (ads1115.hpp).
+  std::map<std::pair<std::string, int>, const ComponentConfig*> i2c_addrs;
+  struct AdsChip {
+    double load = 0;   // share of the chip's time its inputs need
+    std::string last;  // its last component, which gets the error
+  };
+  std::map<std::pair<std::string, int>, AdsChip> ads_chips;
+  std::map<std::string, uint32_t> bus_hz;
+  for (const auto& cc : cfg.components)
+    if (cc.driver == "i2c_bus" && !bad_params.count(cc.id)) bus_hz[cc.id] = uint32_t(cc.params.integer("freq_hz"));
   // LED PWM: one channel per servo_pwm and pwm_out, one timer per
   // frequency and resolution (drivers/ledc_shared.cpp hands them out alike).
   const board::Chip& chip = opt.chip;
@@ -429,13 +446,30 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
       int bits = ledc_pwm_bits(kLedcClockHz, f, chip.ledc_timer_bits);
       if (bits) pwm_timers.insert({f, bits});  // 0: check_pwm_out has refused the frequency
     }
-    if (cc.driver == "sdp8xx") {
-      auto it = cc.uses.find("bus");
-      if (it != cc.uses.end() &&
-          !i2c_addrs.insert({it->second, cc.params.integer("address")}).second)
+    auto bus = cc.uses.find("bus");
+    if (bus != cc.uses.end() && cc.spec->param("address") && !bad_params.count(cc.id)) {
+      std::pair<std::string, int> key{bus->second, cc.params.integer("address")};
+      auto [it, added] = i2c_addrs.insert({key, &cc});
+      bool same_chip = !added && cc.driver == "ads1115" && it->second->driver == "ads1115";
+      if (!added && !same_chip)
         errors.push_back({cc.id, "params.address",
-                          "another device on bus '" + it->second + "' has the same address"});
+                          "another device on bus '" + bus->second + "' has the same address (" + it->second->id + ")"});
+      auto hz = bus_hz.find(bus->second);
+      if (cc.driver == "ads1115" && hz != bus_hz.end()) {
+        AdsChip& chip_load = ads_chips[key];
+        chip_load.load += ads1115::load(cc.params.integer("rate_hz"), cc.params.integer("avg"), hz->second);
+        chip_load.last = cc.id;
+      }
     }
+  }
+  for (const auto& [key, ads] : ads_chips) {
+    if (ads.load <= ads1115::kMaxLoad) continue;
+    char msg[256];
+    std::snprintf(msg, sizeof msg,
+                  "the ADS1115 at 0x%02x on bus '%s' cannot convert that fast: its inputs together need %.0f %% "
+                  "of its time, at most %.0f %% is possible; lower rate_hz or avg of its inputs",
+                  unsigned(key.second), key.first.c_str(), ads.load * 100, ads1115::kMaxLoad * 100);
+    errors.push_back({ads.last, "params.rate_hz", msg});
   }
   if (buses > chip.i2c_buses)
     errors.push_back({"", "components",

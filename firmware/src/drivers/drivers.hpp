@@ -9,6 +9,9 @@ namespace wt {
 
 std::unique_ptr<Driver> make_i2c_bus();
 std::unique_ptr<Driver> make_sdp8xx();
+std::unique_ptr<Driver> make_ads1115();
+std::unique_ptr<Driver> make_bme280();
+std::unique_ptr<Driver> make_as5600();
 std::unique_ptr<Driver> make_hx711();
 std::unique_ptr<Driver> make_servo_pwm();
 std::unique_ptr<Driver> make_gpio_in();
