@@ -38,6 +38,13 @@ def test_density_and_sign():
     assert airspeed(-10, 1.2) < 0
 
 
+def test_moist_air_is_lighter():
+    """With a humidity sensor (D59): 20 °C, 1013.25 hPa, 50 % is about 1.1988 kg/m³ (dry: 1.2041)."""
+    assert air_density(1013.25, 20, 50) == pytest.approx(1.1988, abs=0.0005)
+    assert air_density(1013.25, 20, 0) == pytest.approx(air_density(1013.25, 20))
+    assert air_density(1013.25, 20, 140) == air_density(1013.25, 20, 100)  # a reading above 100 % counts as 100 %
+
+
 WIZARD = [("mass", 400, -30), ("mass", 700, -30), ("mass", 400, 45), ("mass", 700, 45), ("pull", 400, 0), ("pull", 700, 0)]
 
 

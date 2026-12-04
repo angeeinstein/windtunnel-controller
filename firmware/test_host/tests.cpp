@@ -15,7 +15,10 @@
 #include <string>
 
 #include "actuator.hpp"
+#include "ads1115.hpp"
+#include "as5600.hpp"
 #include "batch.hpp"
+#include "bme280.hpp"
 #include "board.hpp"
 #include "boot_guard.hpp"
 #include "cJSON.h"
@@ -331,8 +334,8 @@ static void test_catalog() {
   CHECK(js.size() < 12 * 1024);  // must fit one message with the envelope
   Json j(js);
   CHECK(cJSON_IsArray(j.p));
-  for (const char* d :
-       {"i2c_bus", "sdp8xx", "hx711", "servo_pwm", "gpio_in", "gpio_out", "pwm_out", "rgb_led", "adc", "sim"})
+  for (const char* d : {"i2c_bus", "sdp8xx", "ads1115", "bme280", "as5600", "hx711", "servo_pwm", "gpio_in",
+                        "gpio_out", "pwm_out", "rgb_led", "adc", "sim"})
     CHECK(find_by(j.p, "driver", d) != nullptr);
 
   // hx711 entry in the shape of node-protocol.md
@@ -451,6 +454,41 @@ static void test_catalog() {
   CHECK(find_by(cJSON_GetObjectItem(sdp, "channels"), "name", "temp") != nullptr);
   const cJSON* addr = find_by(cJSON_GetObjectItem(sdp, "params"), "name", "address");
   CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(addr, "values"), 1)->valueint, 0x26);
+  // The I2C sensors declare their bus; their addresses are numbers, as sdp8xx's are
+  for (const char* d : {"ads1115", "bme280", "as5600"}) {
+    const cJSON* e = find_by(j.p, "driver", d);
+    const cJSON* b = find_by(cJSON_GetObjectItem(e, "uses"), "name", "bus");
+    CHECK(b && std::string(cJSON_GetObjectItem(b, "driver")->valuestring) == "i2c_bus");
+    CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(e, "pins")), 0);
+    CHECK(find_by(cJSON_GetObjectItem(e, "params"), "name", "address") != nullptr);
+  }
+  auto unit = [&](const cJSON* drv, const char* ch) {
+    return std::string(cJSON_GetObjectItem(find_by(cJSON_GetObjectItem(drv, "channels"), "name", ch), "unit")->valuestring);
+  };
+  const cJSON* ads = find_by(j.p, "driver", "ads1115");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(ads, "title")->valuestring), std::string("ADS1115 16-bit ADC (I2C)"));
+  const cJSON* ads_addr = find_by(cJSON_GetObjectItem(ads, "params"), "name", "address");
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(ads_addr, "values")), 4);
+  CHECK_EQ(cJSON_GetObjectItem(ads_addr, "default")->valueint, 0x48);
+  const cJSON* input = find_by(cJSON_GetObjectItem(ads, "params"), "name", "input");
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(input, "values")), 8);
+  CHECK_EQ(std::string(cJSON_GetObjectItem(input, "default")->valuestring), std::string("a0"));
+  const cJSON* range = find_by(cJSON_GetObjectItem(ads, "params"), "name", "range_v");
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(range, "values"), 0)->valuedouble, 6.144);
+  CHECK_EQ(cJSON_GetObjectItem(range, "default")->valuedouble, 4.096);
+  CHECK_EQ(unit(ads, "mv"), std::string("mV"));
+  const cJSON* bme = find_by(j.p, "driver", "bme280");
+  CHECK_EQ(unit(bme, "pressure"), std::string("hPa"));
+  CHECK_EQ(unit(bme, "temp"), unit(sdp, "temp"));  // degC, as the SDP8xx's
+  CHECK_EQ(unit(bme, "humidity"), std::string("%"));
+  CHECK_EQ(cJSON_GetObjectItem(find_by(cJSON_GetObjectItem(bme, "params"), "name", "filter"), "default")->valueint, 4);
+  const cJSON* as = find_by(j.p, "driver", "as5600");
+  CHECK_EQ(unit(as, "angle"), std::string("deg"));
+  CHECK_EQ(unit(as, "raw"), std::string("deg"));
+  const cJSON* zero = find_by(cJSON_GetObjectItem(as, "params"), "name", "zero_deg");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(zero, "type")->valuestring), std::string("float"));
+  CHECK_EQ(cJSON_GetObjectItem(zero, "min")->valueint, -360);
+  CHECK_EQ(cJSON_GetObjectItem(zero, "max")->valueint, 360);
   const cJSON* adc = find_by(j.p, "driver", "adc");
   const cJSON* atten = find_by(cJSON_GetObjectItem(adc, "params"), "name", "atten");
   CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(atten, "values"), 1)->valuedouble, 2.5);
@@ -690,6 +728,99 @@ static void test_config_chips() {
   CHECK(on_led("esp32s3", 38, rgbs({4, 5, 6, 7}) + R"(,{"id":"o","driver":"gpio_out","pins":{"pin":38}})").ok());
   // The tunnel's node templates (ESP32 pins) on the ESP32.
   CHECK(on("esp32", R"({"id":"b","driver":"i2c_bus","pins":{"sda":16,"scl":5}})").ok());
+}
+
+// I2C sensors: addresses on a bus, the ADS1115's inputs sharing a chip, the AS5600's reads.
+static void test_config_i2c() {
+  auto on = [](const std::string& comps, int bus_hz = 400000) {
+    return validate(R"({"schema":1,"components":[{"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22},"params":{"freq_hz":)" +
+                    std::to_string(bus_hz) + "}}," + comps + "]}");
+  };
+  auto ads = [](const char* id, const char* input, int rate_hz, int address = 72, int avg = 1) {
+    return std::string(R"({"id":")") + id + R"(","driver":"ads1115","uses":{"bus":"b"},"params":{"address":)" +
+           std::to_string(address) + R"(,"input":")" + input + R"(","rate_hz":)" + std::to_string(rate_hz) +
+           R"(,"avg":)" + std::to_string(avg) + "}}";
+  };
+  // Defaults, and every setting of an input
+  ValidationResult d = on(R"({"id":"p","driver":"ads1115","uses":{"bus":"b"}})");
+  if (!d.ok()) dump(d.errors);
+  CHECK(d.ok());
+  const ComponentConfig& p = d.config.components[1];
+  CHECK_EQ(p.params.integer("address"), 0x48);
+  CHECK_EQ(p.params.str("input"), std::string("a0"));
+  CHECK_EQ(p.params.num("range_v"), 4.096);
+  CHECK_EQ(p.params.integer("rate_hz"), 10);
+  CHECK_EQ(p.params.integer("avg"), 1);
+  CHECK(on(R"({"id":"p","driver":"ads1115","uses":{"bus":"b"},"params":{"address":75,"input":"a2-a3","range_v":0.256,"rate_hz":250,"avg":1}})").ok());
+  CHECK(has_issue(on(R"({"id":"p","driver":"ads1115","uses":{"bus":"b"},"params":{"input":"a1-a2"}})").errors, "p",
+                  "params.input", "a0, a1, a2, a3, a0-a1, a0-a3, a1-a3, a2-a3"));
+  CHECK(has_issue(on(R"({"id":"p","driver":"ads1115","uses":{"bus":"b"},"params":{"range_v":5}})").errors, "p", "params.range_v"));
+  CHECK(has_issue(on(R"({"id":"p","driver":"ads1115","uses":{"bus":"b"},"params":{"address":76}})").errors, "p", "params.address"));
+  CHECK(has_issue(on(R"({"id":"p","driver":"ads1115","uses":{"bus":"b"},"params":{"rate_hz":251}})").errors, "p", "params.rate_hz"));
+  CHECK(has_issue(on(R"({"id":"p","driver":"ads1115"})").errors, "p", "uses.bus", "missing"));
+
+  // Inputs at one address share the chip: four at 100 Hz fit at 400 kHz, a fifth does not
+  std::string four = ads("p1", "a0", 100) + "," + ads("p2", "a1", 100) + "," + ads("p3", "a2", 100) + "," + ads("p4", "a3", 100);
+  ValidationResult r4 = on(four);
+  if (!r4.ok()) dump(r4.errors);
+  CHECK(r4.ok());
+  ValidationResult r5 = on(four + "," + ads("p5", "a0-a1", 100));
+  CHECK(has_issue(r5.errors, "p5", "params.rate_hz", "the ADS1115 at 0x48 on bus 'b' cannot convert that fast"));
+  CHECK_EQ(r5.errors.size(), size_t(1));
+  // ... on another chip it fits
+  CHECK(on(four + "," + ads("p5", "a0-a1", 100, 73)).ok());
+  // ... and at 100 kHz the transfers take longer: four no longer fit
+  CHECK(has_issue(on(four, 100000).errors, "p4", "params.rate_hz", "lower rate_hz or avg"));
+  // Eight inputs at 10 Hz fit on one chip
+  std::string eight;
+  int n = 0;
+  for (const char* in : {"a0", "a1", "a2", "a3", "a0-a1", "a0-a3", "a1-a3", "a2-a3"}) {
+    eight += std::string(n ? "," : "") + ads(("i" + std::to_string(n)).c_str(), in, 10);
+    ++n;
+  }
+  CHECK(on(eight).ok());
+  // One input alone: 250 per second fits, averaging 4 at 250 does not
+  CHECK(on(ads("p", "a0", 250)).ok());
+  CHECK(has_issue(on(ads("p", "a0", 250, 72, 4)).errors, "p", "params.rate_hz", "cannot convert that fast"));
+
+  // All devices on a bus together: four chips with three inputs at 100 Hz each
+  // fit at 400 kHz, not at 120 kHz (each chip alone would)
+  std::string twelve;
+  for (int chip = 0; chip < 4; ++chip)
+    for (const char* in : {"a0", "a1", "a2"})
+      twelve += std::string(twelve.empty() ? "" : ",") +
+                ads((std::string("c") + std::to_string(chip) + in).c_str(), in, 100, 72 + chip);
+  CHECK(on(twelve).ok());
+  ValidationResult slow_bus = on(twelve, 120000);
+  CHECK(has_issue(slow_bus.errors, "c3a2", "params.rate_hz", "the devices on bus 'b' together"));
+  CHECK(!has_issue(slow_bus.errors, "c0a2", "params.rate_hz", "cannot convert that fast"));
+
+  // Other devices need addresses of their own
+  CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"}},{"id":"y","driver":"bme280","uses":{"bus":"b"}})").errors,
+                  "y", "params.address", "same address (x)"));
+  CHECK(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"}},{"id":"y","driver":"bme280","uses":{"bus":"b"},"params":{"address":119}})").ok());
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"}},{"id":"y","driver":"as5600","uses":{"bus":"b"}})").errors,
+                  "y", "params.address", "same address"));
+  CHECK(on(R"({"id":"s","driver":"sdp8xx","uses":{"bus":"b"}},{"id":"x","driver":"bme280","uses":{"bus":"b"}},)"
+           R"({"id":"a","driver":"as5600","uses":{"bus":"b"}},{"id":"l","driver":"as5600","uses":{"bus":"b"},"params":{"address":64}},)" +
+           ads("p", "a0", 100))
+            .ok());
+  // BME280 settings
+  CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"},"params":{"filter":3}})").errors, "x", "params.filter"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"},"params":{"rate_hz":51}})").errors, "x", "params.rate_hz"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"},"params":{"address":118.5}})").errors, "x", "params.address"));
+  // AS5600: one sample at most 2 ms of the polling task, all of them at most a tenth of it
+  CHECK(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":100,"avg":5,"zero_deg":-123.4,"invert":true}})").ok());
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":15,"avg":64}})").errors, "x",
+                  "params.avg", "lower avg or raise the bus clock"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"avg":4}})", 100000).errors, "x",
+                  "params.avg", "on a 100 kHz bus"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":200,"avg":8}})").errors, "x",
+                  "params.rate_hz", "the AS5600s together"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":70,"avg":4}},)"
+                     R"({"id":"y","driver":"as5600","uses":{"bus":"b"},"params":{"address":64,"rate_hz":70,"avg":4}})").errors,
+                  "y", "params.rate_hz", "the AS5600s together"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"zero_deg":361}})").errors, "x", "params.zero_deg"));
 }
 
 // Applying a config keeps components whose own config compares equal.
@@ -1012,6 +1143,204 @@ static void test_codecs() {
   CHECK(sdp_decode(f, &dp, &t) == SdpDecode::CrcError);
 }
 
+static void test_ads1115() {
+  using namespace ads1115;
+  CHECK_EQ(mux_bits("a0-a1"), 0);
+  CHECK_EQ(mux_bits("a0-a3"), 1);
+  CHECK_EQ(mux_bits("a1-a3"), 2);
+  CHECK_EQ(mux_bits("a2-a3"), 3);
+  CHECK_EQ(mux_bits("a0"), 4);
+  CHECK_EQ(mux_bits("a3"), 7);
+  CHECK_EQ(mux_bits("a1-a2"), -1);
+  CHECK_EQ(pga_bits(6.144), 0);
+  CHECK_EQ(pga_bits(4.096), 1);
+  CHECK_EQ(pga_bits(0.256), 5);
+  CHECK_EQ(pga_bits(5.0), -1);
+  // The datasheet's reset value: AIN0-AIN1, +-2.048 V, single shot, 128 SPS, comparator off (with OS = 1)
+  CHECK_EQ(config_word(0, 2, 4), uint16_t(0x8583));
+  // AIN0 against GND, +-4.096 V, 64 SPS: OS | MUX 100 | PGA 001 | MODE | DR 011 | COMP_QUE 11
+  CHECK_EQ(config_word(mux_bits("a0"), pga_bits(4.096), 3), uint16_t(0xC363));
+  CHECK_EQ(config_word(mux_bits("a2-a3"), pga_bits(0.256), 7), uint16_t(0xBBE3));
+  CHECK(check_readback(0xC363, 0xC363) == Readback::Done);
+  CHECK(check_readback(0x4363, 0xC363) == Readback::Converting);
+  CHECK(check_readback(0x8583, 0xC363) == Readback::Lost);  // restarted: back at its reset value
+  CHECK_EQ(to_mv(8000, 2.048), 500.0f);
+  CHECK_EQ(to_mv(32767, 4.096), 4095.875f);
+  CHECK_EQ(to_mv(-32768, 0.256), -256.0f);
+  CHECK_EQ(to_mv(-1.5, 4.096), -0.1875f);  // a mean of conversions keeps its fraction
+  CHECK(saturated(32767) && saturated(-32768) && !saturated(32766) && !saturated(0));
+  // Conversion times: nominal, then 10 % for a slow clock, 50 us to wake up and 200 us for the task
+  CHECK_EQ(nominal_us(0), int64_t(125000));
+  CHECK_EQ(nominal_us(7), int64_t(1163));
+  CHECK_EQ(wait_us(0), int64_t(137500 + 50 + 200));
+  CHECK_EQ(wait_us(7), int64_t(1279 + 50 + 200));
+  CHECK_EQ(transfers_us(400000), int64_t(350 + 150));
+  CHECK_EQ(transfers_us(100000), int64_t(1400 + 150));
+  // Data rate: the slowest whose conversions take at most an eighth of a sample period
+  CHECK_EQ(kRates[data_rate(10, 1, 10)], 128);  // 8.8 ms of 12.5 ms
+  CHECK_EQ(kRates[data_rate(1, 1, 1)], 16);    // 8 per second take 137.75 ms, more than 125 ms
+  CHECK_EQ(kRates[data_rate(10, 4, 10)], 475);
+  CHECK_EQ(kRates[data_rate(1, 64, 1)], 860);
+  CHECK_EQ(kRates[data_rate(100, 1, 100)], 860);  // nothing fits an eighth: the fastest
+  CHECK_EQ(kRates[data_rate(250, 64, 250)], 860);
+  for (int rate = 1; rate <= 250; ++rate)  // never slower at a higher rate
+    CHECK(data_rate(rate, 1, rate) >= data_rate(rate > 1 ? rate - 1 : 1, 1, rate > 1 ? rate - 1 : 1));
+  // The chip's time an input needs
+  CHECK(std::fabs(load(100, 1, 100, 400000) - 100 * 2029e-6) < 1e-12);
+  CHECK(4 * load(100, 1, 100, 400000) <= kMaxLoad);
+  CHECK(5 * load(100, 1, 100, 400000) > kMaxLoad);
+  CHECK(4 * load(100, 1, 100, 100000) > kMaxLoad);
+  CHECK(load(10, 1, 10, 400000) < 0.1);
+  // A slow input beside a fast one: each of its conversions is short enough
+  // for the fast one to wait (the chip's task interleaves them one by one)
+  CHECK_EQ(kRates[data_rate(1, 1, 1)], 16);
+  CHECK_EQ(kRates[data_rate(1, 1, 10)], 128);   // one conversion within 12.5 ms
+  CHECK_EQ(kRates[data_rate(1, 64, 250)], 860); // nothing fits 0.5 ms: the fastest
+  CHECK(load(1, 1, 100, 400000) < load(1, 1, 1, 400000));
+}
+
+// BMP280 datasheet 3.12 example (the BME280 uses the same temperature and
+// pressure formulas), little-endian as the chip sends the calibration.
+static void put16(uint8_t* p, int v) {
+  p[0] = uint8_t(v & 0xFF);
+  p[1] = uint8_t((v >> 8) & 0xFF);
+}
+
+// The datasheet's 32-bit integer humidity formula (BME280 4.2.3), as a
+// second, independent reference for the double one the driver uses.
+static double bme280_humidity_int(const bme280::Calib& c, int32_t adc_h, int32_t t_fine) {
+  int64_t v = t_fine - 76800;
+  int64_t a = ((int64_t(adc_h) << 14) - (int64_t(c.h4) << 20) - int64_t(c.h5) * v + 16384) >> 15;
+  int64_t b = ((((((v * c.h6) >> 10) * (((v * c.h3) >> 11) + 32768)) >> 10) + 2097152) * c.h2 + 8192) >> 14;
+  v = a * b;
+  v = v - (((((v >> 15) * (v >> 15)) >> 7) * c.h1) >> 4);
+  v = v < 0 ? 0 : (v > 419430400 ? 419430400 : v);
+  return double(v >> 12) / 1024.0;
+}
+
+static void test_bme280() {
+  uint8_t a[26] = {};
+  const int t[3] = {27504, 26435, -1000};
+  const int p[9] = {36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000};
+  for (int i = 0; i < 3; ++i) put16(a + 2 * i, t[i]);
+  for (int i = 0; i < 9; ++i) put16(a + 6 + 2 * i, p[i]);
+  a[25] = 75;                                                   // H1
+  const uint8_t b[7] = {0x6A, 0x01, 0x00, 0x14, 0x04, 0x00, 30};  // H2 362, H3 0, H4 324, H5 0, H6 30
+  bme280::Calib c = bme280::parse_calib(a, b);
+  CHECK_EQ(c.t1, uint16_t(27504));
+  CHECK_EQ(c.t3, int16_t(-1000));
+  CHECK_EQ(c.p1, uint16_t(36477));
+  CHECK_EQ(c.p6, int16_t(-7));
+  CHECK_EQ(c.p9, int16_t(6000));
+  CHECK_EQ(int(c.h1), 75);
+  CHECK_EQ(c.h2, int16_t(362));
+  CHECK_EQ(c.h4, int16_t(324));
+  CHECK_EQ(c.h5, int16_t(0));
+  CHECK_EQ(int(c.h6), 30);
+  // H4 and H5 are 12-bit signed numbers that share register E5
+  const uint8_t neg[7] = {0, 0, 0, 0xFF, 0xA3, 0xFE, 0x80};
+  bme280::Calib cn = bme280::parse_calib(a, neg);
+  CHECK_EQ(cn.h4, int16_t(-13));  // 0xFF3
+  CHECK_EQ(cn.h5, int16_t(-22));  // 0xFEA
+  CHECK_EQ(int(cn.h6), -128);
+  CHECK_EQ(bme280::parse_calib(a, nullptr).h2, int16_t(0));  // a BMP280 has no humidity calibration
+
+  // Data registers F7..FE: pressure, temperature (20 bit each), humidity (16 bit)
+  const uint8_t d[8] = {0x65, 0x5A, 0xC0, 0x7E, 0xED, 0x00, 0x75, 0x30};
+  bme280::Raw r = bme280::parse_raw(d);
+  CHECK_EQ(r.p, 415148);
+  CHECK_EQ(r.t, 519888);
+  CHECK_EQ(r.h, 30000);
+  const uint8_t skipped[8] = {0x80, 0, 0, 0x80, 0, 0, 0x80, 0};
+  CHECK_EQ(bme280::parse_raw(skipped).t, bme280::kSkipped20);
+  CHECK_EQ(bme280::parse_raw(skipped).h, bme280::kSkipped16);
+
+  int32_t t_fine = 0;
+  double temp = bme280::temperature(c, r.t, &t_fine);
+  CHECK(std::fabs(temp - 25.08) < 0.005);  // datasheet: 25.08 degC
+  CHECK_EQ(t_fine, 128422);
+  double pa = bme280::pressure(c, r.p, t_fine);
+  CHECK(std::fabs(pa - 100653.27) < 0.05);  // datasheet: 100653.27 Pa
+  bme280::Calib zero_p1 = c;
+  zero_p1.p1 = 0;
+  CHECK(std::isnan(bme280::pressure(zero_p1, r.p, t_fine)));
+  for (int32_t adc_h : {25000, 30000, 35000})
+    for (int32_t tf : {t_fine, 90000}) {
+      double h = bme280::humidity(c, adc_h, tf);
+      CHECK(std::fabs(h - bme280_humidity_int(c, adc_h, tf)) < 0.01);
+      CHECK(h > 20 && h < 80);
+    }
+  CHECK_EQ(bme280::humidity(c, 0, t_fine), 0.0);
+  CHECK_EQ(bme280::humidity(c, 65535, t_fine), 100.0);
+
+  // Settings: the most pressure oversampling the rate allows, standby as long as still a new result per reading
+  bme280::Settings s10 = bme280::settings_for(10);
+  CHECK_EQ(s10.osrs_p, 16);
+  CHECK_EQ(s10.osrs_t, 2);
+  CHECK_EQ(s10.osrs_h, 1);
+  CHECK(std::fabs(s10.max_measure_ms - 46.1) < 1e-9);
+  CHECK_EQ(s10.standby_ms, 0.5);
+  CHECK_EQ(bme280::settings_for(21).osrs_p, 16);
+  CHECK_EQ(bme280::settings_for(22).osrs_p, 8);
+  CHECK_EQ(bme280::settings_for(50).osrs_p, 4);
+  CHECK_EQ(bme280::settings_for(50).osrs_t, 1);
+  CHECK_EQ(bme280::settings_for(1).standby_ms, 500.0);
+  CHECK_EQ(bme280::settings_for(5).standby_ms, 125.0);
+  for (int rate = 1; rate <= 50; ++rate) {
+    bme280::Settings s = bme280::settings_for(rate);
+    CHECK(s.max_measure_ms + s.standby_ms <= 1000.0 / rate);
+  }
+  // Registers: ctrl_meas osrs_t[7:5] osrs_p[4:2] mode[1:0], config t_sb[7:5] filter[4:2]
+  CHECK_EQ(int(bme280::ctrl_meas(s10)), (2 << 5) | (5 << 2) | 3);
+  CHECK_EQ(int(bme280::config_reg(s10, 4)), (0 << 5) | (2 << 2));
+  CHECK_EQ(int(bme280::config_reg(bme280::settings_for(1), 16)), (4 << 5) | (4 << 2));
+  CHECK_EQ(int(bme280::config_reg(s10, 0)), 0);
+  CHECK_EQ(int(bme280::osrs_code(1)), 1);
+  CHECK_EQ(int(bme280::osrs_code(16)), 5);
+  CHECK_EQ(int(bme280::filter_code(2)), 1);
+  CHECK_EQ(int(bme280::filter_code(8)), 3);
+}
+
+static void test_as5600() {
+  using namespace as5600;
+  CHECK(magnet(0x20) == Magnet::Ok);
+  CHECK(magnet(0x00) == Magnet::None);
+  CHECK(magnet(0x10) == Magnet::None);  // ML without MD: none found
+  CHECK(magnet(0x30) == Magnet::Weak);
+  CHECK(magnet(0x28) == Magnet::Strong);
+  CHECK_EQ(raw_deg(0x00, 0x00), 0.0f);
+  CHECK_EQ(raw_deg(0x04, 0x00), 90.0f);
+  CHECK_EQ(raw_deg(0xFF, 0xFF), 4095 * 360.0f / 4096);  // the upper 4 bits are not part of it
+  CHECK_EQ(wrap180(180), -180.0);
+  CHECK_EQ(wrap180(-180), -180.0);
+  CHECK_EQ(wrap180(190), -170.0);
+  CHECK_EQ(wrap180(-190), 170.0);
+  CHECK_EQ(wrap180(725), 5.0);
+  CHECK_EQ(wrap360(-10), 350.0);
+  CHECK_EQ(wrap360(360), 0.0);
+  // Zero and direction: the model's angle within -180..180
+  CHECK_EQ(angle_deg(100, 90, false), 10.0);
+  CHECK_EQ(angle_deg(80, 90, false), -10.0);
+  CHECK_EQ(angle_deg(80, 90, true), 10.0);
+  CHECK_EQ(angle_deg(5, 355, false), 10.0);  // across the wrap
+  CHECK_EQ(angle_deg(350, 10, false), -20.0);
+  CHECK_EQ(angle_deg(350, 10, true), 20.0);
+  CHECK_EQ(angle_deg(10, -350, false), 0.0);  // a zero given below 0 counts the same
+  // Averaging across the 0/360 wrap
+  const float w[2] = {359, 1};
+  CHECK(std::fabs(mean_deg(w, 2)) < 1e-9);
+  const float w3[3] = {358, 0, 5};
+  CHECK(std::fabs(mean_deg(w3, 3) - 1.0) < 1e-6);
+  const float w4[4] = {1, 359, 2, 358};
+  CHECK(std::fabs(mean_deg(w4, 4)) < 1e-9 || std::fabs(mean_deg(w4, 4) - 360) < 1e-9);
+  const float one[1] = {123.5f};
+  CHECK_EQ(mean_deg(one, 1), 123.5);
+  const float mid[3] = {170, 180, 190};
+  CHECK(std::fabs(mean_deg(mid, 3) - 180) < 1e-9);
+  const float neg[2] = {350, 340};
+  CHECK(std::fabs(mean_deg(neg, 2) - 345) < 1e-9);
+}
+
 static void test_ws_message() {
   using R = MessageAssembler::Result;
   MessageAssembler a(10);
@@ -1317,12 +1646,13 @@ int main(int argc, char** argv) {
       {"canonical", test_canonical},     {"board", test_board},     {"pin_map", test_pin_map},
       {"catalog", test_catalog},         {"config_valid", test_config_valid},
       {"config_errors", test_config_errors}, {"config_chips", test_config_chips},
-      {"config_equal", test_config_equal},
+      {"config_i2c", test_config_i2c},   {"config_equal", test_config_equal},
       {"action_args", test_action_args},
       {"ring", test_ring},               {"batch", test_batch},
       {"lease", test_lease},             {"actuator_math", test_actuator_math},
       {"colour", test_colour},
       {"codecs", test_codecs},           {"simgen", test_simgen},
+      {"ads1115", test_ads1115},         {"bme280", test_bme280},   {"as5600", test_as5600},
       {"ws_message", test_ws_message},   {"json_limits", test_json_limits},
       {"boot_guard", test_boot_guard},
   };

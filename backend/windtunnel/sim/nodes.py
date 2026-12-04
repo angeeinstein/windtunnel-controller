@@ -199,7 +199,8 @@ class SimNode:
     def rates(self, comp: dict) -> dict[str, float]:
         """Effective rate per input channel, as the firmware reports it (all simulated inputs run at `period`)."""
         names = {"sdp8xx": ["dp", "temp"], "hx711": ["raw"], "servo_pwm": ["angle_cmd"], "sim": ["value"],
-                 "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"], "rgb_led": ["level_cmd", "hue_cmd", "sat_cmd"]}
+                 "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"], "rgb_led": ["level_cmd", "hue_cmd", "sat_cmd"],
+                 "ads1115": ["mv"], "bme280": ["pressure", "temp", "humidity"], "as5600": ["angle", "raw"]}
         return {n: 1 / self.period for n in names.get(comp.get("driver", ""), [])}
 
     async def sender(self, ws: Any) -> None:
@@ -240,6 +241,17 @@ class SimNode:
             out.append((f"{c['id']}.angle_cmd", self.servo["angle"]))
             if self.servo["angle"] is not None:
                 self.plant.aoa_deg = self.servo["angle"]
+        g = self.plant.gauss
+        for c in self.components("ads1115"):  # e.g. an analogue pressure sensor: 0.5 V at zero
+            out.append((f"{c['id']}.mv", 500.0 + 40.0 * self.plant.v + 0.5 * g()))
+        for c in self.components("bme280"):  # the room as it is (the typed-in pressure is a little off)
+            out += [(f"{c['id']}.pressure", self.plant.p_amb + 0.02 * g()), (f"{c['id']}.temp", self.plant.t_air - 0.4 + 0.01 * g()),
+                    (f"{c['id']}.humidity", self.plant.rh + 0.1 * g())]
+        for c in self.components("as5600"):  # on the model's rod: the servo stops a little short under load
+            p = c.get("params") or {}
+            angle = self.plant.aoa_deg - 0.02 * self.plant.v * self.plant.v / 10 + 0.03 * g()
+            raw = ((-angle if p.get("invert") else angle) + float(p.get("zero_deg", 0))) % 360.0
+            out += [(f"{c['id']}.angle", angle), (f"{c['id']}.raw", raw)]
         for c in self.components("sim"):
             out.append((f"{c['id']}.value", math.sin(time.time() * 2 * math.pi / 10)))
         for drv, ch, start in (("gpio_out", "state", "initial"), ("pwm_out", "duty", "initial")):

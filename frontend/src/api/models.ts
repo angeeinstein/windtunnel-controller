@@ -133,6 +133,10 @@ export interface NodeComponent {
   channels: string[];
   actions: string[];
   status: string;
+  /** what went wrong, in the node's words, while status is "error" */
+  error?: string | null;
+  /** something to know that is not a fault, e.g. "BMP280: no humidity sensor" */
+  note?: string | null;
 }
 
 /** What a node's chip allows (firmware core/board.cpp, hello hw.pins): the GPIOs each pin role may
@@ -160,6 +164,8 @@ export interface NodeSummary {
   ip?: string | null;
   rssi?: number | null;
   uptime_s?: number | null;
+  /** the running firmware: "pending_verify" until it has stayed connected for 45 s, then "valid" */
+  fw_state?: string | null;
   time_synced?: boolean | null;
   simulated: boolean;
   components: NodeComponent[];
@@ -207,7 +213,13 @@ export interface Constants extends Omit<ModelDims, 'name'> {
   p_amb: number;
   /** a different model was mounted since the balance was last zeroed: tare (D51) */
   tare_needed?: boolean;
+  /** the sensor channel that measures each of these, or null (D59) */
+  measured_by?: Record<Measurable, string | null>;
 }
+
+/** What a sensor can measure (backend derive.py MEASURABLE): the ambient pressure (hPa) and
+    humidity (%) for the air density, and the model's real angle (°). */
+export type Measurable = 'p_amb' | 'humidity' | 'aoa';
 
 /** A model in the library (backend library.py): `tag` is the number written on it. */
 export interface LibModel extends ModelDims {

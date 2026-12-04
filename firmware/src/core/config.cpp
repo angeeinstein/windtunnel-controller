@@ -1,14 +1,34 @@
 #include "config.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <set>
 
 #include "actuator.hpp"
+#include "ads1115.hpp"
+#include "as5600.hpp"
 #include "board.hpp"
 
 namespace wt {
 namespace {
+
+// The share of an I2C bus's time its devices may take together.
+constexpr double kMaxBusShare = 0.6;
+
+// Clock cycles per second a device takes on its bus (9 a byte, address and
+// register bytes included).
+double bus_clocks_per_s(const ComponentConfig& cc) {
+  if (cc.driver == "ads1115")
+    return double(cc.params.integer("rate_hz")) * cc.params.integer("avg") * ads1115::kTransferClocks;
+  if (cc.driver == "as5600")
+    return double(cc.params.integer("rate_hz")) * (cc.params.integer("avg") + 1) * as5600::kReadClocks;
+  if (cc.driver == "sdp8xx") return double(cc.params.integer("rate_hz")) * 10 * 9;  // its 9-byte reading
+  if (cc.driver == "bme280") return double(cc.params.integer("rate_hz")) * 20 * 9;  // its data and settings read back
+  return 0;
+}
+
 
 const ParamValue& lookup(const Params& p, const char* name) {
   static const ParamValue empty;
@@ -242,6 +262,7 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
   }
 
   std::map<int, std::string> pin_owner;  // gpio -> "component.pin"
+  std::set<std::string> bad_params;      // components whose params were refused (and are incomplete)
   index = 0;
   for (const cJSON* c = comps->child; c; c = c->next, ++index) {
     if (!cJSON_IsObject(c)) continue;
@@ -320,7 +341,10 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
     const cJSON* params = cJSON_GetObjectItemCaseSensitive(c, "params");
     std::string perr, pname;
     bool params_ok = parse_params(spec->params, params, &cc.params, &perr, &pname);
-    if (!params_ok) errors.push_back({id, pname.empty() ? "params" : "params." + pname, perr});
+    if (!params_ok) {
+      errors.push_back({id, pname.empty() ? "params" : "params." + pname, perr});
+      bad_params.insert(id);
+    }
 
     // Uses (bus references)
     const cJSON* uses = cJSON_GetObjectItemCaseSensitive(c, "uses");
@@ -407,7 +431,23 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
   }
 
   // Cross-component checks.
-  std::set<std::pair<std::string, int>> i2c_addrs;
+  // I2C addresses: one device per address on a bus. Several ads1115
+  // components at one address are inputs of the same chip; together they may
+  // need at most the chip's time (ads1115.hpp).
+  std::map<std::pair<std::string, int>, const ComponentConfig*> i2c_addrs;
+  struct AdsChip {
+    std::vector<const ComponentConfig*> inputs;
+    uint32_t bus_hz = 0;
+  };
+  double as5600_share = 0;  // of the polling task, all AS5600s together (as5600.hpp)
+  // Clock cycles per second each bus carries (9 a byte, address and register
+  // bytes included), and its last device, which gets the error.
+  std::map<std::string, std::pair<double, std::string>> bus_clocks;
+  std::string as5600_last;
+  std::map<std::pair<std::string, int>, AdsChip> ads_chips;
+  std::map<std::string, uint32_t> bus_hz;
+  for (const auto& cc : cfg.components)
+    if (cc.driver == "i2c_bus" && !bad_params.count(cc.id)) bus_hz[cc.id] = uint32_t(cc.params.integer("freq_hz"));
   // LED PWM: one channel per servo_pwm and pwm_out, one timer per
   // frequency and resolution (drivers/ledc_shared.cpp hands them out alike).
   const board::Chip& chip = opt.chip;
@@ -429,13 +469,72 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
       int bits = ledc_pwm_bits(kLedcClockHz, f, chip.ledc_timer_bits);
       if (bits) pwm_timers.insert({f, bits});  // 0: check_pwm_out has refused the frequency
     }
-    if (cc.driver == "sdp8xx") {
-      auto it = cc.uses.find("bus");
-      if (it != cc.uses.end() &&
-          !i2c_addrs.insert({it->second, cc.params.integer("address")}).second)
+    auto bus = cc.uses.find("bus");
+    if (bus != cc.uses.end() && cc.spec->param("address") && !bad_params.count(cc.id)) {
+      std::pair<std::string, int> key{bus->second, cc.params.integer("address")};
+      auto [it, added] = i2c_addrs.insert({key, &cc});
+      bool same_chip = !added && cc.driver == "ads1115" && it->second->driver == "ads1115";
+      if (!added && !same_chip)
         errors.push_back({cc.id, "params.address",
-                          "another device on bus '" + it->second + "' has the same address"});
+                          "another device on bus '" + bus->second + "' has the same address (" + it->second->id + ")"});
+      auto hz = bus_hz.find(bus->second);
+      if (double clocks = bus_clocks_per_s(cc); clocks > 0) {
+        auto& b = bus_clocks[bus->second];
+        b.first += clocks;
+        b.second = cc.id;
+      }
+      if (cc.driver == "ads1115" && hz != bus_hz.end()) {
+        AdsChip& ads = ads_chips[key];
+        ads.inputs.push_back(&cc);
+        ads.bus_hz = hz->second;
+      }
+      if (cc.driver == "as5600" && hz != bus_hz.end()) {
+        int avg = cc.params.integer("avg");
+        int64_t us = as5600::sample_us(avg, hz->second);
+        if (us > as5600::kMaxSampleUs) {
+          char msg[256];
+          std::snprintf(msg, sizeof msg,
+                        "averaging %d readings takes %.1f ms on a %u kHz bus, at most %.0f ms leaves the other "
+                        "sensors their turn; lower avg or raise the bus clock",
+                        avg, us / 1000.0, unsigned(hz->second / 1000), as5600::kMaxSampleUs / 1000.0);
+          errors.push_back({cc.id, "params.avg", msg});
+        }
+        as5600_share += cc.params.integer("rate_hz") * double(us) / 1e6;
+        as5600_last = cc.id;
+      }
     }
+  }
+  for (const auto& [key, ads] : ads_chips) {
+    int fastest = 1;
+    for (const ComponentConfig* in : ads.inputs) fastest = std::max(fastest, int(in->params.integer("rate_hz")));
+    double load = 0;
+    for (const ComponentConfig* in : ads.inputs)
+      load += ads1115::load(in->params.integer("rate_hz"), in->params.integer("avg"), fastest, ads.bus_hz);
+    if (load <= ads1115::kMaxLoad) continue;
+    char msg[256];
+    std::snprintf(msg, sizeof msg,
+                  "the ADS1115 at 0x%02x on bus '%s' cannot convert that fast: its inputs together need %.0f %% "
+                  "of its time, at most %.0f %% is possible; lower rate_hz or avg of its inputs",
+                  unsigned(key.second), key.first.c_str(), load * 100, ads1115::kMaxLoad * 100);
+    errors.push_back({ads.inputs.back()->id, "params.rate_hz", msg});
+  }
+  for (const auto& [bus, use] : bus_clocks) {
+    auto hz = bus_hz.find(bus);
+    if (hz == bus_hz.end() || use.first <= kMaxBusShare * hz->second) continue;
+    char msg[256];
+    std::snprintf(msg, sizeof msg,
+                  "the devices on bus '%s' together would keep it busy %.0f %% of the time at %u kHz, at most "
+                  "%.0f %% leaves room for retries; raise its freq_hz or lower rate_hz or avg",
+                  bus.c_str(), use.first / hz->second * 100, unsigned(hz->second / 1000), kMaxBusShare * 100);
+    errors.push_back({use.second, "params.rate_hz", msg});
+  }
+  if (as5600_share > as5600::kMaxShare) {
+    char msg[256];
+    std::snprintf(msg, sizeof msg,
+                  "the AS5600s together would take %.0f %% of the time the I2C sensors are read in, at most %.0f %% "
+                  "leaves the others their turn; lower rate_hz or avg",
+                  as5600_share * 100, as5600::kMaxShare * 100);
+    errors.push_back({as5600_last, "params.rate_hz", msg});
   }
   if (buses > chip.i2c_buses)
     errors.push_back({"", "components",

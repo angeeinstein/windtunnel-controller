@@ -1531,6 +1531,54 @@ def test_https_that_cannot_start_leaves_http_running(tmp_path: Path):
             asyncio.run(main())
 
 
+def test_sensors_measure_the_ambient_pressure_humidity_and_aoa(client):
+    """Measured by a sensor (D59): a pressure channel in hPa and a humidity channel in % replace
+    the typed-in pressure and dry air in the air density while they report; the wrong unit is
+    refused; without the PIN nothing can be chosen."""
+    from windtunnel.channels import Channel, now_us
+    from windtunnel.physics import air_density
+
+    c = client.app.state.core
+    for key, unit in (("room.env.pressure", "hPa"), ("room.env.humidity", "%"), ("room.env.temp", "°C"), ("model.rod.angle", "°"),
+                      ("light.strip.duty_cmd", "%")):
+        drv, _, ch = key.split(".", 1)[1].partition(".")
+        origin = {"driver": {"env": "bme280", "rod": "as5600", "strip": "pwm_out"}[drv], "channel": ch}
+        c.store.define(Channel(key, key, unit, kind="node", max_age_ms=5000, origin=origin))
+    t = now_us()
+    c.store.add("room.env.pressure", [(t, 1003.0, 0)])
+    c.store.add("room.env.humidity", [(t, 60.0, 0)])
+    assert client.put("/api/measured-by/p_amb", json={"key": "room.env.pressure"}).status_code == 403
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert c.deriver.ambient() == (975.0, None)  # typed in, dry air
+    r = client.put("/api/measured-by/p_amb", json={"key": "room.env.pressure"})
+    assert r.status_code == 200 and r.json()["measured_by"]["p_amb"] == "room.env.pressure"
+    client.put("/api/measured-by/humidity", json={"key": "room.env.humidity"})
+    assert c.deriver.ambient() == (1003.0, 60.0)
+    assert c.deriver.constant_env()["p_amb"] == 1003.0  # formulas use the measured pressure too
+    assert air_density(*c.deriver.ambient()[:1], 20, c.deriver.ambient()[1]) < air_density(1003.0, 20)
+    bad = client.put("/api/measured-by/p_amb", json={"key": "room.env.temp"})
+    assert bad.status_code == 400 and "bme280.pressure" in bad.json()["error"]["message"]
+    # A dimmer's echo is in % too, but it is not a humidity.
+    assert client.put("/api/measured-by/humidity", json={"key": "light.strip.duty_cmd"}).status_code == 400
+    # A run keeps the air the density used, beside the typed-in pressure.
+    assert c.deriver.run_constants()["air"] == {"p_amb": 1003.0, "humidity": 60.0}
+    assert c.deriver.run_constants()["p_amb"] == 975.0
+    # A garbled reading is not used: the typed-in pressure instead (it would make the density 0).
+    c.store.add("room.env.pressure", [(t + 1, 0.0, 0)])
+    assert c.deriver.ambient()[0] == 975.0
+    c.store.add("room.env.pressure", [(t + 2, 1003.0, 0)])
+    assert client.put("/api/measured-by/p_amb", json={"key": "airspeed"}).status_code == 400  # not a sensor
+    assert client.put("/api/measured-by/wind", json={"key": None}).status_code == 400
+    assert client.put("/api/measured-by/aoa", json={"key": "model.rod.angle"}).status_code == 200
+    # A sensor that stops reporting: the typed-in pressure and dry air again.
+    c.store.latest["room.env.pressure"] = (t - 60_000_000, 1003.0, 0)
+    c.store.latest["room.env.humidity"] = (t - 60_000_000, 60.0, 0)
+    assert c.deriver.ambient() == (975.0, None)
+    assert client.get("/api/state").json()["constants"]["measured_by"] == {
+        "p_amb": "room.env.pressure", "humidity": "room.env.humidity", "aoa": "model.rod.angle"}
+    assert c.db.get_setting("measured_by")["aoa"] == "model.rod.angle"
+
+
 def test_rgb_leds_are_one_light_set_in_one_message(client):
     """RGB LEDs (D58): level, hue and saturation are listed with their kinds and limits, set
     together in one message to the node, the hue wraps round the circle, and a light is never

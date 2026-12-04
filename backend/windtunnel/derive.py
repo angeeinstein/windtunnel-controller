@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 from dataclasses import asdict
 from typing import Any
@@ -36,6 +37,14 @@ DEFAULT_FORMULAS = [
 ]
 SOURCES = {"dp": "pitot.sdp.dp", "temp": "pitot.sdp.temp",
            "cells": {"lift_front": "balance.lift_front.raw", "lift_rear": "balance.lift_rear.raw", "drag": "balance.drag.raw"}}
+# What a sensor can measure in place of a typed-in value (D59), and which node channels can (driver,
+# channel): the ambient pressure and humidity go into the air density, the model's angle is shown
+# beside the angle that was set. Listed rather than found by unit: an output's `_cmd` channels
+# (a dimmer in %, a servo in °) and the AS5600's unzeroed `raw` have the same units.
+MEASURABLE = {"p_amb": {("bme280", "pressure")}, "humidity": {("bme280", "humidity")}, "aoa": {("as5600", "angle")}}
+# A measured value outside these is not used (a garbled reading; the typed-in pressure must be in
+# the same range): the typed-in pressure, or dry air, instead.
+PLAUSIBLE = {"p_amb": (500.0, 1200.0), "humidity": (0.0, 100.0)}
 Q_MIN_PA = 3.0
 FLOW_NAMES = {"q", "airspeed", "lift", "drag", "moment"}  # formulas using these need flow
 
@@ -63,6 +72,8 @@ class Deriver:
         self.demo_balance = demo_balance
         self.constants: dict[str, Any] = {**DEFAULT_CONSTANTS, **db.get_setting("constants", {})}
         self.sources = db.get_setting("sources", SOURCES)
+        self.measured_by: dict[str, str | None] = {k: None for k in MEASURABLE} | {
+            k: v for k, v in (db.get_setting("measured_by", {}) or {}).items() if k in MEASURABLE}
         self.air_cal = AirspeedCalibration()
         self.bal_cal: BalanceCalibration | None = None  # None: the balance is not calibrated
         # A different model was mounted since the balance was last zeroed (D51): the Model screen
@@ -126,7 +137,8 @@ class Deriver:
         d(Channel("tair", "Air temperature", "°C", 1, "derived", "Flow", color="--temp", max_age_ms=1000,
                   description="Pitot node sensor temperature"), rate_hz=100)
         d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
-                  description="100 · p_amb / (R · T): p_amb in hPa, × 100 gives Pa; T in K"), rate_hz=100)
+                  description="Dry air: 100 · p_amb / (R · T), p_amb in hPa (measured or typed in), T in K; "
+                              "with a humidity sensor, moist air (lighter by the water vapour)"), rate_hz=100)
         for key, label, unit, digits, color, desc in (
                 ("lift", "Lift", "N", 3, "--lift", "Force balance: calibration matrix · (cells − zero)"),
                 ("drag", "Drag", "N", 3, "--drag", "Force balance: calibration matrix · (cells − zero)"),
@@ -161,14 +173,51 @@ class Deriver:
     def constants_dict(self) -> dict[str, Any]:
         """The model constants as the UI shows them, with the reference values the formulas use."""
         env = self.constant_env()
-        return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"], "tare_needed": self.tare_needed}
+        return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"], "tare_needed": self.tare_needed,
+                "measured_by": dict(self.measured_by)}
+
+    def measured(self, what: str) -> float | None:
+        """What the sensor chosen for `what` measures now, if it reports a plausible value."""
+        key = self.measured_by.get(what)
+        s = self.store.current(key) if key else None
+        if s is None or s[1] is None:
+            return None
+        lo, hi = PLAUSIBLE.get(what, (-math.inf, math.inf))
+        return float(s[1]) if lo <= s[1] <= hi else None
+
+    def ambient(self) -> tuple[float, float | None]:
+        """The ambient pressure in hPa and relative humidity in % the air density uses: from their
+        sensors while those report plausible values, else the typed-in pressure and dry air."""
+        p = self.measured("p_amb")
+        return (p if p is not None else float(self.constants["p_amb"])), self.measured("humidity")
+
+    def run_constants(self) -> dict[str, Any]:
+        """What a run keeps of the setup: the constants, and the air the density used at its start
+        (the typed-in p_amb among the constants may not be it)."""
+        p, rh = self.ambient()
+        return {**self.constants_dict(), "air": {"p_amb": p, "humidity": rh}}
+
+    def set_measured_by(self, what: str, key: str | None) -> None:
+        """Which channel measures `what` (MEASURABLE), or None: typed in (the AoA: set only)."""
+        if what not in MEASURABLE:
+            raise ValueError(f"{what} cannot be measured.")
+        if key is not None:
+            ch = self.store.channels.get(key)
+            if ch is None or ch.kind != "node":
+                raise ValueError(f"There is no sensor channel {key}.")
+            if (ch.origin.get("driver"), ch.origin.get("channel")) not in MEASURABLE[what]:
+                can = " or ".join(sorted(f"{d}.{c}" for d, c in MEASURABLE[what]))
+                raise ValueError(f"{ch.label} cannot measure this; it takes a {can} channel.")
+        self.measured_by[what] = key
+        self.db.set_setting("measured_by", self.measured_by)
+        self.db.event("measured_by.changed", {"what": what, "key": key})
 
     def constant_env(self) -> dict[str, float]:
         """The constants formulas can use: aoa, chord (the reference length), span, area (the
         reference area), pivot, ref_offset (the moment reference point behind the rod), p_amb."""
         c = self.constants
         num = {k: float(c[k]) for k in ("chord", "span", "pivot", "area", "ref_offset")}
-        return {"aoa": float(c["aoa"]), "span": num["span"], "pivot": num["pivot"], "p_amb": float(c["p_amb"]),
+        return {"aoa": float(c["aoa"]), "span": num["span"], "pivot": num["pivot"], "p_amb": self.ambient()[0],
                 **reference({**num, "kind": c["kind"]})}
 
     def check_key(self, key: str) -> None:
@@ -249,7 +298,8 @@ class Deriver:
         self._follow_freshness(ch, ("rho",), 1000)
         temp = self.store.current(self.sources["temp"])
         t_c = temp[1] if temp else 20.0
-        rho = air_density(float(self.constants["p_amb"]), t_c)
+        p_hpa, rh = self.ambient()
+        rho = air_density(p_hpa, t_c, rh)
         out_q, out_v, out_r = [], [], []
         for t, v, st in samples:
             if v is None or not is_valid(st):

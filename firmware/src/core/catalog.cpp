@@ -139,6 +139,49 @@ std::vector<DriverSpec> build() {
   }
   {
     DriverSpec d;
+    d.driver = "ads1115";
+    d.title = "ADS1115 16-bit ADC (I2C)";
+    d.uses = {{"bus", "i2c_bus"}};
+    d.params = {p_enum("address", {72, 73, 74, 75}, 72,
+                       "I2C address set by the ADDR pin: 72 (0x48) to GND, 73 (0x49) to VDD, 74 (0x4A) to SDA, "
+                       "75 (0x4B) to SCL"),
+                p_senum("input", {"a0", "a1", "a2", "a3", "a0-a1", "a0-a3", "a1-a3", "a2-a3"}, "a0",
+                        "What is measured: one input against GND, or the difference of two"),
+                p_enum("range_v", {6.144, 4.096, 2.048, 1.024, 0.512, 0.256}, 4.096,
+                       "Full scale in volts (plus or minus for a difference). No input may go above the "
+                       "supply voltage."),
+                p_int("rate_hz", 1, 250, 10, "Samples per second"),
+                p_int("avg", 1, 64, 1, "Average N conversions per sample")};
+    d.channels = {{"mv", false, "mV", 10}};
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "bme280";
+    d.title = "BME280 air pressure, temperature, humidity (I2C)";
+    d.uses = {{"bus", "i2c_bus"}};
+    d.params = {p_enum("address", {118, 119}, 118, "I2C address: 118 (0x76, SDO to GND) or 119 (0x77, SDO to VDD)"),
+                p_int("rate_hz", 1, 50, 10, "Readings per second"),
+                p_enum("filter", {0, 2, 4, 8, 16}, 4, "Smooths pressure against gusts and door slams; 0 = off")};
+    d.channels = {{"pressure", false, "hPa", 10}, {"temp", false, "degC", 10}, {"humidity", false, "%", 10}};
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "as5600";
+    d.title = "AS5600 magnetic angle sensor (I2C)";
+    d.uses = {{"bus", "i2c_bus"}};
+    d.params = {p_enum("address", {54, 64}, 54, "I2C address: 54 (0x36, AS5600) or 64 (0x40, AS5600L)"),
+                p_int("rate_hz", 1, 200, 50, "Readings per second"),
+                p_float("zero_deg", -360, 360, 0,
+                        "The reading that counts as 0 degrees: set it to the raw angle with the model at 0 degrees"),
+                p_bool("invert", false, "Count the other way round"),
+                p_int("avg", 1, 64, 1, "Average N readings per sample")};
+    d.channels = {{"angle", false, "deg", 50}, {"raw", false, "deg", 50}};
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
     d.driver = "hx711";
     d.title = "HX711 load-cell ADC";
     d.pins = {{"dout", PinRole::Input, true}, {"sck", PinRole::Output, true}};

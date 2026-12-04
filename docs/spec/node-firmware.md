@@ -31,8 +31,9 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 │  config    NVS store, hash, validation (pins, buses, params), apply/rollback  │
 │  safe_mode crashes, brownouts in a row (RTC memory); after 3 / 5, no config   │
 │  registry  driver catalogue + factory: driver name → class                    │
-│  drivers/  hx711 · sdp8xx · i2c_bus · servo_pwm · gpio_in · gpio_out ·        │
-│            pwm_out · rgb_led · adc · sim · (stepper later)                    │
+│  drivers/  hx711 · sdp8xx · ads1115 · bme280 · as5600 · i2c_bus · servo_pwm · │
+│            gpio_in · gpio_out · pwm_out · rgb_led · adc · sim · (stepper      │
+│            later)                                                             │
 │  sampler   per-channel lock-free ring buffers → batcher task → link           │
 │  actuate   setpoint intake, limits, rate limits, failsafe timers              │
 │  ota       esp_https_ota, verify, pending-verify confirm on welcome           │
@@ -53,6 +54,7 @@ critical section of about 70 µs then also delays WiFi interrupts, at most
 | WiFi / lwIP / WebSocket client | 0 | IDF default | Network stack stays on core 0 (the lwIP task is pinned there) |
 | `link_tx` (batcher + sender) | 0 | medium | Drains the ring buffers every `batch_ms` |
 | `acq_<component>` per sampling driver | 1 | high | E.g. HX711: woken by the DOUT-low (data-ready) interrupt, clocks out the 24 bits and gain pulses in one critical section (about 70 µs, so a read never spans two conversions), then timestamps and pushes the sample |
+| `acq_ads_<address>` per ADS1115 chip | 1 | high | Runs the conversions of all inputs on the chip one after the other (start, wait, read as one unit, so two inputs never interleave), waiting for each conversion in this task instead of in `acq_poll` |
 | `acq_poll` | 1 | high | Shared task for polled drivers such as I²C sensors, on a periodic timer. It polls without holding the lock that `actuate` and setpoints use, so a slow or stuck sensor (an I²C timeout) never delays a setpoint, a keepalive or a failsafe check |
 | `actuate` | 1 | high | Applies setpoints and rate limits at a fixed rate (100 Hz), runs failsafe timers |
 | `status` | 0 | low | LED and periodic `state` |
@@ -86,6 +88,9 @@ entry is static data, and it is what the node reports to the server.
 |---|---|---|
 | `i2c_bus` | – | `i2c_master` bus: SDA/SCL, frequency. Other components reference it. |
 | `sdp8xx` | `dp` (Pa), `temp` (°C) | Sensirion SDP8xx/3x, continuous mode with averaging. Address 0x25/0x26. Raw Δp only; zero offset and pitot calibration are applied on the Pi. |
+| `ads1115` | `mv` (mV) | TI ADS1115 16-bit ADC, for analogue sensors such as the XGZP6847A pressure sensors. One component per input (one of four against GND, or the difference of two); the inputs at one address share the chip, whose conversions one task runs in turn. Range ±0.256–6.144 V, 1–250 samples per second, averaging. The node refuses inputs that together need more conversions than the chip can do. |
+| `bme280` | `pressure` (hPa), `temp` (°C), `humidity` (%) | Bosch BME280 (or BMP280, without humidity) in normal mode with the IIR filter, Bosch's compensation formulas. For the air density. |
+| `as5600` | `angle` (deg), `raw` (deg) | ams AS5600/AS5600L magnetic angle sensor: the model's real angle. `angle` = raw − `zero_deg` (optionally counted the other way), within ±180°; averaging across the 0/360 wrap. No magnet, or one too far or too close, is reported in plain words and flags the samples. |
 | `hx711` | `raw` (counts) | Data-ready interrupt, gain 128/64/32, optional averaging. A missing DOUT edge gives a timeout status, not a hang. Raw counts; tare and scale are applied on the Pi. |
 | `servo_pwm` | out `angle`, in `angle_cmd` | LEDC 50 Hz, µs↔deg mapping, limits, rate limit, failsafe |
 | `gpio_in` / `gpio_out` | `state` | Pull-ups, debounce; outputs with failsafe |

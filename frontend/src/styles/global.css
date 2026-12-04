@@ -486,3 +486,10 @@ td.kind.other,span.kind.other{color:var(--moment)}
 .wheel{position:relative;width:min(260px,70vw);aspect-ratio:1;border-radius:50%;touch-action:none;cursor:crosshair;border:1px solid var(--line)}
 .wheel.off{opacity:.45;cursor:default}
 .wheel i{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.4);pointer-events:none}
+/* sensors that measure the ambient pressure, humidity and model angle (D59) */
+.sensors{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;align-items:center;font-size:15px}
+.sensors .pick{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;min-width:0}
+.sensors .pick select{flex:1 1 180px;min-width:0}
+/* a clear "done" after a firmware update, like the steps after flashing */
+.note.bigok{display:flex;gap:12px;align-items:center;font-size:16px}
+.note.bigok svg{flex:none;width:34px;height:34px;color:var(--ok)}

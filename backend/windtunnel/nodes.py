@@ -299,11 +299,13 @@ class NodeHub:
         cat = {d["driver"]: d for d in self.catalog_cache.get(r.get("catalog_hash") or "", [])}
         for c in (r.get("config") or {}).get("components", []):
             d = cat.get(c.get("driver"), {})
+            cs = (s.state.get("components", {}) if s else {}).get(c["id"])
+            cs_d = cs if s and isinstance(cs, dict) else {}
             comps.append({**c, "channels": [f"{c['id']}.{ch['name']}" for ch in d.get("channels", [])],
                           "actions": [a["name"] for a in d.get("actions", [])],
-                          "status": _comp_state((s.state.get("components", {}) if s else {}).get(c["id"]), s is not None),
-                          "error": ((s.state.get("components", {}) if s else {}).get(c["id"]) or {}).get("error")
-                          if s and isinstance((s.state.get("components", {})).get(c["id"]), dict) else None})
+                          "status": _comp_state(cs, s is not None),
+                          "error": cs_d.get("error"),
+                          "note": cs_d.get("note")})  # e.g. "BMP280: no humidity sensor"
         st = dict(s.state) if s else {}
         return {
             "device_id": did, "name": r["name"], "alias": r["alias"], "template": r.get("template"),
@@ -312,6 +314,8 @@ class NodeHub:
             **{k: ((s.hello if s else r.get("info") or {}).get("hw") or {}).get(k) for k in ("chip", "pins")},
             "ip": (s.ws.client.host if s and s.ws.client else None), "rssi": st.get("rssi"),
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
+            # the running image: "pending_verify" until it has kept a session for 45 s, then "valid"
+            "fw_state": st.get("ota") if isinstance(st.get("ota"), str) else None,
             # the node crashed (firmware 1.0.2) or browned out (1.0.3) repeatedly and started without
             # its configuration; passed on as the node sends it ({reason, crashes, brownouts})
             "safe_mode": st.get("safe_mode") if isinstance(st.get("safe_mode"), dict) else None,

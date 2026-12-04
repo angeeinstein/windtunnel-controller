@@ -834,6 +834,25 @@ async def adopt(device_id: str, body: AdoptBody, c: Core = Depends(core)) -> dic
     return await _node(c.hub.adopt(device_id, body.name, body.template))
 
 
+# ---------------------------------------------------------------- measured by a sensor (D59)
+class MeasuredByBody(Body):
+    key: str | None = Field(None, max_length=200)
+
+
+@router.put("/measured-by/{what}", dependencies=ADMIN)
+def set_measured_by(what: str, body: MeasuredByBody, c: Core = Depends(core)) -> dict:
+    """Which sensor channel measures `what`: "p_amb" (hPa) and "humidity" (%) go into the air
+    density instead of the typed-in pressure and dry air; "aoa" (°) is shown beside the angle that
+    was set. null: none."""
+    try:
+        c.deriver.set_measured_by(what, body.key)
+    except ValueError as e:
+        raise fail(400, "invalid_sensor", str(e)) from e
+    out = c.deriver.constants_dict()
+    c.ui.event("constants.changed", out)
+    return out
+
+
 # ---------------------------------------------------------------- outputs (D57)
 @router.get("/outputs")
 def outputs(c: Core = Depends(core)) -> dict:

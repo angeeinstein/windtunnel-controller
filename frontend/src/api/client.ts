@@ -73,6 +73,7 @@ interface ResponseMap {
   'post /api/node-templates': { key: string };
   'get /api/outputs': { outputs: M.OutputInfo[]; roles: Record<string, string> };
   'put /api/outputs': { outputs: M.OutputInfo[] };
+  'put /api/measured-by/{what}': M.Constants;
   'put /api/outputs/{key}/dashboard': { key: string; dashboard: boolean };
   'put /api/output-roles/{role}': { roles: Record<string, string> };
   'delete /api/node-templates/{key}': { deleted: string };
