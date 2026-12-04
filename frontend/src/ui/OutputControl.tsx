@@ -113,10 +113,10 @@ function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<
     setSettled(false);
     if (trailing.current) window.clearTimeout(trailing.current);
     const wait = 150 - (performance.now() - lastSent.current);
+    const id = ++latest.current; // from now on, answers to earlier positions are ignored
     const go = () => {
       lastSent.current = performance.now();
       trailing.current = null;
-      const id = ++latest.current;
       void sendFn(v).then((ok) => {
         if (id !== latest.current) return; // a later position is on its way
         if (ok) setSettled(true);
@@ -204,22 +204,23 @@ function LightControl({ l }: { l: LightInfo }) {
         disabled={!l.online}
         aria-label={`Colour of ${l.component}`}
         title="Choose the colour"
-        onClick={() => lightDialog(l.key)}
+        onClick={() => lightDialog(l)}
       />
       <LevelControl o={l.level} now={levelNow} track={hs.sat > 5 ? colour : undefined} />
     </div>
   );
 }
 
-function lightDialog(key: string): void {
-  openOverlay((close) => <LightDialog lightKey={key} close={close} />);
+function lightDialog(l: LightInfo): void {
+  openOverlay((close) => <LightDialog initial={l} close={close} />);
 }
 
 /** The colour dialog, after Home Assistant's: a colour wheel (hue around, saturation outwards),
     favourite colours, and the brightness with an on/off switch. */
-function LightDialog({ lightKey, close }: { lightKey: string; close: () => void }) {
+function LightDialog({ initial, close }: { initial: LightInfo; close: () => void }) {
   const { outputs } = useOutputs();
-  const l = controlsOf(outputs ?? []).find((c): c is LightInfo => c.kind === 'light' && c.key === lightKey);
+  // as the card showed it until the dialog has loaded the outputs itself
+  const l = outputs ? controlsOf(outputs).find((c): c is LightInfo => c.kind === 'light' && c.key === initial.key) : initial;
   return (
     <Modal title={l ? `${l.component} on ${l.node_name}` : 'Light'} close={close} bodyStyle={{ display: 'grid', gap: 18, justifyItems: 'center' }}>
       {l ? <LightBody l={l} /> : <p className="muted">This light is no longer configured.</p>}
@@ -291,7 +292,7 @@ function ColourWheel({ hs, disabled, onPick }: { hs: Hs; disabled: boolean; onPi
     if (!r) return;
     const dx = e.clientX - (r.left + r.width / 2);
     const dy = e.clientY - (r.top + r.height / 2);
-    const hue = Math.round(((Math.atan2(-dy, dx) * 180) / Math.PI + 360) % 360);
+    const hue = Math.round((Math.atan2(-dy, dx) * 180) / Math.PI + 360) % 360;
     const sat = Math.round(Math.min(1, Math.hypot(dx, dy) / (r.width / 2)) * 100);
     onPick({ hue, sat });
   };
