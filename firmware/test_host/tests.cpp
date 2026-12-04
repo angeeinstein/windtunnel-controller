@@ -797,10 +797,17 @@ static void test_config_i2c() {
   CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"},"params":{"filter":3}})").errors, "x", "params.filter"));
   CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"},"params":{"rate_hz":51}})").errors, "x", "params.rate_hz"));
   CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"},"params":{"address":118.5}})").errors, "x", "params.address"));
-  // AS5600: at most 1000 readings a second
-  CHECK(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":200,"avg":5,"zero_deg":-123.4,"invert":true}})").ok());
-  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":200,"avg":6}})").errors, "x",
-                  "params.avg", "at most 1000 readings per second"));
+  // AS5600: one sample at most 2 ms of the polling task, all of them at most a tenth of it
+  CHECK(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":100,"avg":5,"zero_deg":-123.4,"invert":true}})").ok());
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":15,"avg":64}})").errors, "x",
+                  "params.avg", "lower avg or raise the bus clock"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"avg":4}})", 100000).errors, "x",
+                  "params.avg", "on a 100 kHz bus"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":200,"avg":8}})").errors, "x",
+                  "params.rate_hz", "the AS5600s together"));
+  CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"rate_hz":70,"avg":4}},)"
+                     R"({"id":"y","driver":"as5600","uses":{"bus":"b"},"params":{"address":64,"rate_hz":70,"avg":4}})").errors,
+                  "y", "params.rate_hz", "the AS5600s together"));
   CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"zero_deg":361}})").errors, "x", "params.zero_deg"));
 }
 
@@ -1166,12 +1173,17 @@ static void test_ads1115() {
   CHECK_EQ(kRates[data_rate(250, 64)], 860);
   for (int rate = 1; rate <= 250; ++rate)  // never slower at a higher rate
     CHECK(data_rate(rate, 1) >= data_rate(rate > 1 ? rate - 1 : 1, 1));
-  // The chip's time a component needs
-  CHECK(std::fabs(load(100, 1, 400000) - 100 * 2029e-6) < 1e-12);
-  CHECK(4 * load(100, 1, 400000) <= kMaxLoad);
-  CHECK(5 * load(100, 1, 400000) > kMaxLoad);
-  CHECK(4 * load(100, 1, 100000) > kMaxLoad);
-  CHECK(load(10, 1, 400000) < 0.1);
+  // The chip's time an input needs
+  CHECK(std::fabs(load(100, 1, 100, 400000) - 100 * 2029e-6) < 1e-12);
+  CHECK(4 * load(100, 1, 100, 400000) <= kMaxLoad);
+  CHECK(5 * load(100, 1, 100, 400000) > kMaxLoad);
+  CHECK(4 * load(100, 1, 100, 100000) > kMaxLoad);
+  CHECK(load(10, 1, 10, 400000) < 0.1);
+  // A slow input beside a fast one converts at the fast one's pace: it never
+  // holds the chip longer than an eighth of the fast one's period
+  CHECK_EQ(kRates[data_rate(100, 1)], 860);
+  CHECK(wait_us(data_rate(100, 1)) <= 1000000 / 8 / 100 || data_rate(100, 1) == kRateCount - 1);
+  CHECK(load(1, 1, 100, 400000) < load(1, 1, 1, 400000));
 }
 
 // BMP280 datasheet 3.12 example (the BME280 uses the same temperature and

@@ -1,7 +1,6 @@
 #include "catalog.hpp"
 
 #include "actuator.hpp"
-#include "as5600.hpp"
 #include "config.hpp"
 #include "json_fmt.hpp"
 #include "sha256.hpp"
@@ -110,15 +109,6 @@ void check_hx711(const ComponentConfig& c, const board::Chip& chip, std::vector<
                             "disconnected; fit a 10 kOhm pull-up from DOUT to 3.3 V or use another pin"});
 }
 
-void check_as5600(const ComponentConfig& c, const board::Chip&, std::vector<Issue>& errors, std::vector<Issue>&) {
-  // Its readings are taken back to back on the task that polls every I2C
-  // sensor; more would hold up the others.
-  if (c.params.integer("rate_hz") * c.params.integer("avg") > as5600::kMaxReadsPerS)
-    errors.push_back({c.id, "params.avg",
-                      "rate_hz times avg must be at most " + std::to_string(as5600::kMaxReadsPerS) +
-                          " readings per second; lower rate_hz or avg"});
-}
-
 std::vector<DriverSpec> build() {
   std::vector<DriverSpec> v;
 
@@ -188,7 +178,6 @@ std::vector<DriverSpec> build() {
                 p_bool("invert", false, "Count the other way round"),
                 p_int("avg", 1, 64, 1, "Average N readings per sample")};
     d.channels = {{"angle", false, "deg", 50}, {"raw", false, "deg", 50}};
-    d.check = check_as5600;
     v.push_back(d);
   }
   {

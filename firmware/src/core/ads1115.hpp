@@ -76,23 +76,24 @@ inline int64_t transfers_us(uint32_t bus_hz) { return int64_t(140) * 1000000 / i
 // One conversion in all.
 inline int64_t conversion_us(int dr, uint32_t bus_hz) { return wait_us(dr) + transfers_us(bus_hz); }
 
-// The data rate (index into kRates) a component runs at: the slowest, so the
-// least noisy, at which the `avg` conversions of one sample take at most an
-// eighth of the sample period, so that inputs at all eight `input` settings
-// fit on one chip side by side. When even the fastest takes longer, the
-// fastest (the chip's load tells whether it still fits). It depends on the
-// component's own settings only: adding an input to a chip does not change
-// how the others measure.
-inline int data_rate(int rate_hz, int avg) {
-  int64_t budget = 1000000 / 8 / rate_hz;
+// The data rate (index into kRates) an input runs at: the slowest, so the
+// least noisy, at which its `avg` conversions take at most an eighth of the
+// shortest sample period on its chip (`fastest_hz`: the highest rate_hz of
+// the chip's inputs), so that inputs at all eight `input` settings fit side
+// by side and none holds the chip longer than a faster one can wait. When
+// even the fastest takes longer, the fastest (the chip's load tells whether
+// it still fits). A faster input added to a chip makes the others convert
+// faster too.
+inline int data_rate(int fastest_hz, int avg) {
+  int64_t budget = 1000000 / 8 / fastest_hz;
   for (int dr = 0; dr < kRateCount; ++dr)
     if (avg * wait_us(dr) <= budget) return dr;
   return kRateCount - 1;
 }
 
-// Share of a chip's time one component needs (1.0 = all of it).
-inline double load(int rate_hz, int avg, uint32_t bus_hz) {
-  return double(rate_hz) * avg * double(conversion_us(data_rate(rate_hz, avg), bus_hz)) / 1e6;
+// Share of a chip's time one input needs (1.0 = all of it).
+inline double load(int rate_hz, int avg, int fastest_hz, uint32_t bus_hz) {
+  return double(rate_hz) * avg * double(conversion_us(data_rate(fastest_hz, avg), bus_hz)) / 1e6;
 }
 
 }  // namespace wt::ads1115

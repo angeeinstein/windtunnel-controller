@@ -11,10 +11,19 @@ namespace wt::as5600 {
 constexpr uint8_t kRegStatus = 0x0B;
 constexpr uint8_t kRegRawAngle = 0x0C;  // 2 bytes, 12 bit
 
-// Most readings per second (rate_hz x avg) of one component: they are taken
-// back to back on the task that polls every I2C sensor (at 100 kHz about
-// 0.6 ms each), and more would hold up the others.
-constexpr int kMaxReadsPerS = 1000;
+// The readings of one sample (the status, then `avg` angles) are taken back
+// to back on the task that polls every I2C sensor, so they must leave it time
+// for the others (an SDP8xx at 100 Hz measures the airspeed there).
+// One read: the address and register written, the address and two bytes read
+// (about 40 clock cycles), plus 60 us of driver work.
+inline int64_t read_us(uint32_t bus_hz) { return int64_t(40) * 1000000 / int64_t(bus_hz) + 60; }
+// One sample in all.
+inline int64_t sample_us(int avg, uint32_t bus_hz) { return (avg + 1) * read_us(bus_hz); }
+// The longest one sample may take: a 100 Hz sensor on the same task waits at
+// most this long for its turn.
+constexpr int64_t kMaxSampleUs = 2000;
+// The share of the polling task all AS5600s of a node may take together.
+constexpr double kMaxShare = 0.1;
 
 // STATUS: MD magnet detected, ML too weak (AGC at its highest gain), MH too
 // strong (AGC at its lowest).

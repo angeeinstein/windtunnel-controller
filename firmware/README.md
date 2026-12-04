@@ -775,8 +775,10 @@ Driver behaviour:
   other, so they never interleave; it holds the chip, not the bus, and other
   devices on the bus are read in the meantime. An esp_timer ends each wait.
   Each input converts at the slowest data rate (8–860 per second; slower is
-  less noisy) at which its `avg` conversions take at most an eighth of its
-  sample period, or at 860; the node refuses a config whose inputs on one
+  less noisy) at which its `avg` conversions take at most an eighth of the
+  shortest sample period on its chip, or at 860: a slow input beside a fast
+  one converts as quickly, so it never holds the chip longer than the fast
+  one can wait (its `data_rate` in the component's state). The node refuses a config whose inputs on one
   chip together need more than 90 % of the chip's time (each conversion
   counted with its wait, 10 % for a slow chip clock, and its three transfers
   at the bus clock). At 400 kHz that is four inputs at 100 Hz, or eight at
@@ -796,8 +798,10 @@ Driver behaviour:
   state has `"note": "BMP280: no humidity sensor"`; any other chip is an
   error.
 * **as5600**: reads the magnet status, then `avg` raw angles back to back
-  (at most 1000 readings per second, `rate_hz` × `avg`, since they hold up
-  the other polled sensors), averaged across the 0/360 wrap (359° and 1°
+  (they hold up the other polled sensors, an SDP8xx at 100 Hz among them:
+  one sample may take at most 2 ms at the bus clock, so `avg` up to 3 at
+  100 kHz or 11 at 400 kHz, and all AS5600s of a node together at most a
+  tenth of the polling time), averaged across the 0/360 wrap (359° and 1°
   average to 0°), stamped at their middle. `raw` = the sensor's own reading,
   0–360°; `angle` = (`raw` − `zero_deg`) × (−1 with `invert`), wrapped into
   −180…180°. No magnet gives `null` with `st` 3; a field too weak or too

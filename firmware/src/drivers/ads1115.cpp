@@ -61,6 +61,7 @@ class Chip {
 
   void add(Ads1115* in);
   void remove(Ads1115* in);
+  void rerate();
   // Starts sampling `in`. Reports a chip that does not answer at once.
   Status start(Ads1115* in);
 
@@ -102,9 +103,10 @@ class Ads1115 : public Driver {
     int rate = cfg.params.integer("rate_hz");
     avg_ = cfg.params.integer("avg");
     range_v_ = cfg.params.num("range_v");
-    dr_ = ads1115::data_rate(rate, avg_);
-    word_ = ads1115::config_word(ads1115::mux_bits(cfg.params.str("input")), ads1115::pga_bits(range_v_), dr_);
-    period_us_ = 1000000 / rate;
+    rate_hz_ = rate;
+    mux_ = ads1115::mux_bits(cfg.params.str("input"));
+    pga_ = ads1115::pga_bits(range_v_);
+    period_us_ = 1000000 / rate;  // its data rate and config word: Chip::add
     Status s;
     chip_ = Chip::acquire(*bus, uint16_t(cfg.params.integer("address")), &s);
     if (!chip_) return s;
@@ -136,8 +138,10 @@ class Ads1115 : public Driver {
 
   Chip* chip_ = nullptr;
   SampleRing* mv_ = nullptr;
-  uint16_t word_ = 0;  // config word that starts one conversion of this input
-  int dr_ = 0;         // data rate, index into ads1115::kRates
+  uint16_t word_ = 0;  // config word that starts one conversion of this input (chip's lock)
+  int dr_ = 0;         // data rate, index into ads1115::kRates (chip's lock)
+  int rate_hz_ = 10;
+  uint16_t mux_ = 0, pga_ = 0;
   int avg_ = 1;
   double range_v_ = 4.096;
   int64_t period_us_ = 100000;
@@ -198,13 +202,27 @@ void Chip::release() {
 void Chip::add(Ads1115* in) {
   xSemaphoreTake(mu_, portMAX_DELAY);
   inputs_.push_back(in);
+  rerate();
   xSemaphoreGive(mu_);
 }
 
 void Chip::remove(Ads1115* in) {
   xSemaphoreTake(mu_, portMAX_DELAY);  // waits for a sample in progress (well under a second)
   inputs_.erase(std::find(inputs_.begin(), inputs_.end(), in));
+  rerate();
   xSemaphoreGive(mu_);
+}
+
+// Every input's data rate follows the chip's fastest input (ads1115.hpp
+// data_rate), so a slow input never holds the chip longer than a fast one can
+// wait. With the chip's lock held.
+void Chip::rerate() {
+  int fastest = 1;
+  for (Ads1115* in : inputs_) fastest = std::max(fastest, in->rate_hz_);
+  for (Ads1115* in : inputs_) {
+    in->dr_ = ads1115::data_rate(fastest, in->avg_);
+    in->word_ = ads1115::config_word(in->mux_, in->pga_, in->dr_);
+  }
 }
 
 Status Chip::start(Ads1115* in) {
