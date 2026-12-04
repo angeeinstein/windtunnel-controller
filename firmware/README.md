@@ -774,11 +774,14 @@ Driver behaviour:
   (`acq_ads_<address>`) runs all conversions of its inputs one after the
   other, so they never interleave; it holds the chip, not the bus, and other
   devices on the bus are read in the meantime. An esp_timer ends each wait.
-  Each input converts at the slowest data rate (8–860 per second; slower is
-  less noisy) at which its `avg` conversions take at most an eighth of the
-  shortest sample period on its chip, or at 860: a slow input beside a fast
-  one converts as quickly, so it never holds the chip longer than the fast
-  one can wait (its `data_rate` in the component's state). The node refuses a config whose inputs on one
+  The task interleaves the conversions of the inputs one by one: of the
+  samples due, the one that must be done soonest converts next, so a fast
+  input never waits for all the `avg` conversions of a slow one. Each input
+  converts at the slowest data rate (8–860 per second; slower is less noisy)
+  at which its `avg` conversions take at most an eighth of its own sample
+  period and one conversion at most an eighth of the shortest sample period
+  on its chip, or at 860 (its `data_rate` in the component's state). The node
+  refuses a config whose inputs on one
   chip together need more than 90 % of the chip's time (each conversion
   counted with its wait, 10 % for a slow chip clock, and its three transfers
   at the bus clock). At 400 kHz that is four inputs at 100 Hz, or eight at

@@ -1165,24 +1165,25 @@ static void test_ads1115() {
   CHECK_EQ(transfers_us(400000), int64_t(350 + 150));
   CHECK_EQ(transfers_us(100000), int64_t(1400 + 150));
   // Data rate: the slowest whose conversions take at most an eighth of a sample period
-  CHECK_EQ(kRates[data_rate(10, 1)], 128);  // 8.8 ms of 12.5 ms
-  CHECK_EQ(kRates[data_rate(1, 1)], 16);    // 8 per second take 137.75 ms, more than 125 ms
-  CHECK_EQ(kRates[data_rate(10, 4)], 475);
-  CHECK_EQ(kRates[data_rate(1, 64)], 860);
-  CHECK_EQ(kRates[data_rate(100, 1)], 860);  // nothing fits an eighth: the fastest
-  CHECK_EQ(kRates[data_rate(250, 64)], 860);
+  CHECK_EQ(kRates[data_rate(10, 1, 10)], 128);  // 8.8 ms of 12.5 ms
+  CHECK_EQ(kRates[data_rate(1, 1, 1)], 16);    // 8 per second take 137.75 ms, more than 125 ms
+  CHECK_EQ(kRates[data_rate(10, 4, 10)], 475);
+  CHECK_EQ(kRates[data_rate(1, 64, 1)], 860);
+  CHECK_EQ(kRates[data_rate(100, 1, 100)], 860);  // nothing fits an eighth: the fastest
+  CHECK_EQ(kRates[data_rate(250, 64, 250)], 860);
   for (int rate = 1; rate <= 250; ++rate)  // never slower at a higher rate
-    CHECK(data_rate(rate, 1) >= data_rate(rate > 1 ? rate - 1 : 1, 1));
+    CHECK(data_rate(rate, 1, rate) >= data_rate(rate > 1 ? rate - 1 : 1, 1, rate > 1 ? rate - 1 : 1));
   // The chip's time an input needs
   CHECK(std::fabs(load(100, 1, 100, 400000) - 100 * 2029e-6) < 1e-12);
   CHECK(4 * load(100, 1, 100, 400000) <= kMaxLoad);
   CHECK(5 * load(100, 1, 100, 400000) > kMaxLoad);
   CHECK(4 * load(100, 1, 100, 100000) > kMaxLoad);
   CHECK(load(10, 1, 10, 400000) < 0.1);
-  // A slow input beside a fast one converts at the fast one's pace: it never
-  // holds the chip longer than an eighth of the fast one's period
-  CHECK_EQ(kRates[data_rate(100, 1)], 860);
-  CHECK(wait_us(data_rate(100, 1)) <= 1000000 / 8 / 100 || data_rate(100, 1) == kRateCount - 1);
+  // A slow input beside a fast one: each of its conversions is short enough
+  // for the fast one to wait (the chip's task interleaves them one by one)
+  CHECK_EQ(kRates[data_rate(1, 1, 1)], 16);
+  CHECK_EQ(kRates[data_rate(1, 1, 10)], 128);   // one conversion within 12.5 ms
+  CHECK_EQ(kRates[data_rate(1, 64, 250)], 860); // nothing fits 0.5 ms: the fastest
   CHECK(load(1, 1, 100, 400000) < load(1, 1, 1, 400000));
 }
 

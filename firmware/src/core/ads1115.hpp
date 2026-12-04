@@ -77,23 +77,25 @@ inline int64_t transfers_us(uint32_t bus_hz) { return int64_t(140) * 1000000 / i
 inline int64_t conversion_us(int dr, uint32_t bus_hz) { return wait_us(dr) + transfers_us(bus_hz); }
 
 // The data rate (index into kRates) an input runs at: the slowest, so the
-// least noisy, at which its `avg` conversions take at most an eighth of the
-// shortest sample period on its chip (`fastest_hz`: the highest rate_hz of
-// the chip's inputs), so that inputs at all eight `input` settings fit side
-// by side and none holds the chip longer than a faster one can wait. When
-// even the fastest takes longer, the fastest (the chip's load tells whether
-// it still fits). A faster input added to a chip makes the others convert
-// faster too.
-inline int data_rate(int fastest_hz, int avg) {
-  int64_t budget = 1000000 / 8 / fastest_hz;
+// least noisy, at which its `avg` conversions take at most an eighth of its
+// own sample period (so that inputs at all eight `input` settings fit on one
+// chip side by side), and one conversion at most an eighth of the shortest
+// sample period on the chip (`fastest_hz`: the highest rate_hz of its
+// inputs). The chip's task interleaves the conversions of its inputs one by
+// one (drivers/ads1115.cpp), so a fast input never waits longer than one
+// conversion of a slow one. When even the fastest rate takes longer, the
+// fastest (the chip's load tells whether it still fits).
+inline int data_rate(int rate_hz, int avg, int fastest_hz) {
+  int64_t own = 1000000 / 8 / rate_hz;
+  int64_t others = 1000000 / 8 / fastest_hz;
   for (int dr = 0; dr < kRateCount; ++dr)
-    if (avg * wait_us(dr) <= budget) return dr;
+    if (avg * wait_us(dr) <= own && wait_us(dr) <= others) return dr;
   return kRateCount - 1;
 }
 
 // Share of a chip's time one input needs (1.0 = all of it).
 inline double load(int rate_hz, int avg, int fastest_hz, uint32_t bus_hz) {
-  return double(rate_hz) * avg * double(conversion_us(data_rate(fastest_hz, avg), bus_hz)) / 1e6;
+  return double(rate_hz) * avg * double(conversion_us(data_rate(rate_hz, avg, fastest_hz), bus_hz)) / 1e6;
 }
 
 }  // namespace wt::ads1115

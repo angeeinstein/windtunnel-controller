@@ -71,7 +71,7 @@ class Chip {
   static void timer_cb(void* arg);
   void run();
   void wait_until(int64_t mono_us);
-  void sample(Ads1115& in);
+  void step(Ads1115& in);
   bool convert(const Ads1115& in, int16_t* raw, int64_t* started, I2cFailure* f);
   bool read_reg(uint8_t reg, uint16_t* v);
   I2cFailure failure(uint8_t st, const char* fmt);
@@ -146,6 +146,11 @@ class Ads1115 : public Driver {
   double range_v_ = 4.096;
   int64_t period_us_ = 100000;
   int64_t next_due_ = 0;  // mono time of the next sample (chip's lock)
+  // The sample under way (chip's lock): conversions so far, their sum, the
+  // sum of their middles (mono time), and whether one hit the end of the scale.
+  int acc_n_ = 0;
+  int64_t acc_sum_ = 0, acc_mid_ = 0;
+  bool acc_sat_ = false;
   bool active_ = false;   // started (chip's lock)
 };
 
@@ -213,14 +218,14 @@ void Chip::remove(Ads1115* in) {
   xSemaphoreGive(mu_);
 }
 
-// Every input's data rate follows the chip's fastest input (ads1115.hpp
-// data_rate), so a slow input never holds the chip longer than a fast one can
-// wait. With the chip's lock held.
+// Every input's data rate also depends on the chip's fastest input
+// (ads1115.hpp data_rate): one conversion of a slow input must be short
+// enough for a fast one to wait. With the chip's lock held.
 void Chip::rerate() {
   int fastest = 1;
   for (Ads1115* in : inputs_) fastest = std::max(fastest, in->rate_hz_);
   for (Ads1115* in : inputs_) {
-    in->dr_ = ads1115::data_rate(fastest, in->avg_);
+    in->dr_ = ads1115::data_rate(in->rate_hz_, in->avg_, fastest);
     in->word_ = ads1115::config_word(in->mux_, in->pga_, in->dr_);
   }
 }
@@ -228,6 +233,9 @@ void Chip::rerate() {
 Status Chip::start(Ads1115* in) {
   xSemaphoreTake(mu_, portMAX_DELAY);
   in->next_due_ = clock::mono_us();
+  in->acc_n_ = 0;
+  in->acc_sum_ = in->acc_mid_ = 0;
+  in->acc_sat_ = false;
   in->active_ = true;
   Status s;
   if (retry_.waiting(clock::mono_us())) {  // already failing
@@ -284,20 +292,23 @@ void Chip::run() {
     esp_task_wdt_reset();
     int64_t wait_us = 100000;
     xSemaphoreTake(mu_, portMAX_DELAY);
-    Ads1115* due = nullptr;
-    for (Ads1115* in : inputs_)
-      if (in->active_ && (!due || in->next_due_ < due->next_due_)) due = in;
-    if (due) {
-      int64_t now = clock::mono_us();
-      if (due->next_due_ <= now) {
-        sample(*due);
-        due->next_due_ += due->period_us_;
-        int64_t after = clock::mono_us();
-        if (due->next_due_ <= after) due->next_due_ = after + due->period_us_;  // fell behind: skip
-        wait_us = 0;
+    // One conversion at a time, interleaved: of the inputs whose sample is
+    // due (or under way), the one whose sample must be done soonest (due +
+    // its period) converts next, so a fast input never waits for all the
+    // `avg` conversions of a slow one.
+    int64_t now = clock::mono_us();
+    Ads1115* next = nullptr;
+    for (Ads1115* in : inputs_) {
+      if (!in->active_) continue;
+      if (in->next_due_ <= now) {
+        if (!next || in->next_due_ + in->period_us_ < next->next_due_ + next->period_us_) next = in;
       } else {
-        wait_us = std::min(wait_us, due->next_due_ - now);
+        wait_us = std::min(wait_us, in->next_due_ - now);
       }
+    }
+    if (next) {
+      step(*next);
+      wait_us = 0;
     }
     xSemaphoreGive(mu_);
     // The wait ends early when an input starts or the chip is released.
@@ -307,36 +318,43 @@ void Chip::run() {
   xSemaphoreGive(exited_);
 }
 
-// One sample of `in`: the mean of its `avg` conversions, stamped at the middle
-// of their measuring times.
-void Chip::sample(Ads1115& in) {
+// One conversion of `in`'s sample. After its `avg` conversions the sample is
+// their mean, stamped at the middle of their measuring times, and the next
+// one is due a period later. With the chip's lock held.
+void Chip::step(Ads1115& in) {
+  auto done = [&in](const Sample& s) {
+    in.on_sample(s);
+    in.acc_n_ = 0;
+    in.acc_sum_ = in.acc_mid_ = 0;
+    in.acc_sat_ = false;
+    in.next_due_ += in.period_us_;
+    int64_t after = clock::mono_us();
+    if (in.next_due_ <= after) in.next_due_ = after + in.period_us_;  // fell behind: skip
+  };
   if (retry_.waiting(clock::mono_us())) {  // failing: the chip is tried once a second
-    in.on_sample(Sample::invalid(clock::unix_us(), retry_.st()));
     in.on_error(err_);
+    done(Sample::invalid(clock::unix_us(), retry_.st()));
     return;
   }
-  int64_t sum = 0, mid_sum = 0;
-  bool saturated = false;
-  for (int i = 0; i < in.avg_; ++i) {
-    int16_t raw = 0;
-    int64_t started = 0;
-    I2cFailure f;
-    if (!convert(in, &raw, &started, &f)) {
-      in.on_sample(Sample::invalid(clock::unix_us(), f.st));
-      note_failure(in, f);
-      return;
-    }
-    sum += raw;
-    mid_sum += started + ads1115::nominal_us(in.dr_) / 2;
-    saturated = saturated || ads1115::saturated(raw);
+  int16_t raw = 0;
+  int64_t started = 0;
+  I2cFailure f;
+  if (!convert(in, &raw, &started, &f)) {
+    note_failure(in, f);
+    done(Sample::invalid(clock::unix_us(), f.st));
+    return;
   }
   retry_.succeeded();
+  in.acc_sum_ += raw;
+  in.acc_mid_ += started + ads1115::nominal_us(in.dr_) / 2;
+  in.acc_sat_ = in.acc_sat_ || ads1115::saturated(raw);
+  if (++in.acc_n_ < in.avg_) return;
   in.on_ok();
   // The middle is found on the monotonic clock and only then turned into
   // Unix time (the clock may be set meanwhile).
-  int64_t ts = clock::unix_us() - (clock::mono_us() - mid_sum / in.avg_);
-  float mv = ads1115::to_mv(double(sum) / in.avg_, in.range_v_);
-  in.on_sample({ts, mv, saturated ? uint8_t(kStSaturated) : uint8_t(kStOk)});
+  int64_t ts = clock::unix_us() - (clock::mono_us() - in.acc_mid_ / in.avg_);
+  float mv = ads1115::to_mv(double(in.acc_sum_) / in.avg_, in.range_v_);
+  done({ts, mv, in.acc_sat_ ? uint8_t(kStSaturated) : uint8_t(kStOk)});
 }
 
 void Chip::note_failure(Ads1115& in, const I2cFailure& f) {
