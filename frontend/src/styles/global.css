@@ -179,6 +179,8 @@ table.t td.r,table.t th.r{text-align:right}
 .note.warn{background:var(--warn-soft)} .note.crit{background:var(--crit-soft)} .note.ok{background:var(--ok-soft)}
 .bar{height:10px;border-radius:5px;background:var(--panel-2);border:1px solid var(--line);overflow:hidden}
 .bar>i{display:block;height:100%;background:var(--accent);width:0;transition:width .2s}
+.logbox{position:relative}
+.logbox .logcopy{position:absolute;top:6px;right:18px;opacity:.85}
 .log{font-family:var(--f-mono);font-size:13px;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;height:220px;overflow:auto;white-space:pre-wrap}
 
 /* ---------- tunnel view ---------- */

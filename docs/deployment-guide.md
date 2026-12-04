@@ -194,8 +194,9 @@ point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
    System → *Node network* shows the Wi-Fi and server the nodes get; the tunnel network
    and the internet uplink only exist on the Pi, so there is nothing to set there.
 
-Time: the container serves network time to the nodes with chrony, which in a container
-leaves the clock alone (`-x`, the host keeps it right) and still answers the nodes; the
+Time: the container serves network time to the nodes with chrony, which the installer runs
+with `-x` in a container: it leaves the clock alone (the host keeps it right) and still
+answers the nodes; the
 Nodes screen shows *synced* about a minute after a node connects. Nodes flashed this way
 look for your Wi-Fi: on the tunnel, flash them once more from the Pi (about 2 minutes each),
 so they join its access point.

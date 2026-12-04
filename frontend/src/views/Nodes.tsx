@@ -10,6 +10,7 @@ import { useLive } from '../store/live';
 import { ConsoleWatch, diagnosis, type StepState } from '../lib/nodeconsole';
 import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard } from '../lib/webflash';
 import { adminAction, confirmDialog, requireAdmin } from '../ui/dialogs';
+import { LogBox } from '../ui/LogBox';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
@@ -337,10 +338,11 @@ function openOta(list: NodeSummary[], info: NodesResponse): void {
 function JobLog({ job }: { job: Job | null }) {
   if (!job) return null;
   return (
-    <div className="log" style={{ height: 140 }} data-testid="job-log">
-      {job.log.join('\n')}
-      {job.state === 'failed' && job.error && !job.log.some((l) => l.includes(job.error!)) ? `\nError: ${job.error}` : ''}
-    </div>
+    <LogBox
+      height={140}
+      testId="job-log"
+      text={`${job.log.join('\n')}${job.state === 'failed' && job.error && !job.log.some((l) => l.includes(job.error!)) ? `\nError: ${job.error}` : ''}`}
+    />
   );
 }
 
@@ -957,9 +959,7 @@ function JoinWatch({ source, online, onDevice }: { source: ConsoleSource; online
         <summary className="muted" style={{ fontSize: 14 }}>
           The node&apos;s console ({watch.lines.length} lines{reading ? '' : ', no longer read'})
         </summary>
-        <div className="log" style={{ height: 160 }} data-testid="node-console">
-          {watch.lines.join('\n')}
-        </div>
+        <LogBox height={160} testId="node-console" text={watch.lines.join('\n')} />
       </details>
       {source ? (
         <button
@@ -1152,10 +1152,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
                 <div className="bar">
                   <i style={{ width: `${local?.pct ?? 0}%` }} />
                 </div>
-                <div className="log" style={{ height: 140 }} data-testid="job-log">
-                  {(local?.lines ?? []).join('\n')}
-                  {local?.error ? `\nError: ${local.error}` : ''}
-                </div>
+                <LogBox height={140} testId="job-log" text={`${(local?.lines ?? []).join('\n')}${local?.error ? `\nError: ${local.error}` : ''}`} />
               </>
             )}
             {(where === 'pi' ? job?.state : local?.state) === 'failed' ? (

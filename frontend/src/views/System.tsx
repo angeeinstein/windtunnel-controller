@@ -1,6 +1,6 @@
 /* System screen (mockup WT.views.system): software update with job log, tunnel network and
    internet uplink, display settings, time, admin lock / PIN, restart and shutdown. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Display, Job, NetworkInfo, SystemInfo, UpdateInfo } from '../api/models';
 import { uplinkName } from '../ui/uplink';
@@ -9,6 +9,7 @@ import { chipName } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { newestJob, setLive, useLive } from '../store/live';
 import { adminAction, changePin, confirmDialog, infoDialog, lockAdmin, requireAdmin } from '../ui/dialogs';
+import { LogBox } from '../ui/LogBox';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
@@ -84,7 +85,6 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
     }
   });
   const upd = checked ?? flagUpdate ?? sys?.update ?? null;
-  const logRef = useRef<HTMLDivElement>(null);
 
   // the event carries the last 20 lines; fetch the whole log when the job ends
   useEffect(() => {
@@ -98,9 +98,6 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
       .catch(() => undefined);
     reload();
   }, [job?.state, job?.id, job, reload]);
-  useEffect(() => {
-    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  });
 
   const check = () =>
     adminAction(async () => {
@@ -307,10 +304,10 @@ function UpdatePanel({ sys, reload }: { sys: SystemInfo | null; reload: () => vo
         </div>
         {job ? (
           <>
-            <div className="log" ref={logRef} data-testid="job-log">
-              {`$ ${job.title}\n${log.join('\n')}`}
-              {job.state === 'done' ? '\n✓ Finished' : job.state === 'failed' ? `\n✗ ${job.error ?? 'Failed'}` : ''}
-            </div>
+            <LogBox
+              testId="job-log"
+              text={`$ ${job.title}\n${log.join('\n')}${job.state === 'done' ? '\n✓ Finished' : job.state === 'failed' ? `\n✗ ${job.error ?? 'Failed'}` : ''}`}
+            />
           </>
         ) : null}
       </div>
