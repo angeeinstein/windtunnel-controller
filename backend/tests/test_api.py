@@ -1555,10 +1555,15 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
     outs = {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}
     assert outs["aoa.aoa.angle"]["kind"] == "angle" and (outs["aoa.aoa.angle"]["min"], outs["aoa.aoa.angle"]["max"]) == (-15, 25)
     assert outs["aoa.light.state"]["kind"] == "switch" and outs["aoa.light.state"]["value"] is None
-    r = client.put("/api/outputs/aoa.aoa.angle", json={"value": 30})
+    def put(values):
+        return client.put("/api/outputs", json={"values": values})
+
+    r = put({"aoa.aoa.angle": 30})
     assert r.status_code == 400 and r.json()["error"]["code"] == "out_of_range"
-    assert client.put("/api/outputs/aoa.light.state", json={"value": 1}).json()["value"] == 1
-    assert client.put("/api/outputs/nope.x.y", json={"value": 1}).status_code == 404
+    assert put({"aoa.light.state": 1}).json()["outputs"][0]["value"] == 1
+    assert put({"nope.x.y": 1}).status_code == 404
+    # All are checked before any is set: one refused value sets none of them.
+    assert put({"aoa.light.state": 0, "aoa.aoa.angle": 30}).status_code == 400 and c.outputs.values["aoa.light.state"] == 1
     _t.sleep(1.2)  # repeated every half second, so the node's lease (1 s) does not run out
     assert len([m for m in sent if m == {"t": "set", "v": {"light.state": 1.0}}]) >= 2, sent
     # The AoA: only a servo can move it, chosen with the PIN; then setting the AoA moves it.
@@ -1572,7 +1577,7 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
     assert c.outputs.values["aoa.aoa.angle"] == 7.5
     assert {"t": "set", "v": {"aoa.angle": 7.5, "light.state": 1.0}} in sent
     # The servo set directly (its node card): the recorded AoA follows it.
-    assert client.put("/api/outputs/aoa.aoa.angle", json={"value": 12}).status_code == 200
+    assert put({"aoa.aoa.angle": 12}).status_code == 200
     assert client.get("/api/state").json()["constants"]["aoa"] == 12
     # Repeated within the node's lease: a third of a 300 ms failsafe timeout.
     assert c.outputs._repeat_s("wt-out") == 0.5

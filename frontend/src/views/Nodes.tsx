@@ -12,7 +12,7 @@ import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard }
 import { adminAction, confirmDialog, promptText, requireAdmin } from '../ui/dialogs';
 import { LogBox } from '../ui/LogBox';
 import { OutputControl } from '../ui/OutputControl';
-import { useOutputs } from '../lib/outputs';
+import { LIGHT_PARTS, useOutputs } from '../lib/outputs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
@@ -427,10 +427,10 @@ interface EditComp {
   failsafe?: Record<string, unknown>;
 }
 
-/** The node's outputs (D57) with their controls: a switch, a slider or an angle. */
+/** The node's outputs (D57, D58) with their controls: a switch, a slider, a light or an angle. */
 function NodeOutputs({ n }: { n: NodeSummary }) {
   const { outputs, roles } = useOutputs();
-  const mine = (outputs ?? []).filter((o) => o.node === n.device_id);
+  const mine = controlsOf((outputs ?? []).filter((o) => o.node === n.device_id));
   if (!mine.length) return null;
   return (
     <div className="outs">
@@ -628,10 +628,10 @@ function ConfigDialog({
                   <div className="ph">
                     <b className="mono">{c.id}</b>
                     <span className="sp" />
-                    <select aria-label="Driver" value={c.driver} onChange={(e) => changeDriver(i, e.target.value)} style={{ minHeight: 36 }}>
+                    <select aria-label="Driver" value={c.driver} onChange={(e) => changeDriver(i, e.target.value)} style={{ minHeight: 40, flex: '0 1 auto', minWidth: 0 }}>
                       {drivers.map((d) => (
                         <option key={d.driver} value={d.driver}>
-                          {d.driver}
+                          {d.driver} · {d.title}
                         </option>
                       ))}
                     </select>
@@ -704,19 +704,31 @@ function ConfigDialog({
                       />
                     ))}
                     {(desc?.channels ?? [])
-                      .filter((ch) => ch.dir === 'out')
-                      .map((ch) => (
-                        <label key={`dash-${ch.name}`} style={{ gridColumn: '1/-1', display: 'flex', gap: 8, alignItems: 'center', fontSize: 15 }}>
-                          <input
-                            type="checkbox"
-                            style={{ width: 20, height: 20 }}
-                            checked={onDash(outKey(c, ch.name))}
-                            onChange={(e) => setDash((d) => ({ ...d, [outKey(c, ch.name)]: e.target.checked }))}
-                          />{' '}
-                          Show on the Tunnel screen{desc && desc.channels.filter((x) => x.dir === 'out').length > 1 ? ` (${ch.name})` : ''}: a{' '}
-                          {c.driver === 'gpio_out' ? 'switch' : c.driver === 'pwm_out' ? 'slider' : 'control'} beside the values
-                        </label>
-                      ))}
+                      // RGB LEDs are one light on the screens: one choice for its three outputs
+                      .filter((ch) => ch.dir === 'out' && (c.driver !== 'rgb_led' || ch.name === LIGHT_PARTS[0]))
+                      .map((ch) => {
+                        const keys = c.driver === 'rgb_led' ? LIGHT_PARTS.map((x) => outKey(c, x)) : [outKey(c, ch.name)];
+                        const several = c.driver !== 'rgb_led' && !!desc && desc.channels.filter((x) => x.dir === 'out').length > 1;
+                        return (
+                          <label key={`dash-${ch.name}`} style={{ gridColumn: '1/-1', display: 'flex', gap: 8, alignItems: 'center', fontSize: 15 }}>
+                            <input
+                              type="checkbox"
+                              style={{ width: 20, height: 20 }}
+                              checked={onDash(keys[0])}
+                              onChange={(e) => setDash((d) => ({ ...d, ...Object.fromEntries(keys.map((k) => [k, e.target.checked])) }))}
+                            />{' '}
+                            Show on the Tunnel screen{several ? ` (${ch.name})` : ''}:{' '}
+                            {c.driver === 'gpio_out'
+                              ? 'a switch'
+                              : c.driver === 'pwm_out'
+                                ? 'a slider'
+                                : c.driver === 'rgb_led'
+                                  ? 'its brightness and colour'
+                                  : 'a control'}{' '}
+                            beside the values
+                          </label>
+                        );
+                      })}
                     {notes.length ? (
                       <div className="note warn" style={{ gridColumn: '1/-1', fontSize: 14 }}>
                         {notes.map((t) => (

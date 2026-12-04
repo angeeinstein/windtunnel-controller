@@ -401,7 +401,7 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     aoa_out = c.outputs.role("aoa") if "aoa" in values else None
     if aoa_out:  # the AoA has a servo (D57): once all else is checked it moves there; a refused angle is not stored
         try:
-            await c.outputs.set(aoa_out["key"], float(values["aoa"]))
+            await c.outputs.set({aoa_out["key"]: float(values["aoa"])})
         except OutputError as e:
             raise fail(400, e.code, e.message) from e
     before = dict(c.deriver.constants)
@@ -837,13 +837,13 @@ async def adopt(device_id: str, body: AdoptBody, c: Core = Depends(core)) -> dic
 # ---------------------------------------------------------------- outputs (D57)
 @router.get("/outputs")
 def outputs(c: Core = Depends(core)) -> dict:
-    """Every output on the adopted nodes: kind (switch, level, angle, value), limits, the value
+    """Every output on the adopted nodes: kind (switch, level, hue, sat, angle, value), limits, the value
     set here, the value the node drives (reported), its roles and whether the Tunnel screen shows it."""
     return {"outputs": c.outputs.entries(), "roles": dict(c.outputs.roles)}
 
 
-class OutputBody(Body):
-    value: float
+class OutputsBody(Body):
+    values: dict[str, float] = Field(max_length=16)  # key -> value; a light sends its hue and saturation together
 
 
 def _aoa_follows(c: Core, value: float) -> None:
@@ -855,15 +855,16 @@ def _aoa_follows(c: Core, value: float) -> None:
 
 
 # Without the PIN, like the fan: whoever runs the tunnel switches its lights and moves the model.
-@router.put("/outputs/{key}")
-async def set_output(key: str, body: OutputBody, c: Core = Depends(core)) -> dict:
+@router.put("/outputs")
+async def set_outputs(body: OutputsBody, c: Core = Depends(core)) -> dict:
     try:
-        res = await c.outputs.set(key, body.value)
+        res = await c.outputs.set(body.values)
     except OutputError as e:
         raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e
-    if c.outputs.roles.get("aoa") == key:
-        _aoa_follows(c, res["value"])
-    return res
+    aoa = next((e for e in res if c.outputs.roles.get("aoa") == e["key"]), None)
+    if aoa:
+        _aoa_follows(c, aoa["value"])
+    return {"outputs": res}
 
 
 class DashboardBody(Body):

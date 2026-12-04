@@ -1,6 +1,6 @@
-"""Outputs on the nodes (docs/spec/node-protocol.md, "Actuators and safety"; D57): a switch
-(`gpio_out`), a dimmable output (`pwm_out`, 0-100 %) or a servo angle (`servo_pwm`), set from the
-screens. The backend remembers each value (setting "outputs"), sends it at once and then every half
+"""Outputs on the nodes (docs/spec/node-protocol.md, "Actuators and safety"; D57, D58): a switch
+(`gpio_out`), a dimmable output (`pwm_out`, 0-100 %), a servo angle (`servo_pwm`) or the
+brightness, hue and saturation of RGB LEDs (`rgb_led`), set from the screens. The backend remembers each value (setting "outputs"), sends it at once and then every half
 second, so the node's lease (failsafe after 1 s without a setpoint) never runs out while the
 server is there, and sends it again when the node reconnects. Which output moves the model's angle
 of attack is chosen explicitly (setting "output_roles"), never guessed from a name; which ones
@@ -30,12 +30,19 @@ class OutputError(Exception):
         self.message = message
 
 
-def _kind(driver: str, unit: str) -> str:
-    """How the screens show it: a switch, a level in %, an angle, or a plain value."""
+# How the screens show each output, and its limits: a switch, a level in %, the hue (0-360°) or
+# saturation (%) of a light, an angle (limits from the servo's params), or a plain value.
+LIMITS = {"switch": (0.0, 1.0), "level": (0.0, 100.0), "hue": (0.0, 360.0), "sat": (0.0, 100.0)}
+UNITS = {"level": "%", "hue": "°", "sat": "%", "angle": "°"}
+
+
+def _kind(driver: str, channel: str, unit: str) -> str:
     if driver == "gpio_out":
         return "switch"
     if driver == "pwm_out":
         return "level"
+    if driver == "rgb_led":  # one light on the screens: brightness, colour (hue) and saturation
+        return {"level": "level", "hue": "hue", "sat": "sat"}.get(channel, "value")
     if unit in ("deg", "°"):
         return "angle"
     return "value"
@@ -68,15 +75,15 @@ class Outputs:
                     if ch.get("dir") != "out":
                         continue
                     key = f"{row['alias']}.{comp['id']}.{ch['name']}"
-                    kind = _kind(comp["driver"], ch.get("unit", ""))
-                    lo, hi = {"switch": (0.0, 1.0), "level": (0.0, 100.0)}.get(kind, (None, None))
+                    kind = _kind(comp["driver"], ch["name"], ch.get("unit", ""))
+                    lo, hi = LIMITS.get(kind, (None, None))
                     if kind == "angle":
                         lo, hi = params.get("min_deg"), params.get("max_deg")
                     now = self.store.current(f"{key}_cmd")
                     out.append({
                         "key": key, "node": did, "node_name": row["name"], "component": comp["id"],
                         "channel": ch["name"], "driver": comp["driver"], "kind": kind,
-                        "unit": "%" if kind == "level" else "°" if kind == "angle" else ch.get("unit", ""),
+                        "unit": UNITS.get(kind, ch.get("unit", "")),
                         "min": lo, "max": hi, "online": did in online,
                         "value": self.values.get(key),
                         "reported": now[1] if now else None,
@@ -97,23 +104,36 @@ class Outputs:
         return next((x for x in self.entries() if x["key"] == key), None) if key else None
 
     # --- setting ------------------------------------------------------------------------------
-    async def set(self, key: str, value: float) -> dict:
-        e = self._entry(key)
-        if not math.isfinite(value):
-            raise OutputError("invalid_value", "Enter a number.")
-        if e["kind"] == "switch":
-            value = 1.0 if value >= 0.5 else 0.0
-        lo, hi = e["min"], e["max"]
-        if lo is not None and hi is not None and not lo <= value <= hi:
-            unit = e["unit"]
-            raise OutputError("out_of_range", f"{e['component']} on {e['node_name']} goes from {lo:g}{unit} to {hi:g}{unit}.")
+    async def set(self, values: dict[str, float]) -> list[dict]:
+        """Sets several outputs at once (a light's hue and saturation from the colour wheel):
+        all are checked first, then each node gets one message. Returns their entries."""
+        if not values:
+            raise OutputError("invalid_value", "Nothing to set.")
+        entries = {e["key"]: e for e in self.entries()}
+        checked: dict[str, float] = {}
+        for key, value in values.items():
+            e = entries.get(key)
+            if not e:
+                raise OutputError("not_found", f"There is no output {key}.")
+            if not math.isfinite(value):
+                raise OutputError("invalid_value", "Enter a number.")
+            if e["kind"] == "switch":
+                value = 1.0 if value >= 0.5 else 0.0
+            elif e["kind"] == "hue":
+                value = value % 360.0  # round the colour circle: 360° and -10° are 0° and 350°
+            lo, hi = e["min"], e["max"]
+            if lo is not None and hi is not None and not lo <= value <= hi:
+                unit = e["unit"]
+                raise OutputError("out_of_range", f"{e['component']} on {e['node_name']} goes from {lo:g}{unit} to {hi:g}{unit}.")
+            checked[key] = value
         # Not in the event log (a slider sends several a second): the node records what it
-        # drives in the `<key>_cmd` channel.
-        self.values[key] = value
+        # drives in the `<key>_cmd` channels.
+        self.values.update(checked)
         self.db.set_setting("outputs", self.values)
-        await self._send(e["node"])
-        self.events("outputs.changed", {"key": key, "value": value})
-        return {**e, "value": value}
+        for did in dict.fromkeys(entries[k]["node"] for k in checked):
+            await self._send(did)
+        self.events("outputs.changed", {"values": checked})
+        return [{**entries[k], "value": v} for k, v in checked.items()]
 
     def set_dashboard(self, key: str, on: bool) -> None:
         """Whether the output has a control on the Tunnel screen (beside the value cards). Kept

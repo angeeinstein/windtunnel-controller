@@ -66,7 +66,7 @@ export function DataView() {
             {runs?.length ? (
               <select
                 aria-label="Show a run"
-                style={{ minHeight: 34, maxWidth: '100%', border: '1px solid var(--line)', borderRadius: 'var(--r-sm)', background: 'var(--panel-2)', padding: '0 10px', fontSize: 14 }}
+                style={{ minHeight: 34, padding: '0 10px', fontSize: 14 }}
                 value=""
                 onChange={(e) => {
                   const r = runs.find((x) => String(x.id) === e.target.value);
