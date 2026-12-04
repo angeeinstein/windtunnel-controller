@@ -89,6 +89,14 @@
           The Wi-Fi passphrase and the first admin PIN: ./windtunnel info
       tags: always
 
+    - name: Report network time that does not run for the nodes
+      ansible.builtin.debug:
+        msg: >-
+          chrony did not start here, so bench-test nodes get no network time and show
+          "not synced" (everything else works). Why: systemctl status chrony
+      when: base_chrony_restart is defined and base_chrony_restart is failed
+      tags: always
+
     - name: Report a pending restart
       ansible.builtin.debug:
         msg: >-

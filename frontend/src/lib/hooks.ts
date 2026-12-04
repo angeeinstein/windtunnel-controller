@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useLive } from '../store/live';
 
 /** Re-render every `ms` milliseconds; returns Date.now(). */
@@ -59,4 +59,38 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []): [T | nul
   }, [n, ...deps]);
   const reload = useCallback(() => setN((x) => x + 1), []);
   return [data, reload, err];
+}
+
+/** A log box that follows new lines while the reader is at its end, as terminals and CI logs do:
+    scrolled up, it stays where it is (to read or copy); scrolled back to the end, it follows
+    again. Pass what is shown (e.g. the number of lines) as `content`. */
+export function useFollowLog<T extends HTMLElement>(content: unknown): { ref: RefObject<T | null>; onScroll: () => void } {
+  const ref = useRef<T>(null);
+  const follow = useRef(true);
+  const onScroll = useCallback(() => {
+    const el = ref.current;
+    if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [content]);
+  return { ref, onScroll };
+}
+
+/** Copies text to the clipboard, also on http:// where the Clipboard API is missing. */
+export async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  try {
+    if (!document.execCommand('copy')) throw new Error('The browser did not copy.');
+  } finally {
+    area.remove();
+  }
 }

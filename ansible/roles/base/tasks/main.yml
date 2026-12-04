@@ -31,8 +31,7 @@
     state: present
 
 # chrony serves time to the nodes: on the access point, and in a demo that tries real nodes
-# (a bench test). A container cannot set its clock (it has the host's); Debian's chrony then
-# starts with -x by itself, which leaves the clock alone and still serves it to the nodes.
+# (a bench test). In a container it runs with -x (below): the clock is the host's.
 - name: Install chrony (time from the internet, served to the nodes)
   ansible.builtin.apt:
     name: chrony
@@ -106,6 +105,19 @@
     mode: "0644"
   notify: Restart chrony
   when: wt_profile == 'tunnel' or wt_demo_real_nodes | bool
+
+# A container cannot set the clock (the host owns it), and Debian's chronyd exits when it
+# tries. -x leaves the clock alone and still serves it to the nodes; -F 1 is Debian's default.
+- name: Let chrony serve time without setting the clock (in a container)
+  ansible.builtin.lineinfile:
+    path: /etc/default/chrony
+    regexp: '^DAEMON_OPTS='
+    line: DAEMON_OPTS="-F 1 -x"
+  notify: Restart chrony
+  when: >-
+    wt_profile != 'tunnel' and wt_demo_real_nodes | bool and not ansible_check_mode
+    and ansible_facts['virtualization_role'] == 'guest'
+    and ansible_facts['virtualization_type'] in ['lxc', 'container', 'docker', 'podman', 'systemd-nspawn', 'openvz']
 
 # Debian steps the clock only in chrony's first three updates. The Pi may run for hours on
 # the RTC (or a wrong clock if its battery is empty) before the uplink brings internet
