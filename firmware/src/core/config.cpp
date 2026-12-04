@@ -411,10 +411,14 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
   // LED PWM: one channel per servo_pwm and pwm_out, one timer per
   // frequency and resolution (drivers/ledc_shared.cpp hands them out alike).
   const board::Chip& chip = opt.chip;
-  int buses = 0, pwm_outputs = 0;
+  int buses = 0, pwm_outputs = 0, rgb_leds = 0;
+  bool led_pin_used = false;  // the status LED is then off and its RMT channel free
   std::set<std::pair<uint32_t, int>> pwm_timers;
   for (const auto& cc : cfg.components) {
     if (cc.driver == "i2c_bus") ++buses;
+    if (cc.driver == "rgb_led") ++rgb_leds;
+    for (const auto& p : cc.pins)
+      if (p.second == opt.status_led_gpio) led_pin_used = true;
     if (cc.driver == "servo_pwm") {
       ++pwm_outputs;
       pwm_timers.insert({kServoFreqHz, kServoBits});
@@ -445,6 +449,19 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
     errors.push_back({"", "components",
                       "at most " + std::to_string(chip.ledc_timers) + " different PWM frequencies are supported on the " +
                           chip.title + " (servo_pwm runs at " + std::to_string(kServoFreqHz) + " Hz)"});
+  // RMT: one sending channel per rgb_led, and one for the RGB status LED
+  // while no component uses its pin.
+  bool led_holds_rmt = opt.status_led_rmt && !led_pin_used;
+  int rmt_free = chip.rmt_tx_channels - (led_holds_rmt ? 1 : 0);
+  if (rgb_leds > rmt_free) {
+    std::string msg = "at most " + std::to_string(rmt_free) +
+                      (rmt_free == 1 ? " rgb_led component is" : " rgb_led components are") + " supported on the " +
+                      chip.title;
+    if (led_holds_rmt)
+      msg += " (it has " + std::to_string(chip.rmt_tx_channels) + " RMT channels, and the status LED on GPIO " +
+             std::to_string(opt.status_led_gpio) + " uses one; an rgb_led on that pin takes it over)";
+    errors.push_back({"", "components", msg});
+  }
   return r;
 }
 

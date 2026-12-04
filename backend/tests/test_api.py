@@ -1531,6 +1531,38 @@ def test_https_that_cannot_start_leaves_http_running(tmp_path: Path):
             asyncio.run(main())
 
 
+def test_rgb_leds_are_one_light_set_in_one_message(client):
+    """RGB LEDs (D58): level, hue and saturation are listed with their kinds and limits, set
+    together in one message to the node, the hue wraps round the circle, and a light is never
+    offered for the AoA."""
+    from pathlib import Path as _P
+    from types import SimpleNamespace
+
+    c = client.app.state.core
+    cat = json.loads((_P(__file__).parents[1] / "windtunnel" / "sim" / "catalog.json").read_text())
+    c.hub.catalog_cache["h-led"] = cat
+    comps = [{"id": "led", "driver": "rgb_led", "pins": {"data": 48}, "params": {"count": 1}}]
+    c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                 ("wt-led", "Bench", "bench", "", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}), "", "h-led"))
+    sent: list = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    c.hub.sessions["wt-led"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None), ota=None,
+                                               config_error=None, drops=0, shift_us=0, adopted=True)
+    outs = {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}
+    assert {k: (o["kind"], o["unit"], o["min"], o["max"]) for k, o in outs.items()} == {
+        "bench.led.level": ("level", "%", 0, 100), "bench.led.hue": ("hue", "°", 0, 360), "bench.led.sat": ("sat", "%", 0, 100)}
+    r = client.put("/api/outputs", json={"values": {"bench.led.hue": 370, "bench.led.sat": 80}})
+    assert r.status_code == 200 and {o["key"]: o["value"] for o in r.json()["outputs"]} == {"bench.led.hue": 10, "bench.led.sat": 80}
+    assert sent[-1] == {"t": "set", "v": {"led.hue": 10.0, "led.sat": 80.0}}
+    assert client.put("/api/outputs", json={"values": {"bench.led.sat": 120}}).json()["error"]["code"] == "out_of_range"
+    assert client.put("/api/outputs", json={"values": {}}).status_code == 400
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.put("/api/output-roles/aoa", json={"key": "bench.led.hue"}).json()["error"]["code"] == "invalid_role"
+
+
 def test_outputs_are_set_repeated_and_move_the_aoa(client):
     """Node outputs (D57): listed with their kind and limits, set within them, repeated to the
     node (its lease), and the servo chosen for the AoA moves when the AoA is set."""
@@ -1555,10 +1587,15 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
     outs = {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}
     assert outs["aoa.aoa.angle"]["kind"] == "angle" and (outs["aoa.aoa.angle"]["min"], outs["aoa.aoa.angle"]["max"]) == (-15, 25)
     assert outs["aoa.light.state"]["kind"] == "switch" and outs["aoa.light.state"]["value"] is None
-    r = client.put("/api/outputs/aoa.aoa.angle", json={"value": 30})
+    def put(values):
+        return client.put("/api/outputs", json={"values": values})
+
+    r = put({"aoa.aoa.angle": 30})
     assert r.status_code == 400 and r.json()["error"]["code"] == "out_of_range"
-    assert client.put("/api/outputs/aoa.light.state", json={"value": 1}).json()["value"] == 1
-    assert client.put("/api/outputs/nope.x.y", json={"value": 1}).status_code == 404
+    assert put({"aoa.light.state": 1}).json()["outputs"][0]["value"] == 1
+    assert put({"nope.x.y": 1}).status_code == 404
+    # All are checked before any is set: one refused value sets none of them.
+    assert put({"aoa.light.state": 0, "aoa.aoa.angle": 30}).status_code == 400 and c.outputs.values["aoa.light.state"] == 1
     _t.sleep(1.2)  # repeated every half second, so the node's lease (1 s) does not run out
     assert len([m for m in sent if m == {"t": "set", "v": {"light.state": 1.0}}]) >= 2, sent
     # The AoA: only a servo can move it, chosen with the PIN; then setting the AoA moves it.
@@ -1572,7 +1609,7 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
     assert c.outputs.values["aoa.aoa.angle"] == 7.5
     assert {"t": "set", "v": {"aoa.angle": 7.5, "light.state": 1.0}} in sent
     # The servo set directly (its node card): the recorded AoA follows it.
-    assert client.put("/api/outputs/aoa.aoa.angle", json={"value": 12}).status_code == 200
+    assert put({"aoa.aoa.angle": 12}).status_code == 200
     assert client.get("/api/state").json()["constants"]["aoa"] == 12
     # Repeated within the node's lease: a third of a 300 ms failsafe timeout.
     assert c.outputs._repeat_s("wt-out") == 0.5

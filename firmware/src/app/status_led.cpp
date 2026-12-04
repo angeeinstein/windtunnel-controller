@@ -6,7 +6,7 @@
 #include "sdkconfig.h"
 
 #if CONFIG_WT_STATUS_LED_RGB
-#include "led_strip.h"
+#include "ws2812.hpp"
 #endif
 
 namespace wt::status_led {
@@ -29,6 +29,7 @@ int level(Colour c) { return (!c.off() != kActiveLow) ? 1 : 0; }
 }  // namespace
 
 int gpio() { return CONFIG_WT_STATUS_LED_PIN; }
+bool uses_rmt() { return false; }
 
 void attach(Colour c) {
   gpio_set_level(kPin, level(c));  // level first, then drive
@@ -45,49 +46,44 @@ void show(Colour c) { gpio_set_level(kPin, level(c)); }
 #elif CONFIG_WT_STATUS_LED_RGB
 
 namespace {
-led_strip_handle_t g_strip = nullptr;
+ws2812::Strip g_strip;  // one LED
+constexpr int kWaitMs = 5;  // a frame of one LED takes 0.3 ms
 }  // namespace
 
 int gpio() { return CONFIG_WT_STATUS_LED_PIN; }
+bool uses_rmt() { return true; }
 
 void attach(Colour c) {
-  if (g_strip) return;
-  led_strip_config_t sc = {};
-  sc.strip_gpio_num = CONFIG_WT_STATUS_LED_PIN;
-  sc.max_leds = 1;
-  sc.led_model = LED_MODEL_WS2812;
-  sc.color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB;
-  led_strip_rmt_config_t rc = {};
-  rc.clk_src = RMT_CLK_SRC_DEFAULT;
-  rc.resolution_hz = 10 * 1000 * 1000;  // 0.1 us steps for the WS2812 timing
-  esp_err_t e = led_strip_new_rmt_device(&sc, &rc, &g_strip);
-  if (e != ESP_OK) {
-    g_strip = nullptr;
-    ESP_LOGW(TAG, "cannot drive the RGB LED on GPIO %d: %s", CONFIG_WT_STATUS_LED_PIN, esp_err_to_name(e));
+  if (g_strip.is_open()) return;
+  Status s = g_strip.open(CONFIG_WT_STATUS_LED_PIN, 1);
+  if (!s.ok()) {
+    ESP_LOGW(TAG, "cannot drive the RGB LED on GPIO %d: %s", CONFIG_WT_STATUS_LED_PIN, s.msg.c_str());
     return;
   }
   show(c);
 }
 
 void detach() {
-  if (g_strip) {
+  if (g_strip.is_open()) {
     // A WS2812 keeps its colour without data: switch it off before the pin goes.
-    led_strip_clear(g_strip);
-    led_strip_del(g_strip);
-    g_strip = nullptr;
+    show(Colour{0, 0, 0});
+    g_strip.wait(kWaitMs);
+    g_strip.close();
   }
   release_pin(CONFIG_WT_STATUS_LED_PIN);
 }
 
 void show(Colour c) {
-  if (!g_strip) return;
-  led_strip_set_pixel(g_strip, 0, c.r, c.g, c.b);
-  led_strip_refresh(g_strip);
+  if (!g_strip.is_open()) return;
+  const uint8_t grb[3] = {c.g, c.r, c.b};  // the WS2812's byte order
+  g_strip.wait(kWaitMs);
+  g_strip.send(grb);
 }
 
 #else  // no status LED
 
 int gpio() { return -1; }
+bool uses_rmt() { return false; }
 void attach(Colour) {}
 void detach() {}
 void show(Colour) {}

@@ -140,7 +140,8 @@ node stores a copy in NVS.
   * output roles on input-only pins 34–39;
   * missing bus references;
   * parameters out of range;
-  * more servos and PWM outputs than the chip has LED PWM channels, or more different PWM frequencies than it has timers (4).
+  * more servos and PWM outputs than the chip has LED PWM channels, or more different PWM frequencies than it has timers (4);
+  * more RGB LED strips (`rgb_led`) than the chip has RMT channels that can send, less one for an RGB status LED whose pin no component uses.
 
   It warns about strapping pins (0, 2, 5, 12, 15). A rejected config is not applied; the old one keeps running.
 * **Applying** happens without a reboot. Components whose own entry is unchanged keep running (an actuator keeps its output and lease); changed, new and removed ones are restarted or stopped, and so is any component using a restarted one. A new `batch_ms` restarts all of them.
@@ -264,7 +265,7 @@ when a batch fills up:
   The node then emits `event` `actuator.failsafe`. A new `set` resumes normal operation.
 * Setpoints count only within a session: a `set` that reaches the node before it has handled `welcome` is ignored (the next one is applied).
 * The server repeats the setpoints it holds every 0.5 s (and right after a node connects), so the lease runs out only when the server is gone (D57).
-* The fan is **not** a node actuator: it is driven directly by the Pi. Node actuators are things like the AoA servo, a dimmable LED strip (`pwm_out`) or future steppers.
+* The fan is **not** a node actuator: it is driven directly by the Pi. Node actuators are things like the AoA servo, a dimmable LED strip (`pwm_out`), addressable RGB LEDs (`rgb_led`, with three outputs: `level`, `hue` and `sat`) or future steppers.
 
 ## OTA update
 

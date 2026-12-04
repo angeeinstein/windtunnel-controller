@@ -100,7 +100,8 @@ export interface OutputInfo {
   component: string;
   channel: string;
   driver: string;
-  kind: 'switch' | 'level' | 'angle' | 'value';
+  /** hue and sat: the colour of RGB LEDs (driver rgb_led), shown with its level as one light */
+  kind: 'switch' | 'level' | 'hue' | 'sat' | 'angle' | 'value';
   unit: string;
   min: number | null;
   max: number | null;

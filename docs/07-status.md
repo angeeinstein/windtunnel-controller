@@ -20,7 +20,7 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 
 | Part | How |
 |---|---|
-| Backend | 151 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, the balance calibration fit against the simulated balance (drag tilting the lift cells), and a full end-to-end run in demo mode with simulated nodes, the balance wizard included. ruff clean. |
+| Backend | 153 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, the balance calibration fit against the simulated balance (drag tilting the lift cells), and a full end-to-end run in demo mode with simulated nodes, the balance wizard included. ruff clean. |
 | Frontend | eslint + `tsc` + Vite build clean. Every screen and the main flows were clicked through in headless Chromium against the demo backend at 1920×1080 and 400×860 (the layout also at 360×740 to 2560×1440, phones in landscape included, with no page scrolling sideways; plot gestures with simulated touch): airspeed/fan control, slider live update, keypad, STOP, plots (pan/zoom/readout), runs, USB export (simulated), PIN, node configure/adopt/flash/OTA (simulated), sequences, formulas, calibration, theme/units. 1 h of 100 Hz data in two plots draws at about 20 ms per frame with 4× CPU slowdown. |
 | Firmware | Builds for the ESP32, S2, S3, C3, C5 and C6 with ESP-IDF 5.5.3 without warnings (59 to 71 % of an OTA slot); the release package of all six is made and checked locally, downloaded by the Pi's script and read by the backend. 1695 host unit-test checks, the pin rules of every chip included: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
 | Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 29 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
@@ -45,7 +45,7 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 * Statistics for older history ranges come from stored bucket means (marked "≈" in the UI).
 * CBOR and the `stepper` / `uart_lines` drivers are not implemented in the firmware yet.
 * Test matrix (airspeed × AoA) is a placeholder, as agreed.
-* Outputs on a node (a switch, the dimmable `pwm_out`, a servo) are controlled from the node
-  cards and, where chosen in Configure, from the Tunnel screen; a servo moves the AoA once it is
-  chosen for it (D57). Not tried on hardware yet: no servo or LED strip so far. For a light, the
-  output's failsafe should be "hold" (the default), not "off".
+* Outputs on a node (a switch, the dimmable `pwm_out`, RGB LEDs, a servo) are controlled from
+  the node cards and, where chosen in Configure, from the Tunnel screen; a servo moves the AoA
+  once it is chosen for it (D57, D58). Not tried on hardware yet: no servo, LED strip or WS2812
+  so far. For a light, the output's failsafe should be "hold" (the default), not "off".

@@ -50,7 +50,7 @@ class SimNode:
         self.boot = time.time()
         self.confirm_at = 0.0  # a new image is confirmed then (shorter than the real 45 s, for demos)
         self.servo = {"angle": None, "target": None, "lease": 0.0}
-        self.levels: dict[str, float] = {}  # "<component>.<state|duty>": what a switch or dimmable output drives
+        self.levels: dict[str, float] = {}  # "<component>.<channel>": what a switch, dimmer or light drives
         self.stop = asyncio.Event()
         self.reboot = asyncio.Event()
         self.identify_until = 0.0
@@ -98,7 +98,7 @@ class SimNode:
                     for k, v in (msg.get("v") or {}).items():
                         if k.endswith(".angle"):
                             self.servo["target"] = float(v)
-                        elif k.endswith((".state", ".duty")):  # a switch or a dimmable output: at once
+                        elif k.endswith((".state", ".duty", ".level", ".hue", ".sat")):  # switches, dimmers, lights: at once
                             self.levels[k] = float(v)
                     self.servo["lease"] = time.time()
                 if self.reboot.is_set():
@@ -199,7 +199,7 @@ class SimNode:
     def rates(self, comp: dict) -> dict[str, float]:
         """Effective rate per input channel, as the firmware reports it (all simulated inputs run at `period`)."""
         names = {"sdp8xx": ["dp", "temp"], "hx711": ["raw"], "servo_pwm": ["angle_cmd"], "sim": ["value"],
-                 "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"]}
+                 "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"], "rgb_led": ["level_cmd", "hue_cmd", "sat_cmd"]}
         return {n: 1 / self.period for n in names.get(comp.get("driver", ""), [])}
 
     async def sender(self, ws: Any) -> None:
@@ -247,6 +247,9 @@ class SimNode:
                 key = f"{c['id']}.{ch}"
                 v = self.levels.get(key, float((c.get("params") or {}).get(start, 0)))
                 out.append((f"{key}_cmd", 1.0 if drv == "gpio_out" and v >= 0.5 else 0.0 if drv == "gpio_out" else v))
+        for c in self.components("rgb_led"):  # starts white at its initial brightness, like the firmware
+            start = {"level": float((c.get("params") or {}).get("initial", 0)), "hue": 0.0, "sat": 0.0}
+            out += [(f"{c['id']}.{ch}_cmd", self.levels.get(f"{c['id']}.{ch}", v)) for ch, v in start.items()]
         return out
 
     def step_servo(self, comp: dict) -> None:

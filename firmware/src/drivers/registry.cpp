@@ -20,7 +20,8 @@ struct Entry {
 const Entry kFactories[] = {
     {"i2c_bus", make_i2c_bus},     {"sdp8xx", make_sdp8xx},     {"hx711", make_hx711},
     {"servo_pwm", make_servo_pwm}, {"gpio_in", make_gpio_in},   {"gpio_out", make_gpio_out},
-    {"pwm_out", make_pwm_out},     {"adc", make_adc},           {"sim", make_sim},
+    {"pwm_out", make_pwm_out},     {"rgb_led", make_rgb_led},   {"adc", make_adc},
+    {"sim", make_sim},
 };
 
 }  // namespace
@@ -47,6 +48,9 @@ void self_check() {
   if (c.ledc_timers != SOC_LEDC_TIMER_NUM || c.ledc_timer_bits != SOC_LEDC_TIMER_BIT_WIDTH)
     ESP_LOGE("registry", "the pin table of the %s says %d LEDC timers of %d bit, the chip has %d of %d", c.title,
              c.ledc_timers, c.ledc_timer_bits, int(SOC_LEDC_TIMER_NUM), int(SOC_LEDC_TIMER_BIT_WIDTH));
+  if (c.rmt_tx_channels != int(SOC_RMT_GROUPS * SOC_RMT_TX_CANDIDATES_PER_GROUP))
+    ESP_LOGE("registry", "the pin table of the %s says %d RMT channels that can send, the chip has %d", c.title,
+             c.rmt_tx_channels, int(SOC_RMT_GROUPS * SOC_RMT_TX_CANDIDATES_PER_GROUP));
   // pwm_out's resolution (and its validation) assume this clock.
   if (ledc::clock_hz() != kLedcClockHz)
     ESP_LOGE("registry", "the LEDC clock runs at %u Hz, not %u Hz", unsigned(ledc::clock_hz()), unsigned(kLedcClockHz));

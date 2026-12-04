@@ -80,6 +80,7 @@ struct ValidationResult {
 struct ValidateOptions {
   const board::Chip& chip;   // pin rules and peripheral counts of this node's chip
   int status_led_gpio = -1;  // a component using this pin disables the LED (warning)
+  bool status_led_rmt = false;  // the LED is an RGB LED and holds an RMT channel while it is on
 };
 
 ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt);

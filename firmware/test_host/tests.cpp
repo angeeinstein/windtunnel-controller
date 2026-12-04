@@ -22,6 +22,7 @@
 #include "canonical_json.hpp"
 #include "catalog.hpp"
 #include "codecs.hpp"
+#include "colour.hpp"
 #include "config.hpp"
 #include "json_fmt.hpp"
 #include "json_limits.hpp"
@@ -304,6 +305,11 @@ static void test_board() {
     CHECK(c.i2c_buses >= 1 && c.ledc_channels >= 6);
     CHECK(c.ledc_timers == 4 && (c.ledc_timer_bits == 14 || c.ledc_timer_bits == 20));
   }
+  // RMT channels that can send (SOC_RMT_TX_CANDIDATES_PER_GROUP; registry::self_check compares on the chip)
+  CHECK_EQ(chip("esp32").rmt_tx_channels, 8);
+  CHECK_EQ(chip("esp32s2").rmt_tx_channels, 4);
+  CHECK_EQ(chip("esp32s3").rmt_tx_channels, 4);
+  for (const char* n : {"esp32c3", "esp32c5", "esp32c6"}) CHECK_EQ(chip(n).rmt_tx_channels, 2);
   CHECK(board::find_chip("esp32h2") == nullptr);
   CHECK(board::find_chip("esp32c2") == nullptr);
 
@@ -325,7 +331,8 @@ static void test_catalog() {
   CHECK(js.size() < 12 * 1024);  // must fit one message with the envelope
   Json j(js);
   CHECK(cJSON_IsArray(j.p));
-  for (const char* d : {"i2c_bus", "sdp8xx", "hx711", "servo_pwm", "gpio_in", "gpio_out", "pwm_out", "adc", "sim"})
+  for (const char* d :
+       {"i2c_bus", "sdp8xx", "hx711", "servo_pwm", "gpio_in", "gpio_out", "pwm_out", "rgb_led", "adc", "sim"})
     CHECK(find_by(j.p, "driver", d) != nullptr);
 
   // hx711 entry in the shape of node-protocol.md
@@ -396,6 +403,47 @@ static void test_catalog() {
   CHECK_EQ(std::string(cJSON_GetObjectItem(duty_cmd, "dir")->valuestring), std::string("in"));
   CHECK_EQ(std::string(cJSON_GetObjectItem(duty_cmd, "unit")->valuestring), std::string("%"));
   CHECK_EQ(cJSON_GetObjectItem(duty_cmd, "nominal_rate_hz")->valueint, 1);
+  // rgb_led: one data pin; level, hue and sat, each with its _cmd reported at least once a second
+  const cJSON* rgb = find_by(j.p, "driver", "rgb_led");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(rgb, "title")->valuestring), std::string("RGB LEDs (WS2812, addressable)"));
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(rgb, "pins")), 1);
+  const cJSON* data = find_by(cJSON_GetObjectItem(rgb, "pins"), "name", "data");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(data, "role")->valuestring), std::string("output"));
+  CHECK(cJSON_IsTrue(cJSON_GetObjectItem(data, "required")));
+  const cJSON* rparams = cJSON_GetObjectItem(rgb, "params");
+  CHECK_EQ(cJSON_GetArraySize(rparams), 4);
+  const cJSON* count = find_by(rparams, "name", "count");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(count, "type")->valuestring), std::string("int"));
+  CHECK_EQ(cJSON_GetObjectItem(count, "min")->valueint, 1);
+  CHECK_EQ(cJSON_GetObjectItem(count, "max")->valueint, 300);
+  CHECK_EQ(cJSON_GetObjectItem(count, "default")->valueint, 1);
+  const cJSON* order = find_by(rparams, "name", "order");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(order, "type")->valuestring), std::string("enum"));
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(order, "values")), 6);
+  CHECK_EQ(std::string(cJSON_GetObjectItem(order, "default")->valuestring), std::string("grb"));
+  const cJSON* limit = find_by(rparams, "name", "limit_pct");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(limit, "type")->valuestring), std::string("float"));
+  CHECK_EQ(cJSON_GetObjectItem(limit, "min")->valueint, 1);
+  CHECK_EQ(cJSON_GetObjectItem(limit, "default")->valueint, 100);
+  const cJSON* rinit = find_by(rparams, "name", "initial");
+  CHECK_EQ(cJSON_GetObjectItem(rinit, "max")->valueint, 100);
+  CHECK_EQ(cJSON_GetObjectItem(rinit, "default")->valueint, 0);
+  const struct {
+    const char* name;
+    const char* dir;
+    const char* unit;
+  } kRgbChannels[] = {{"level", "out", "%"},      {"hue", "out", "deg"},     {"sat", "out", "%"},
+                      {"level_cmd", "in", "%"}, {"hue_cmd", "in", "deg"}, {"sat_cmd", "in", "%"}};
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(rgb, "channels")), 6);
+  for (const auto& c : kRgbChannels) {
+    const cJSON* ch = find_by(cJSON_GetObjectItem(rgb, "channels"), "name", c.name);
+    CHECK(ch != nullptr);
+    if (!ch) continue;
+    CHECK_EQ(std::string(cJSON_GetObjectItem(ch, "dir")->valuestring), std::string(c.dir));
+    CHECK_EQ(std::string(cJSON_GetObjectItem(ch, "unit")->valuestring), std::string(c.unit));
+    const cJSON* rate = cJSON_GetObjectItem(ch, "nominal_rate_hz");
+    CHECK(std::strcmp(c.dir, "in") == 0 ? rate && rate->valueint == 1 : rate == nullptr);
+  }
   const cJSON* sdp = find_by(j.p, "driver", "sdp8xx");
   const cJSON* bus = find_by(cJSON_GetObjectItem(sdp, "uses"), "name", "bus");
   CHECK_EQ(std::string(cJSON_GetObjectItem(bus, "driver")->valuestring), std::string("i2c_bus"));
@@ -415,9 +463,10 @@ static void test_catalog() {
 
 // ---------------------------------------------------------------------------
 
-static ValidationResult validate(const std::string& text, int led = 2, const char* chip_name = "esp32") {
+static ValidationResult validate(const std::string& text, int led = 2, const char* chip_name = "esp32",
+                                 bool led_rmt = false) {
   Json j(text);
-  ValidateOptions opt{chip(chip_name), led};
+  ValidateOptions opt{chip(chip_name), led, led_rmt};
   return validate_config(j.p, opt);
 }
 
@@ -503,6 +552,18 @@ static void test_config_errors() {
   CHECK(has_issue(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":34}})").errors, "x", "pins.pin", "input-only"));
   CHECK(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"params":{"freq_hz":1,"invert":true,"initial":50,"max_rate_pct_s":20},"failsafe":{"action":"disable"}})").ok());
   CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":35},"params":{"pull":"up"}})").errors, "x", "params.pull"));
+  // rgb_led: failsafe value in %, the catalogue's ranges and orders
+  CHECK(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"count":300,"order":"bgr","limit_pct":1,"initial":100},"failsafe":{"action":"value","value":100}})").ok());
+  CHECK(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"failsafe":{"action":"disable"}})").ok());
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"failsafe":{"action":"value","value":101}})").errors, "x", "failsafe.value", "0..100"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"failsafe":{"action":"value","value":-1}})").errors, "x", "failsafe.value", "0..100"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"count":0}})").errors, "x", "params.count", "between 1 and 300"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"count":301}})").errors, "x", "params.count"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"order":"rgbw"}})").errors, "x", "params.order", "grb, rgb, brg, rbg, gbr, bgr"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"limit_pct":0}})").errors, "x", "params.limit_pct", "between 1 and 100"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"initial":101}})").errors, "x", "params.initial"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led","pins":{"data":34}})").errors, "x", "pins.data", "input-only"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"rgb_led"})").errors, "x", "pins.data", "missing"));
   // HX711 DOUT on a pin without pull-up: allowed, with a warning
   ValidationResult hx = one(R"({"id":"x","driver":"hx711","pins":{"dout":34,"sck":4}})");
   CHECK(hx.ok());
@@ -602,6 +663,31 @@ static void test_config_chips() {
                   "download mode"));
   CHECK(has_issue(on("esp32s3", R"({"id":"x","driver":"adc","pins":{"pin":36}})").errors, "x", "pins.pin", "octal"));
   CHECK(on("esp32c6", R"({"id":"x","driver":"adc","pins":{"pin":2}})").ok());
+  // RGB LEDs: one RMT channel each, and one for the RGB status LED unless an rgb_led takes its pin.
+  auto rgbs = [](std::vector<int> pins, const char* id = "l") {
+    std::string s;
+    for (size_t i = 0; i < pins.size(); ++i)
+      s += std::string(i ? "," : "") + R"({"id":")" + id + std::to_string(i) + R"(","driver":"rgb_led","pins":{"data":)" +
+           std::to_string(pins[i]) + "}}";
+    return s;
+  };
+  auto on_led = [](const char* chip_name, int led, const std::string& comps) {
+    return validate(R"({"schema":1,"components":[)" + comps + "]}", led, chip_name, true);
+  };
+  CHECK(on("esp32", rgbs({4, 5, 13, 14, 16, 17, 18, 19})).ok());
+  CHECK(has_issue(on("esp32", rgbs({4, 5, 13, 14, 16, 17, 18, 19, 21})).errors, "", "components",
+                  "at most 8 rgb_led components are supported on the ESP32"));
+  CHECK(on("esp32c3", rgbs({4, 5})).ok());
+  CHECK(has_issue(on("esp32c3", rgbs({4, 5, 6})).errors, "", "components",
+                  "at most 2 rgb_led components are supported on the ESP32-C3"));
+  CHECK(on_led("esp32c3", 8, rgbs({4})).ok());
+  CHECK(has_issue(on_led("esp32c3", 8, rgbs({4, 5})).errors, "", "components",
+                  "at most 1 rgb_led component is supported on the ESP32-C3 (it has 2 RMT channels, and the status LED "
+                  "on GPIO 8 uses one; an rgb_led on that pin takes it over)"));
+  CHECK(on_led("esp32c3", 8, rgbs({4}) + "," + rgbs({8}, "m")).ok());  // the LED's pin: its channel is free
+  CHECK(on_led("esp32s3", 38, rgbs({4, 5, 6})).ok());
+  CHECK(has_issue(on_led("esp32s3", 38, rgbs({4, 5, 6, 7})).errors, "", "components", "at most 3 rgb_led components"));
+  CHECK(on_led("esp32s3", 38, rgbs({4, 5, 6, 7}) + R"(,{"id":"o","driver":"gpio_out","pins":{"pin":38}})").ok());
   // The tunnel's node templates (ESP32 pins) on the ESP32.
   CHECK(on("esp32", R"({"id":"b","driver":"i2c_bus","pins":{"sda":16,"scl":5}})").ok());
 }
@@ -814,6 +900,90 @@ static void test_actuator_math() {
     }
     CHECK(all_ok);
   }
+}
+
+static std::ostream& operator<<(std::ostream& o, const Rgb& c) {
+  return o << int(c.r) << "," << int(c.g) << "," << int(c.b);
+}
+
+static void test_colour() {
+  // Hue wraps into 0 <= h < 360.
+  CHECK_EQ(wrap_hue(0), 0.0f);
+  CHECK_EQ(wrap_hue(359.5f), 359.5f);
+  CHECK_EQ(wrap_hue(360), 0.0f);
+  CHECK_EQ(wrap_hue(720), 0.0f);
+  CHECK_EQ(wrap_hue(450), 90.0f);
+  CHECK_EQ(wrap_hue(-90), 270.0f);
+  CHECK_EQ(wrap_hue(-360), 0.0f);
+  CHECK_EQ(wrap_hue(-1e-6f), 0.0f);  // 360 - 1e-6 rounds to 360 in float
+  CHECK(wrap_hue(-1e-6f) < 360.0f);
+
+  // HSV with V = 1: the corners of the colour wheel, and white at sat 0.
+  auto hsv = [](float h, float s) {
+    float c[3];
+    hsv_to_rgb(h, s, c);
+    return Rgb{uint8_t(std::lround(c[0] * 255)), uint8_t(std::lround(c[1] * 255)), uint8_t(std::lround(c[2] * 255))};
+  };
+  CHECK_EQ(hsv(0, 1), (Rgb{255, 0, 0}));
+  CHECK_EQ(hsv(60, 1), (Rgb{255, 255, 0}));
+  CHECK_EQ(hsv(120, 1), (Rgb{0, 255, 0}));
+  CHECK_EQ(hsv(180, 1), (Rgb{0, 255, 255}));
+  CHECK_EQ(hsv(240, 1), (Rgb{0, 0, 255}));
+  CHECK_EQ(hsv(300, 1), (Rgb{255, 0, 255}));
+  CHECK_EQ(hsv(360, 1), (Rgb{255, 0, 0}));
+  CHECK_EQ(hsv(-120, 1), (Rgb{0, 0, 255}));
+  CHECK_EQ(hsv(30, 1), (Rgb{255, 128, 0}));
+  CHECK_EQ(hsv(359.99f, 1), (Rgb{255, 0, 0}));
+  CHECK_EQ(hsv(123, 0), (Rgb{255, 255, 255}));
+  CHECK_EQ(hsv(0, 0.5f), (Rgb{255, 128, 128}));
+  CHECK_EQ(hsv(0, 2), (Rgb{255, 0, 0}));  // sat clamped
+
+  // Full brightness: the pure colours and white.
+  CHECK_EQ(led_colour(0, 0, 100, 100), (Rgb{255, 255, 255}));
+  CHECK_EQ(led_colour(0, 100, 100, 100), (Rgb{255, 0, 0}));
+  CHECK_EQ(led_colour(120, 100, 100, 100), (Rgb{0, 255, 0}));
+  CHECK_EQ(led_colour(240, 100, 100, 100), (Rgb{0, 0, 255}));
+  CHECK_EQ(led_colour(600, 100, 100, 100), (Rgb{0, 0, 255}));  // hue wraps
+  // Brightness curve 2.2: 50 % is 255 * 0.5^2.2 = 55.49 -> 55, 25 % 12.08 -> 12.
+  CHECK_EQ(led_colour(0, 0, 50, 100), (Rgb{55, 55, 55}));
+  CHECK_EQ(led_colour(0, 0, 25, 100), (Rgb{12, 12, 12}));
+  // The limit scales the brightness before the curve: 100 % at limit 50 = 50 % at limit 100.
+  CHECK_EQ(led_colour(0, 0, 100, 50), led_colour(0, 0, 50, 100));
+  CHECK_EQ(led_colour(240, 100, 50, 50), (Rgb{0, 0, 12}));
+  // Off is off; level is clamped.
+  CHECK_EQ(led_colour(0, 0, 0, 100), (Rgb{0, 0, 0}));
+  CHECK_EQ(led_colour(0, 0, -5, 100), (Rgb{0, 0, 0}));
+  CHECK_EQ(led_colour(0, 0, 150, 100), (Rgb{255, 255, 255}));
+  // Half saturation: the paler colours go through the curve too.
+  CHECK_EQ(led_colour(0, 50, 100, 100), (Rgb{255, 55, 55}));
+  // Minimum 1: a low level still glows, in the brightest colour(s) only.
+  CHECK_EQ(led_colour(0, 0, 1, 100), (Rgb{1, 1, 1}));
+  CHECK_EQ(led_colour(0, 100, 0.1f, 1), (Rgb{1, 0, 0}));
+  CHECK_EQ(led_colour(60, 100, 1, 100), (Rgb{1, 1, 0}));
+  CHECK_EQ(led_colour(0, 50, 1, 100), (Rgb{1, 0, 0}));
+  CHECK_EQ(led_colour(240, 100, 1, 10), (Rgb{0, 0, 1}));
+  // ... but not when another colour already shows.
+  CHECK_EQ(led_colour(30, 100, 11, 100), (Rgb{2, 0, 0}));
+
+  // Byte order: every permutation, and nothing else.
+  const Rgb c{10, 20, 30};
+  const struct {
+    const char* name;
+    uint8_t bytes[3];
+  } kOrders[] = {{"rgb", {10, 20, 30}}, {"rbg", {10, 30, 20}}, {"grb", {20, 10, 30}},
+                 {"gbr", {20, 30, 10}}, {"brg", {30, 10, 20}}, {"bgr", {30, 20, 10}}};
+  for (const auto& o : kOrders) {
+    uint8_t order[3], out[3];
+    CHECK(colour_order(o.name, order));
+    colour_bytes(c, order, out);
+    CHECK(std::memcmp(out, o.bytes, 3) == 0);
+  }
+  uint8_t order[3];
+  for (const char* bad : {"", "rg", "rgbw", "rrg", "grr", "xyz", "RGB"}) CHECK(!colour_order(bad, order));
+  // The catalogue offers exactly the orders the driver knows.
+  const ParamSpec* p = find_driver("rgb_led")->param("order");
+  CHECK_EQ(p->str_values.size(), size_t(6));
+  for (const std::string& name : p->str_values) CHECK(colour_order(name, order));
 }
 
 static void test_codecs() {
@@ -1151,6 +1321,7 @@ int main(int argc, char** argv) {
       {"action_args", test_action_args},
       {"ring", test_ring},               {"batch", test_batch},
       {"lease", test_lease},             {"actuator_math", test_actuator_math},
+      {"colour", test_colour},
       {"codecs", test_codecs},           {"simgen", test_simgen},
       {"ws_message", test_ws_message},   {"json_limits", test_json_limits},
       {"boot_guard", test_boot_guard},

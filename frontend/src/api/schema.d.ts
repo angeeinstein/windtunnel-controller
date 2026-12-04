@@ -688,28 +688,12 @@ export interface paths {
         };
         /**
          * Outputs
-         * @description Every output on the adopted nodes: kind (switch, level, angle, value), limits, the value
+         * @description Every output on the adopted nodes: kind (switch, level, hue, sat, angle, value), limits, the value
          *     set here, the value the node drives (reported), its roles and whether the Tunnel screen shows it.
          */
         get: operations["outputs_api_outputs_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/outputs/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Set Output */
-        put: operations["set_output_api_outputs__key__put"];
+        /** Set Outputs */
+        put: operations["set_outputs_api_outputs_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1772,10 +1756,12 @@ export interface components {
             /** Ids */
             ids: string[];
         };
-        /** OutputBody */
-        OutputBody: {
-            /** Value */
-            value: number;
+        /** OutputsBody */
+        OutputsBody: {
+            /** Values */
+            values: {
+                [key: string]: number;
+            };
         };
         /** PauseBody */
         PauseBody: {
@@ -3458,18 +3444,16 @@ export interface operations {
             };
         };
     };
-    set_output_api_outputs__key__put: {
+    set_outputs_api_outputs_put: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                key: string;
-            };
+            path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["OutputBody"];
+                "application/json": components["schemas"]["OutputsBody"];
             };
         };
         responses: {

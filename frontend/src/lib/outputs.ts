@@ -1,4 +1,5 @@
-/* The outputs on the nodes, as the backend lists them (GET /api/outputs; D57). */
+/* The outputs on the nodes, as the backend lists them (GET /api/outputs; D57), and as the
+   screens show them (RGB LEDs as one light, D58). */
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { OutputInfo } from '../api/models';
@@ -26,3 +27,51 @@ export function useOutputs(): { outputs: OutputInfo[] | null; roles: Record<stri
   return data;
 }
 
+
+/** The three outputs of RGB LEDs (driver rgb_led), shown as one light. */
+export const LIGHT_PARTS = ['level', 'hue', 'sat'] as const;
+
+/** RGB LEDs on the screens: one control for their brightness (level), hue and saturation. */
+export interface LightInfo {
+  kind: 'light';
+  key: string; // "<alias>.<component>"
+  node: string;
+  node_name: string;
+  component: string;
+  online: boolean;
+  dashboard: boolean;
+  level: OutputInfo;
+  hue: OutputInfo;
+  sat: OutputInfo;
+}
+
+export type Control = OutputInfo | LightInfo;
+
+/** The outputs as the screens show them: RGB LEDs' three outputs become one light. */
+export function controlsOf(outputs: OutputInfo[]): Control[] {
+  const out: Control[] = [];
+  for (const o of outputs) {
+    if (o.driver !== 'rgb_led') {
+      out.push(o);
+      continue;
+    }
+    if (o.channel !== 'level') continue;
+    const part = (ch: string) => outputs.find((x) => x.node === o.node && x.component === o.component && x.channel === ch);
+    const hue = part('hue');
+    const sat = part('sat');
+    if (!hue || !sat) continue;
+    out.push({
+      kind: 'light',
+      key: o.key.slice(0, -'.level'.length),
+      node: o.node,
+      node_name: o.node_name,
+      component: o.component,
+      online: o.online,
+      dashboard: o.dashboard,
+      level: o,
+      hue,
+      sat,
+    });
+  }
+  return out;
+}

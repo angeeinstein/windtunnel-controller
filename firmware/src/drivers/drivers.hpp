@@ -14,6 +14,7 @@ std::unique_ptr<Driver> make_servo_pwm();
 std::unique_ptr<Driver> make_gpio_in();
 std::unique_ptr<Driver> make_gpio_out();
 std::unique_ptr<Driver> make_pwm_out();
+std::unique_ptr<Driver> make_rgb_led();
 std::unique_ptr<Driver> make_adc();
 std::unique_ptr<Driver> make_sim();
 

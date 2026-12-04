@@ -40,7 +40,7 @@ std::vector<Chip> build() {
       range(0, 19) | range(21, 23) | range(25, 27) | range(32, 39),
       range(34, 39), range(34, 39),
       {36, 37, 38, 39, 32, 33, 34, 35}, true,
-      2, 8, 4, 20,
+      2, 8, 4, 20, 8,
       {
           {range(6, 11), kAnyRole, "is reserved for the SPI flash (GPIO 6-11)"},
           {pins({37, 38}), kAnyRole,
@@ -68,7 +68,7 @@ std::vector<Chip> build() {
       range(0, 21) | range(26, 46),
       pins({46}), pins({46}),
       {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, true,
-      2, 8, 4, 14,
+      2, 8, 4, 14, 4,
       {
           {range(27, 32), kAnyRole, "is wired to the SPI flash inside the module (GPIO 27-32)"},
           {pins({26}), kAnyRole,
@@ -96,7 +96,7 @@ std::vector<Chip> build() {
       range(0, 21) | range(26, 48),
       0, 0,
       {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, true,
-      2, 8, 4, 14,
+      2, 8, 4, 14, 4,
       {
           {range(26, 32), kAnyRole, "is wired to the flash and PSRAM inside the module (GPIO 26-32)"},
           {range(33, 37), kAnyRole,
@@ -125,7 +125,7 @@ std::vector<Chip> build() {
       range(0, 21),
       0, 0,
       {0, 1, 2, 3, 4}, true,
-      1, 6, 4, 14,
+      1, 6, 4, 14, 2,
       {
           {range(12, 17), kAnyRole, "is wired to the SPI flash (GPIO 12-17)"},
           {pins({11}), kAnyRole,
@@ -148,7 +148,7 @@ std::vector<Chip> build() {
       range(0, 28),
       0, 0,
       {1, 2, 3, 4, 5, 6}, false,
-      1, 6, 4, 20,
+      1, 6, 4, 20, 2,
       {
           {range(15, 22), kAnyRole, "is wired to the flash and PSRAM inside the module (GPIO 15-22)"},
           {pins({13, 14}), kAnyRole, kUsbJtag},
@@ -167,7 +167,7 @@ std::vector<Chip> build() {
       range(0, 30),
       0, 0,
       {0, 1, 2, 3, 4, 5, 6}, false,
-      1, 6, 4, 20,
+      1, 6, 4, 20, 2,
       {
           {range(24, 30), kAnyRole, "is wired to the SPI flash (GPIO 24-30)"},
           {pins({12, 13}), kAnyRole, kUsbJtag},

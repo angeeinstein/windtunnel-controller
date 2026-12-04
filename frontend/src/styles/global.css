@@ -163,7 +163,8 @@ table.t tr.sel td{background:var(--accent-soft)}
 table.t td.r,table.t th.r{text-align:right}
 .tw{overflow-x:auto}
 .field{display:flex;flex-direction:column;gap:5px;min-width:0}
-.field input,.field select,.field textarea{min-height:44px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2);padding:0 12px}
+.field input,.field textarea,select{min-height:44px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2);padding:0 12px}
+select{max-width:100%;text-overflow:ellipsis}
 .field textarea{padding:10px 12px;min-height:80px;resize:vertical}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:15px}
@@ -472,3 +473,16 @@ td.kind.other,span.kind.other{color:var(--moment)}
 .outrow .pill{margin-left:8px;font-size:11px}
 .outrow .outctl{grid-column:auto}
 @media (max-width:600px){.outrow{grid-template-columns:minmax(0,1fr)}}
+/* lights (RGB LEDs, D58): a swatch in the light's colour, the colour wheel and favourite colours */
+.outctl.light{flex-wrap:nowrap}
+.outctl.light .outctl{flex:1;min-width:0;grid-column:auto;flex-wrap:nowrap}
+.outctl.light input[type=range]{min-width:50px}
+.swatch{width:36px;height:36px;border-radius:50%;flex:none;padding:0;cursor:pointer;background:var(--c);border:2px solid var(--line);box-shadow:0 0 10px -2px var(--c)}
+.swatch.off{background:var(--panel-2);box-shadow:inset 0 0 0 6px var(--c);opacity:.7}
+.swatch.sel{outline:3px solid var(--accent);outline-offset:2px}
+.swatch:disabled{opacity:.45;cursor:default;box-shadow:none}
+.presets{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;max-width:360px}
+.presets .swatch{width:40px;height:40px}
+.wheel{position:relative;width:min(260px,70vw);aspect-ratio:1;border-radius:50%;touch-action:none;cursor:crosshair;border:1px solid var(--line)}
+.wheel.off{opacity:.45;cursor:default}
+.wheel i{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.4);pointer-events:none}

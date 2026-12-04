@@ -32,7 +32,7 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 │  safe_mode crashes, brownouts in a row (RTC memory); after 3 / 5, no config   │
 │  registry  driver catalogue + factory: driver name → class                    │
 │  drivers/  hx711 · sdp8xx · i2c_bus · servo_pwm · gpio_in · gpio_out ·        │
-│            pwm_out · adc · sim · (stepper later)                              │
+│            pwm_out · rgb_led · adc · sim · (stepper later)                    │
 │  sampler   per-channel lock-free ring buffers → batcher task → link           │
 │  actuate   setpoint intake, limits, rate limits, failsafe timers              │
 │  ota       esp_https_ota, verify, pending-verify confirm on welcome           │
@@ -90,6 +90,7 @@ entry is static data, and it is what the node reports to the server.
 | `servo_pwm` | out `angle`, in `angle_cmd` | LEDC 50 Hz, µs↔deg mapping, limits, rate limit, failsafe |
 | `gpio_in` / `gpio_out` | `state` | Pull-ups, debounce; outputs with failsafe |
 | `pwm_out` | out `duty` (%), in `duty_cmd` (%) | LEDC at 1–40000 Hz, for an LED strip through a MOSFET or anything else driven by a duty cycle. Clamped to 0–100 %, optional fade (`max_rate_pct_s`), `invert`, failsafe |
+| `rgb_led` | out `level` (%), `hue` (°), `sat` (%); in `level_cmd`, `hue_cmd`, `sat_cmd` | Addressable RGB LEDs (WS2812, WS2812B, SK6812 RGB) on one data line, sent by the RMT; up to 300 LEDs, all the same colour. Brightness, hue and saturation; `order` of the colour bytes, `limit_pct` caps the brightness (and the current), a brightness curve (2.2) so 50 % looks half as bright. Changes show at once; failsafe `disable` turns the LEDs off and keeps the data line low |
 | `adc` | `raw`, `mv` | Oneshot ADC with calibration (`adc_cali`) |
 | `sim` | configurable | Sine/step/noise generator. Every sample is flagged `st=1`. For tests only. |
 | `stepper` (later) | out `position`, in `position_cmd` | RMT/MCPWM step/dir, limit/home switch input, for an AoA stepper |
@@ -100,6 +101,11 @@ channel (8 on the ESP32, S2 and S3, 6 on the C3, C5 and C6), and outputs of the
 same frequency share one of the 4 timers. All timers count one 80 MHz clock, so
 any mix of frequencies works; the node refuses a config that needs more
 channels or timers than the chip has.
+
+Each `rgb_led` takes one of the chip's RMT channels that can send (8 on the
+ESP32, 4 on the S2 and S3, 2 on the C3, C5 and C6); the RGB status LED takes
+one too, unless a component uses its pin. The node refuses a config with more
+`rgb_led` than are left.
 
 New drivers are added by implementing the interface above and registering a
 catalogue entry. The backend and UI need no changes to configure them (see
@@ -162,8 +168,10 @@ A fallback setup AP on the node is a possible later addition, not part of v1.
 A plain LED on a GPIO (the ESP32 default: GPIO 2, as on many DevKitC-style
 boards), the addressable RGB LED (WS2812) of Espressif's S2/S3/C3/C5/C6
 DevKits, or none; chosen per build in menuconfig, with defaults per chip
-([firmware README → Status LED](../../firmware/README.md#status-led)). An RGB
-LED shows the same patterns in a colour:
+([firmware README → Status LED](../../firmware/README.md#status-led)). The RGB
+LED is sent by the same code as `rgb_led`; a config may make it an `rgb_led`
+by using its pin, and the status LED then stays off. An RGB LED shows the
+same patterns in a colour:
 
 | Pattern | Colour (RGB LED) | Meaning |
 |---|---|---|
