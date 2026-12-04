@@ -15,6 +15,7 @@ import { confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
 import { OutputCards } from '../ui/OutputControl';
+import { useMeasured } from '../lib/measured';
 import { useOutputs } from '../lib/outputs';
 import { modelTitle } from '../lib/model';
 
@@ -342,6 +343,7 @@ function NowPanel() {
   const { outputs, roles } = useOutputs();
   const servos = (outputs ?? []).filter((o) => o.kind === 'angle');
   const aoaOut = servos.find((o) => o.key === roles.aoa) ?? null;
+  const aoaNow = useMeasured('aoa');
   const chooseServo = (key: string) =>
     requireAdmin(
       () =>
@@ -404,6 +406,16 @@ function NowPanel() {
             >
               AoA <span className="num">{fmt(constants?.aoa, 1)}</span>°
             </button>
+            {aoaNow !== null ? (
+              <span
+                className="muted"
+                style={Math.abs(aoaNow - (constants?.aoa ?? 0)) > 1 ? { color: 'var(--warn)' } : undefined}
+                title="What the angle sensor on the model measures"
+              >
+                {' '}
+                measured <span className="num">{fmt(aoaNow, 1)}</span>°
+              </span>
+            ) : null}
           </dd>
           <dt>AoA moved by</dt>
           <dd>

@@ -299,11 +299,13 @@ class NodeHub:
         cat = {d["driver"]: d for d in self.catalog_cache.get(r.get("catalog_hash") or "", [])}
         for c in (r.get("config") or {}).get("components", []):
             d = cat.get(c.get("driver"), {})
+            cs = (s.state.get("components", {}) if s else {}).get(c["id"])
+            cs_d = cs if s and isinstance(cs, dict) else {}
             comps.append({**c, "channels": [f"{c['id']}.{ch['name']}" for ch in d.get("channels", [])],
                           "actions": [a["name"] for a in d.get("actions", [])],
-                          "status": _comp_state((s.state.get("components", {}) if s else {}).get(c["id"]), s is not None),
-                          "error": ((s.state.get("components", {}) if s else {}).get(c["id"]) or {}).get("error")
-                          if s and isinstance((s.state.get("components", {})).get(c["id"]), dict) else None})
+                          "status": _comp_state(cs, s is not None),
+                          "error": cs_d.get("error"),
+                          "note": cs_d.get("note")})  # e.g. "BMP280: no humidity sensor"
         st = dict(s.state) if s else {}
         return {
             "device_id": did, "name": r["name"], "alias": r["alias"], "template": r.get("template"),

@@ -292,7 +292,13 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
                     <tr key={c.id}>
                       <td>
                         <b className="mono">{c.id}</b>
-                        {c.status !== 'ok' && n.online ? <div style={{ color: 'var(--warn)', fontSize: 13 }}>{c.status}</div> : null}
+                        {c.status !== 'ok' && n.online ? (
+                          <div style={{ color: 'var(--warn)', fontSize: 13 }}>
+                            {c.status}
+                            {c.error ? `: ${c.error}` : ''}
+                          </div>
+                        ) : null}
+                        {c.note && n.online ? <div className="muted" style={{ fontSize: 13 }}>{c.note}</div> : null}
                       </td>
                       <td className="mono">{c.driver}</td>
                       <td className="num">{pinsText(c)}</td>

@@ -36,6 +36,10 @@ DEFAULT_FORMULAS = [
 ]
 SOURCES = {"dp": "pitot.sdp.dp", "temp": "pitot.sdp.temp",
            "cells": {"lift_front": "balance.lift_front.raw", "lift_rear": "balance.lift_rear.raw", "drag": "balance.drag.raw"}}
+# What a sensor can measure in place of a typed-in value (D59), and the unit its channel must have:
+# the ambient pressure and humidity go into the air density, the model's angle is shown beside the
+# angle that was set.
+MEASURABLE = {"p_amb": "hPa", "humidity": "%", "aoa": "°"}
 Q_MIN_PA = 3.0
 FLOW_NAMES = {"q", "airspeed", "lift", "drag", "moment"}  # formulas using these need flow
 
@@ -63,6 +67,8 @@ class Deriver:
         self.demo_balance = demo_balance
         self.constants: dict[str, Any] = {**DEFAULT_CONSTANTS, **db.get_setting("constants", {})}
         self.sources = db.get_setting("sources", SOURCES)
+        self.measured_by: dict[str, str | None] = {k: None for k in MEASURABLE} | {
+            k: v for k, v in (db.get_setting("measured_by", {}) or {}).items() if k in MEASURABLE}
         self.air_cal = AirspeedCalibration()
         self.bal_cal: BalanceCalibration | None = None  # None: the balance is not calibrated
         # A different model was mounted since the balance was last zeroed (D51): the Model screen
@@ -126,7 +132,8 @@ class Deriver:
         d(Channel("tair", "Air temperature", "°C", 1, "derived", "Flow", color="--temp", max_age_ms=1000,
                   description="Pitot node sensor temperature"), rate_hz=100)
         d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
-                  description="100 · p_amb / (R · T): p_amb in hPa, × 100 gives Pa; T in K"), rate_hz=100)
+                  description="100 · p_amb / (R · T): p_amb in hPa (measured or typed in), × 100 gives Pa; "
+                              "T in K; with a humidity sensor, for moist air"), rate_hz=100)
         for key, label, unit, digits, color, desc in (
                 ("lift", "Lift", "N", 3, "--lift", "Force balance: calibration matrix · (cells − zero)"),
                 ("drag", "Drag", "N", 3, "--drag", "Force balance: calibration matrix · (cells − zero)"),
@@ -161,14 +168,36 @@ class Deriver:
     def constants_dict(self) -> dict[str, Any]:
         """The model constants as the UI shows them, with the reference values the formulas use."""
         env = self.constant_env()
-        return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"], "tare_needed": self.tare_needed}
+        return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"], "tare_needed": self.tare_needed,
+                "measured_by": dict(self.measured_by)}
+
+    def ambient(self) -> tuple[float, float | None]:
+        """The ambient pressure in hPa and relative humidity in % the air density uses: from their
+        sensors while those report, else the typed-in pressure and dry air."""
+        p = self.store.current(self.measured_by["p_amb"]) if self.measured_by["p_amb"] else None
+        rh = self.store.current(self.measured_by["humidity"]) if self.measured_by["humidity"] else None
+        return (p[1] if p else float(self.constants["p_amb"])), (rh[1] if rh else None)
+
+    def set_measured_by(self, what: str, key: str | None) -> None:
+        """Which channel measures `what` (MEASURABLE), or None: typed in (the AoA: set only)."""
+        if what not in MEASURABLE:
+            raise ValueError(f"{what} cannot be measured.")
+        if key is not None:
+            ch = self.store.channels.get(key)
+            if ch is None or ch.kind != "node":
+                raise ValueError(f"There is no sensor channel {key}.")
+            if ch.unit != MEASURABLE[what]:
+                raise ValueError(f"{ch.label} is in {ch.unit or 'no unit'}; this needs a channel in {MEASURABLE[what]}.")
+        self.measured_by[what] = key
+        self.db.set_setting("measured_by", self.measured_by)
+        self.db.event("measured_by.changed", {"what": what, "key": key})
 
     def constant_env(self) -> dict[str, float]:
         """The constants formulas can use: aoa, chord (the reference length), span, area (the
         reference area), pivot, ref_offset (the moment reference point behind the rod), p_amb."""
         c = self.constants
         num = {k: float(c[k]) for k in ("chord", "span", "pivot", "area", "ref_offset")}
-        return {"aoa": float(c["aoa"]), "span": num["span"], "pivot": num["pivot"], "p_amb": float(c["p_amb"]),
+        return {"aoa": float(c["aoa"]), "span": num["span"], "pivot": num["pivot"], "p_amb": self.ambient()[0],
                 **reference({**num, "kind": c["kind"]})}
 
     def check_key(self, key: str) -> None:
@@ -249,7 +278,8 @@ class Deriver:
         self._follow_freshness(ch, ("rho",), 1000)
         temp = self.store.current(self.sources["temp"])
         t_c = temp[1] if temp else 20.0
-        rho = air_density(float(self.constants["p_amb"]), t_c)
+        p_hpa, rh = self.ambient()
+        rho = air_density(p_hpa, t_c, rh)
         out_q, out_v, out_r = [], [], []
         for t, v, st in samples:
             if v is None or not is_valid(st):

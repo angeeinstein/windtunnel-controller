@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass, field
 
 R_AIR = 287.05  # J/(kg·K), dry air
+R_VAPOUR = 461.5  # J/(kg·K), water vapour
 
 # Legacy calibration (docs/hardware/airspeed-calibration.md): SDP811 reading s → reference Δp.
 LEGACY_AIRSPEED_POINTS = [
@@ -51,8 +52,17 @@ class AirspeedCalibration:
         return all(self._slope(x) > 0 for x in xs)
 
 
-def air_density(p_hpa: float, t_c: float) -> float:
-    return p_hpa * 100.0 / (R_AIR * (t_c + 273.15))
+def saturation_vapour_pressure(t_c: float) -> float:
+    """hPa over water at t_c in °C (Magnus formula, WMO)."""
+    return 6.112 * math.exp(17.62 * t_c / (243.12 + t_c))
+
+
+def air_density(p_hpa: float, t_c: float, rh_pct: float | None = None) -> float:
+    """Dry air, or moist air when its relative humidity is known: water vapour is lighter than
+    the air it displaces (50 % at 20 °C: about 0.4 % less dense)."""
+    t_k = t_c + 273.15
+    p_v = 0.0 if rh_pct is None else min(max(rh_pct, 0.0), 100.0) / 100.0 * saturation_vapour_pressure(t_c)
+    return (p_hpa - p_v) * 100.0 / (R_AIR * t_k) + p_v * 100.0 / (R_VAPOUR * t_k)
 
 
 def airspeed(dp_pa: float, rho: float) -> float:

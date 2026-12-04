@@ -12,6 +12,8 @@ import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs'
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { modelTitle } from '../lib/model';
+import { useMeasured } from '../lib/measured';
+import { SensorChoice } from '../ui/SensorChoice';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const KIND: Record<ChannelKind, [string, string]> = {
@@ -141,7 +143,11 @@ const CONST_UNITS: Record<string, string> = { aoa: '°', area: 'm²', chord: 'm'
 
 function ConstantsPanel() {
   const M = useLive((s) => s.constants);
+  const pNow = useMeasured('p_amb');
+  const rhNow = useMeasured('humidity');
   if (!M) return null;
+  const pBy = M.measured_by?.p_amb;
+  const rhBy = M.measured_by?.humidity;
   const patch = (body: Partial<Pick<Constants, 'aoa' | 'p_amb'>>) =>
     void api.patch('/api/constants', { body }).then((c) => {
       setLive({ constants: c });
@@ -159,7 +165,11 @@ function ConstantsPanel() {
         ] as [string, string, null][])
       : []),
     [`Moment reference point behind the ${M.kind === 'airfoil' ? 'rod' : 'mount'}`, `${fmt(M.ref_offset, 4)} m`, null],
-    ['Ambient pressure', `${fmt(M.p_amb, 1)} hPa`, ['p_amb', 'hPa', 800, 1100, 1]],
+    [
+      pBy ? 'Ambient pressure (typed in, used while its sensor does not report)' : 'Ambient pressure (typed in)',
+      `${fmt(M.p_amb, 1)} hPa`,
+      ['p_amb', 'hPa', 800, 1100, 1],
+    ],
   ];
   return (
     <section className="panel">
@@ -192,7 +202,26 @@ function ConstantsPanel() {
             ))}
           </tbody>
         </table>
+        <h3 style={{ margin: '14px 0 6px', fontSize: 15 }}>Measured by a sensor</h3>
+        <div className="sensors">
+          <span>Ambient pressure</span>
+          <div className="pick">
+            <SensorChoice what="p_amb" label="Ambient pressure" none="Typed in (above)" />
+            <span className="num">{pBy ? (pNow !== null ? `${fmt(pNow, 1)} hPa` : 'not reporting: typed-in value used') : ''}</span>
+          </div>
+          <span>Humidity</span>
+          <div className="pick">
+            <SensorChoice what="humidity" label="Humidity" none="Not measured (dry air)" />
+            <span className="num">{rhBy ? (rhNow !== null ? `${fmt(rhNow, 0)} %` : 'not reporting: dry air used') : ''}</span>
+          </div>
+          <span>Model angle</span>
+          <div className="pick">
+            <SensorChoice what="aoa" label="Model angle" none="Not measured" />
+            <span className="muted">{M.measured_by?.aoa ? 'shown beside the AoA on the Tunnel screen' : ''}</span>
+          </div>
+        </div>
         <p className="muted" style={{ fontSize: 13, margin: '8px 0 0' }}>
+          The air density uses the measured pressure and humidity while their sensors report (a BME280, for example).
           Constants are saved with every run and can be used in formulas as{' '}
           {Object.entries(CONST_UNITS).map(([k, u], i, all) => (
             <span key={k}>

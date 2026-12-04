@@ -679,6 +679,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/measured-by/{what}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Measured By
+         * @description Which sensor channel measures `what`: "p_amb" (hPa) and "humidity" (%) go into the air
+         *     density instead of the typed-in pressure and dry air; "aoa" (°) is shown beside the angle that
+         *     was set. null: none.
+         */
+        put: operations["set_measured_by_api_measured_by__what__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/outputs": {
         parameters: {
             query?: never;
@@ -1702,6 +1724,11 @@ export interface components {
                 number,
                 number
             ][] | null;
+        };
+        /** MeasuredByBody */
+        MeasuredByBody: {
+            /** Key */
+            key?: string | null;
         };
         /** ModeBody */
         ModeBody: {
@@ -3397,6 +3424,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AdoptBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_measured_by_api_measured_by__what__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                what: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeasuredByBody"];
             };
         };
         responses: {
