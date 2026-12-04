@@ -53,7 +53,7 @@ class RgbLed : public Driver {
       strip_.wait(kStopWaitMs);
       if (strip_.send(black)) strip_.wait(kStopWaitMs);
       strip_.close();
-      release_pin(pin_);
+      ws2812::leave_low(pin_);
     }
     report_stopped();
   }

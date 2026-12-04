@@ -48,4 +48,14 @@ class Strip {
   const char* err_ = nullptr;
 };
 
+// A WS2812 keeps its colour without data, and on a floating data line it can
+// take noise for data. When nothing drives LEDs any more, the line is left
+// pulled low (the pin released, its pull-down on).
+void leave_low(int gpio);
+
+// Switches off `leds` LEDs on `gpio` that nothing drives now (at boot, for a
+// strip the stored config names: it kept the colour it had before the
+// restart), then leaves the line low. Takes an RMT channel for a moment.
+void switch_off(int gpio, int leds);
+
 }  // namespace wt::ws2812

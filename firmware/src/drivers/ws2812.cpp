@@ -4,6 +4,8 @@
 #include <cstring>
 #include <string>
 
+#include "driver.hpp"
+#include "driver/gpio.h"
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
 #include "esp_attr.h"
@@ -192,6 +194,21 @@ bool Strip::send(const uint8_t bytes[3]) {
 bool Strip::wait(int timeout_ms) {
   for (int i = 0; busy_ && i < timeout_ms; ++i) vTaskDelay(1);  // a tick is 1 ms (CONFIG_FREERTOS_HZ)
   return !busy_;
+}
+
+void leave_low(int gpio) {
+  release_pin(gpio);
+  gpio_pulldown_en(gpio_num_t(gpio));
+}
+
+void switch_off(int gpio, int leds) {
+  Strip s;
+  if (s.open(gpio, leds).ok()) {
+    const uint8_t black[3] = {0, 0, 0};
+    if (s.send(black)) s.wait(30);  // 300 LEDs take 9 ms
+    s.close();
+  }
+  leave_low(gpio);
 }
 
 }  // namespace wt::ws2812

@@ -1,5 +1,6 @@
 #include "config_service.hpp"
 
+#include <cstring>
 #include <mutex>
 
 #include "canonical_json.hpp"
@@ -14,6 +15,7 @@
 #include "safe_mode.hpp"
 #include "sha256.hpp"
 #include "store.hpp"
+#include "ws2812.hpp"
 
 namespace wt::config_service {
 namespace {
@@ -23,6 +25,8 @@ namespace {
 // the stored config names is released at boot, before anything else, so a
 // servo stops pulsing and an output goes off until a component takes the pin
 // again (and stays off in safe mode, or when the stored config is invalid).
+// RGB LEDs (rgb_led) keep their colour without data instead: they are sent
+// black, and their data line is left low.
 // The status LED took its pin over already (status::init): when the stored
 // config names that pin too, the LED lets go of it first (a colour LED is
 // darkened), so the LED's blinking never drives what a component wired there.
@@ -30,13 +34,20 @@ void release_config_pins(const cJSON* cfg) {
   const cJSON* comps = cJSON_GetObjectItemCaseSensitive(cfg, "components");
   const cJSON* c;
   cJSON_ArrayForEach(c, comps) {
+    const cJSON* drv = cJSON_GetObjectItemCaseSensitive(c, "driver");
+    bool leds = cJSON_IsString(drv) && std::strcmp(drv->valuestring, "rgb_led") == 0;
+    const cJSON* count = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(c, "params"), "count");
+    int n = cJSON_IsNumber(count) ? int(count->valuedouble) : 1;
     const cJSON* pin;
     cJSON_ArrayForEach(pin, cJSON_GetObjectItemCaseSensitive(c, "pins")) {
       if (!cJSON_IsNumber(pin)) continue;
       int gpio = int(pin->valuedouble);
       if (!GPIO_IS_VALID_GPIO(gpio)) continue;
       if (gpio == status::led_gpio()) status::led_claimed_by_config(true);
-      release_pin(gpio);
+      if (leds)
+        ws2812::switch_off(gpio, n < 1 ? 1 : n > 300 ? 300 : n);
+      else
+        release_pin(gpio);
     }
   }
 }
