@@ -127,6 +127,8 @@ class Connection {
         this.version = version;
         setChannels(msg.channels);
         setConn('open');
+        // A (new) connection: outputs may have changed while this screen was away from it.
+        setLive((s) => ({ outputsVersion: s.outputsVersion + 1 }));
         setLive({
           ready: true,
           clockOffset: msg.server_time / 1000 - Date.now(),
