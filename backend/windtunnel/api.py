@@ -28,7 +28,7 @@ from .control import measure_fan
 from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, make_writer, preview, write_csv
 from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
-from .nodes import TEMPLATES, NodeError, chip_name
+from .nodes import NodeError, chip_name
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
 
@@ -786,7 +786,8 @@ def nodes(c: Core = Depends(core)) -> dict:
     # network: the Wi-Fi newly flashed nodes join (the access point's, or a bench test's)
     return {"nodes": c.hub.summary(), "firmware": c.firmware_summary(),
             "network": {"ssid": c.node_network()[0], "bench": bool(c.settings.nodes.wifi_ssid)},
-            "templates": {k: {"title": v["title"], "chips": v.get("chips")} for k, v in TEMPLATES.items()}}
+            "templates": {k: {"title": v["title"], "chips": v.get("chips"), "user": bool(v.get("user"))}
+                          for k, v in c.hub.templates().items()}}
 
 
 @router.get("/nodes/{device_id}/catalog")
@@ -821,7 +822,34 @@ class AdoptBody(Body):
 
 @router.post("/nodes/{device_id}/adopt", dependencies=ADMIN)
 async def adopt(device_id: str, body: AdoptBody, c: Core = Depends(core)) -> dict:
+    """draft: the template's components without pins when it was made for another chip (the
+    node starts empty; the Configure dialog opens with them to set the pins)."""
     return await _node(c.hub.adopt(device_id, body.name, body.template))
+
+
+class TemplateBody(Body):
+    device_id: str = Field(max_length=64)
+    title: str = Field(min_length=1, max_length=60)
+    components: list[dict] = Field(max_length=32)
+    replace: bool = False  # a template of the same name is replaced (the dialog asked)
+
+
+@router.post("/node-templates", dependencies=ADMIN)
+def save_template(body: TemplateBody, c: Core = Depends(core)) -> dict:
+    """A node's configuration as a template for further nodes (Configure → Save as template)."""
+    try:
+        return {"key": c.hub.save_template(body.device_id, body.title.strip(), body.components, body.replace)}
+    except NodeError as e:
+        raise fail(409 if e.code == "exists" else 400, e.code, e.message) from e
+
+
+@router.delete("/node-templates/{key}", dependencies=ADMIN)
+def delete_template(key: str, c: Core = Depends(core)) -> dict:
+    try:
+        c.hub.delete_template(key)
+    except NodeError as e:
+        raise fail(400, e.code, e.message) from e
+    return {"deleted": key}
 
 
 class ConfigBody(Body):

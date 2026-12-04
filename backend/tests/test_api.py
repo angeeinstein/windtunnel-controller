@@ -1272,22 +1272,70 @@ def test_after_mains_off_an_open_run_ends_at_the_last_sample_and_a_clock_before_
     assert not Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False).clock_ok()
 
 
-def test_a_template_for_classic_esp32_pins_is_refused_for_another_chip(tmp_path):
-    """The tunnel's templates use pins of a classic ESP32 (WROOM-32); an ESP32-S3 has no GPIO 16/17
-    to spare like that: it starts from Empty instead."""
+def test_a_template_for_another_chip_comes_as_a_draft_without_pins(tmp_path):
+    """The tunnel's templates use pins of a classic ESP32 (WROOM-32). On an ESP32-S3 the node
+    starts empty and the template's components come back without pins, for Configure; the node
+    keeps the template's alias, so its channels are pitot.sdp.dp as the airspeed expects."""
     import asyncio
     from types import SimpleNamespace
 
     from windtunnel.app import Core
-    from windtunnel.nodes import NodeError
 
     core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
     hub = core.hub
     did = "wt-0000000000s3"
-    hub.sessions[did] = SimpleNamespace(hello={"fw": {"version": "1.0.5"}, "hw": {"chip": "esp32s3"}})
-    with pytest.raises(NodeError, match="ESP32-S3. Start from Empty"):
-        asyncio.run(hub.adopt(did, "Pitot", "pitot"))
-    assert not hub.node_rows().get(did)
+    hub.sessions[did] = SimpleNamespace(hello={"fw": {"version": "1.0.5"}, "hw": {"chip": "esp32s3"}}, adopted=False, state={},
+                                      ws=SimpleNamespace(client=None), ota=None, config_error=None, drops=0, shift_us=0)
+    sent: list = []
+
+    async def command(device_id, op, args=None, timeout=5.0):
+        sent.append((op, args))
+        return {}
+
+    hub.command = command
+    res = asyncio.run(hub.adopt(did, "Pitot", "pitot"))
+    assert sent == [("config.set", {"config": {"schema": 1, "batch_ms": 100, "components": [], "name": "Pitot"}})]
+    assert [(d["id"], d["driver"], d["pins"]) for d in res["draft"]] == [("i2c0", "i2c_bus", {}), ("sdp", "sdp8xx", {})]
+    assert res["draft"][1]["uses"] == {"bus": "i2c0"} and res["draft"][1]["params"]["address"] == 38
+    row = hub.node_rows()[did]
+    assert (res["alias"], row["alias"], row["template"]) == ("pitot", "pitot", "pitot")
+    # Kept until a configuration is sent: closing Configure does not lose it.
+    summ = next(n for n in hub.summary() if n["device_id"] == did)
+    assert summ["draft"]["title"] == "Pitot node" and summ["draft"]["components"] == res["draft"]
+    comps = [{**res["draft"][0], "pins": {"sda": 8, "scl": 9}}, res["draft"][1]]
+    asyncio.run(hub.set_config(did, {"schema": 1, "batch_ms": 100, "components": comps}))
+    assert next(n for n in hub.summary() if n["device_id"] == did)["draft"] is None
+    # On the chip it was made for, it is applied as it is.
+    did2 = "wt-00000000esp1"
+    hub.sessions[did2] = SimpleNamespace(hello={"fw": {"version": "1.0.5"}, "hw": {"chip": "esp32"}}, adopted=False, state={})
+    res2 = asyncio.run(hub.adopt(did2, "Balance", "balance"))
+    assert res2["draft"] is None and len(sent[-1][1]["config"]["components"]) == 3
+
+
+def test_a_nodes_configuration_is_saved_as_a_template_and_deleted(client):
+    """Configure → Save as template: the components with the node's chip and its alias without
+    the number; a second save under the same name asks first; only saved ones can be deleted."""
+    c = client.app.state.core
+    comps = [{"id": "aoa", "driver": "servo_pwm", "pins": {"signal": 4}, "params": {"min_us": 1000}}]
+    c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,info) VALUES(?,?,?,?,?,?,?)",
+                 ("wt-abc", "Servo 2", "aoa2", "empty", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}),
+                  "", json.dumps({"hw": {"chip": "esp32s3"}})))
+    body = {"device_id": "wt-abc", "title": "AoA servo (S3)", "components": comps}
+    assert client.post("/api/node-templates", json=body).status_code == 403
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.post("/api/node-templates", json=body).json() == {"key": "my-aoa-servo-s3"}
+    tpl = client.get("/api/nodes").json()["templates"]["my-aoa-servo-s3"]
+    assert tpl == {"title": "AoA servo (S3)", "chips": ["esp32s3"], "user": True}
+    saved = c.db.get_setting("node_templates")["my-aoa-servo-s3"]
+    assert saved["alias"] == "aoa" and saved["config"]["components"] == comps
+    again = client.post("/api/node-templates", json=body)
+    assert again.status_code == 409 and again.json()["error"]["code"] == "exists"
+    assert client.post("/api/node-templates", json={**body, "replace": True}).status_code == 200
+    bad = client.post("/api/node-templates", json={**body, "title": "Bad", "components": [comps[0], comps[0]]})
+    assert bad.status_code == 400 and "used twice" in bad.json()["error"]["message"]
+    assert client.delete("/api/node-templates/pitot").status_code == 400  # built in
+    assert client.delete("/api/node-templates/my-aoa-servo-s3").json() == {"deleted": "my-aoa-servo-s3"}
+    assert "my-aoa-servo-s3" not in client.get("/api/nodes").json()["templates"]
 
 
 def test_a_nodes_hardware_report_is_cleaned_before_use():

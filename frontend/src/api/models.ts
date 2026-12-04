@@ -90,6 +90,16 @@ export interface ControllerSettings {
   operator_timeout_s: number;
 }
 
+/** A component as a configuration holds it (a template's, or a draft without pins). */
+export interface ConfigComponent {
+  id: string;
+  driver: string;
+  pins: Record<string, number>;
+  params?: Record<string, unknown>;
+  uses?: Record<string, string>;
+  failsafe?: Record<string, unknown>;
+}
+
 export interface NodeComponent {
   id: string;
   driver: string;
@@ -131,6 +141,8 @@ export interface NodeSummary {
   simulated: boolean;
   components: NodeComponent[];
   config?: { schema?: number; batch_ms?: number; components?: unknown[] } | null;
+  /** a template's components waiting for their pins (adopted from a template for another chip) */
+  draft?: { title: string; components: ConfigComponent[] } | null;
   last_seen?: number | null;
   ota?: { percent: number | null; state: string } | null;
   /** the node rejected its stored config (it keeps running the previous one) */
@@ -364,7 +376,9 @@ export interface NodesResponse {
   /** the Wi-Fi newly flashed nodes join: the access point's, or the owner's in a bench test */
   network: { ssid: string; bench: boolean };
   /** chips: the chips whose pins the template uses (the tunnel's are classic ESP32); null for any */
-  templates: Record<string, { title: string; chips?: string[] | null }>;
+  /** chips: the chips whose pins the template uses (built in: classic ESP32; saved: the chip it
+      was saved from); null for any. user: saved from a node (can be deleted). */
+  templates: Record<string, { title: string; chips?: string[] | null; user?: boolean }>;
 }
 
 export interface AirspeedCalibration {
