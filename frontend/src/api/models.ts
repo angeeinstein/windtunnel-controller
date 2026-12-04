@@ -90,6 +90,28 @@ export interface ControllerSettings {
   operator_timeout_s: number;
 }
 
+/** An output on a node (backend outputs.py, D57): kind decides the control (switch: on/off;
+    level: 0-100 %, e.g. a dimmable LED; angle: a servo in degrees; value: a plain number). value:
+    what was set here; the node's own report is the live channel `<key>_cmd`. */
+export interface OutputInfo {
+  key: string;
+  node: string;
+  node_name: string;
+  component: string;
+  channel: string;
+  driver: string;
+  kind: 'switch' | 'level' | 'angle' | 'value';
+  unit: string;
+  min: number | null;
+  max: number | null;
+  online: boolean;
+  value: number | null;
+  reported: number | null;
+  roles: string[];
+  /** a control on the Tunnel screen too (chosen in Configure) */
+  dashboard: boolean;
+}
+
 /** A component as a configuration holds it (a template's, or a draft without pins). */
 export interface ConfigComponent {
   id: string;

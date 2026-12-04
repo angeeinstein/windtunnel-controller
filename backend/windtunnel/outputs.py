@@ -1,0 +1,159 @@
+"""Outputs on the nodes (docs/spec/node-protocol.md, "Actuators and safety"; D57): a switch
+(`gpio_out`), a dimmable output (`pwm_out`, 0-100 %) or a servo angle (`servo_pwm`), set from the
+screens. The backend remembers each value (setting "outputs"), sends it at once and then every half
+second, so the node's lease (failsafe after 1 s without a setpoint) never runs out while the
+server is there, and sends it again when the node reconnects. Which output moves the model's angle
+of attack is chosen explicitly (setting "output_roles"), never guessed from a name; which ones
+have a control on the Tunnel screen too is chosen in Configure (setting "output_dashboard")."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import math
+from typing import Any
+
+from .nodes import NodeError, NodeHub
+
+log = logging.getLogger(__name__)
+
+REPEAT_S = 0.5  # well inside the nodes' default lease of 1 s
+ROLES = ("aoa",)  # what an output can be used as; "aoa": the model's angle of attack
+
+
+class OutputError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _kind(driver: str, unit: str) -> str:
+    """How the screens show it: a switch, a level in %, an angle, or a plain value."""
+    if driver == "gpio_out":
+        return "switch"
+    if driver == "pwm_out":
+        return "level"
+    if unit in ("deg", "°"):
+        return "angle"
+    return "value"
+
+
+class Outputs:
+    def __init__(self, hub: NodeHub, db: Any, store: Any, events: Any) -> None:
+        self.hub = hub
+        self.db = db
+        self.store = store
+        self.events = events  # callable(kind, data): the screens get "outputs.changed"
+        self.values: dict[str, float] = {k: float(v) for k, v in (db.get_setting("outputs", {}) or {}).items()}
+        self.roles: dict[str, str] = dict(db.get_setting("output_roles", {}) or {})
+        self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
+
+    # --- what there is ----------------------------------------------------------------------
+    def entries(self) -> list[dict]:
+        """Every output of every adopted node, with its limits, the value set here and the value
+        the node reports it is driving (its `<channel>_cmd` input, while fresh)."""
+        out = []
+        online = set(self.hub.sessions)
+        for did, row in self.hub.node_rows().items():
+            cat = {d["driver"]: d for d in self.hub.catalog_cache.get(row.get("catalog_hash") or "", [])}
+            for comp in (row.get("config") or {}).get("components", []):
+                d = cat.get(comp.get("driver"))
+                if not d:
+                    continue
+                params = {p["name"]: p.get("default") for p in d.get("params", [])} | (comp.get("params") or {})
+                for ch in d.get("channels", []):
+                    if ch.get("dir") != "out":
+                        continue
+                    key = f"{row['alias']}.{comp['id']}.{ch['name']}"
+                    kind = _kind(comp["driver"], ch.get("unit", ""))
+                    lo, hi = {"switch": (0.0, 1.0), "level": (0.0, 100.0)}.get(kind, (None, None))
+                    if kind == "angle":
+                        lo, hi = params.get("min_deg"), params.get("max_deg")
+                    now = self.store.current(f"{key}_cmd")
+                    out.append({
+                        "key": key, "node": did, "node_name": row["name"], "component": comp["id"],
+                        "channel": ch["name"], "driver": comp["driver"], "kind": kind,
+                        "unit": "%" if kind == "level" else "°" if kind == "angle" else ch.get("unit", ""),
+                        "min": lo, "max": hi, "online": did in online,
+                        "value": self.values.get(key),
+                        "reported": now[1] if now else None,
+                        "roles": [r for r, k in self.roles.items() if k == key],
+                        "dashboard": key in self.dashboard,
+                    })
+        return out
+
+    def _entry(self, key: str) -> dict:
+        e = next((x for x in self.entries() if x["key"] == key), None)
+        if not e:
+            raise OutputError("not_found", f"There is no output {key}.")
+        return e
+
+    def role(self, role: str) -> dict | None:
+        """The output used as `role` ("aoa"), if it is still there."""
+        key = self.roles.get(role)
+        return next((x for x in self.entries() if x["key"] == key), None) if key else None
+
+    # --- setting ------------------------------------------------------------------------------
+    async def set(self, key: str, value: float) -> dict:
+        e = self._entry(key)
+        if not math.isfinite(value):
+            raise OutputError("invalid_value", "Enter a number.")
+        if e["kind"] == "switch":
+            value = 1.0 if value >= 0.5 else 0.0
+        lo, hi = e["min"], e["max"]
+        if lo is not None and hi is not None and not lo <= value <= hi:
+            unit = e["unit"]
+            raise OutputError("out_of_range", f"{e['component']} on {e['node_name']} goes from {lo:g}{unit} to {hi:g}{unit}.")
+        self.values[key] = value
+        self.db.set_setting("outputs", self.values)
+        self.db.event("output.set", {"key": key, "value": value})
+        await self._send(e["node"])
+        self.events("outputs.changed", {"key": key, "value": value})
+        return {**e, "value": value}
+
+    def set_dashboard(self, key: str, on: bool) -> None:
+        """Whether the output has a control on the Tunnel screen (beside the value cards). Kept
+        for outputs that are not there right now (a node being reconfigured keeps its choice)."""
+        if on:
+            self.dashboard.add(key)
+        else:
+            self.dashboard.discard(key)
+        self.db.set_setting("output_dashboard", sorted(self.dashboard))
+        self.events("outputs.changed", {"key": key, "dashboard": on})
+
+    def set_role(self, role: str, key: str | None) -> None:
+        if role not in ROLES:
+            raise OutputError("invalid_role", f"Unknown role {role}.")
+        if key is None:
+            self.roles.pop(role, None)
+        else:
+            e = self._entry(key)
+            if role == "aoa" and e["kind"] != "angle":
+                raise OutputError("invalid_role", "The angle of attack is moved by an output in degrees (a servo).")
+            self.roles[role] = key
+        self.db.set_setting("output_roles", self.roles)
+        self.db.event("output.role", {"role": role, "key": key})
+        self.events("outputs.changed", {"role": role, "key": key})
+
+    # --- to the nodes -------------------------------------------------------------------------
+    async def _send(self, device_id: str) -> None:
+        """Every value set here for one node, in one `set` message (the node's lease starts over)."""
+        row = self.hub.node_rows().get(device_id)
+        if not row or device_id not in self.hub.sessions:
+            return
+        prefix = f"{row['alias']}."
+        v = {k[len(prefix):]: val for k, val in self.values.items() if k.startswith(prefix)}
+        if v:
+            with contextlib.suppress(NodeError, OSError, RuntimeError):
+                await self.hub.set_outputs(device_id, v)
+
+    async def run(self) -> None:
+        while True:
+            for did in list(self.hub.sessions):
+                try:
+                    await self._send(did)
+                except Exception:  # noqa: BLE001 - one node must not stop the others
+                    log.exception("sending outputs to %s", did)
+            await asyncio.sleep(REPEAT_S)

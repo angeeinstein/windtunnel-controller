@@ -45,6 +45,8 @@ export interface LiveState {
   jobs: Record<string, Job>;
   /** Bumped when runs change (events), so lists reload. */
   runsVersion: number;
+  /** goes up when an output, its role or its place on the Tunnel screen changed (outputs.changed) */
+  outputsVersion: number;
 }
 
 export const DEFAULT_DISPLAY: Display = { theme: 'auto', vunit: 'm/s', decimal: '.' };
@@ -71,6 +73,7 @@ export const useLive = create<LiveState>()(() => ({
   pin: null,
   jobs: {},
   runsVersion: 0,
+  outputsVersion: 0,
 }));
 
 export const live = () => useLive.getState();

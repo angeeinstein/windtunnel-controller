@@ -196,6 +196,8 @@ class Connection {
       setLive({ constants: data as never });
     } else if (kind === 'controller.changed') {
       setLive({ controller: data as never });
+    } else if (kind === 'outputs.changed') {
+      setLive((s) => ({ outputsVersion: s.outputsVersion + 1 }));
     } else if (kind === 'run.started' || kind === 'run.ended') {
       setLive((s) => ({ runsVersion: s.runsVersion + 1 }));
       void api

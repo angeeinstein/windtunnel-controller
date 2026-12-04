@@ -29,6 +29,7 @@ from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, m
 from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
 from .nodes import NodeError, chip_name
+from .outputs import OutputError
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
 
@@ -372,6 +373,12 @@ def _swapped(old: dict, new: dict) -> bool:
 @router.patch("/constants")
 async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     values = body.model_dump(exclude_none=True)
+    aoa_out = c.outputs.role("aoa") if "aoa" in values else None
+    if aoa_out:  # the AoA has a servo (D57): it moves there first; a refused angle is not stored
+        try:
+            await c.outputs.set(aoa_out["key"], float(values["aoa"]))
+        except OutputError as e:
+            raise fail(400, e.code, e.message) from e
     if values.get("model_tag"):
         row = c.library.by_tag(values["model_tag"])
         if row is None:
@@ -825,6 +832,51 @@ async def adopt(device_id: str, body: AdoptBody, c: Core = Depends(core)) -> dic
     """draft: the template's components without pins when it was made for another chip (the
     node starts empty; the Configure dialog opens with them to set the pins)."""
     return await _node(c.hub.adopt(device_id, body.name, body.template))
+
+
+# ---------------------------------------------------------------- outputs (D57)
+@router.get("/outputs")
+def outputs(c: Core = Depends(core)) -> dict:
+    """Every output on the adopted nodes: kind (switch, level, angle, value), limits, the value
+    set here, the value the node drives (reported), its roles and whether the Tunnel screen shows it."""
+    return {"outputs": c.outputs.entries(), "roles": dict(c.outputs.roles)}
+
+
+class OutputBody(Body):
+    value: float
+
+
+# Without the PIN, like the fan: whoever runs the tunnel switches its lights and moves the model.
+@router.put("/outputs/{key}")
+async def set_output(key: str, body: OutputBody, c: Core = Depends(core)) -> dict:
+    try:
+        return await c.outputs.set(key, body.value)
+    except OutputError as e:
+        raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e
+
+
+class DashboardBody(Body):
+    on: bool
+
+
+@router.put("/outputs/{key}/dashboard", dependencies=ADMIN)
+def set_output_dashboard(key: str, body: DashboardBody, c: Core = Depends(core)) -> dict:
+    c.outputs.set_dashboard(key, body.on)
+    return {"key": key, "dashboard": body.on}
+
+
+class RoleBody(Body):
+    key: str | None = Field(None, max_length=200)
+
+
+@router.put("/output-roles/{role}", dependencies=ADMIN)
+def set_output_role(role: str, body: RoleBody, c: Core = Depends(core)) -> dict:
+    """Which output is used as `role`: "aoa", the model's angle of attack (a servo); null: none."""
+    try:
+        c.outputs.set_role(role, body.key)
+    except OutputError as e:
+        raise fail(400, e.code, e.message) from e
+    return {"roles": dict(c.outputs.roles)}
 
 
 class TemplateBody(Body):

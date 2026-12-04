@@ -11,6 +11,8 @@ import { ConsoleWatch, diagnosis, type StepState } from '../lib/nodeconsole';
 import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard } from '../lib/webflash';
 import { adminAction, confirmDialog, promptText, requireAdmin } from '../ui/dialogs';
 import { LogBox } from '../ui/LogBox';
+import { OutputControl } from '../ui/OutputControl';
+import { useOutputs } from '../lib/outputs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
@@ -271,6 +273,7 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
               configuration to fix it.
             </div>
           ) : null}
+          {n.adopted ? <NodeOutputs n={n} /> : null}
           <div className="tw">
             {n.components.length ? (
               <table className="t">
@@ -424,6 +427,27 @@ interface EditComp {
   failsafe?: Record<string, unknown>;
 }
 
+/** The node's outputs (D57) with their controls: a switch, a slider or an angle. */
+function NodeOutputs({ n }: { n: NodeSummary }) {
+  const { outputs, roles } = useOutputs();
+  const mine = (outputs ?? []).filter((o) => o.node === n.device_id);
+  if (!mine.length) return null;
+  return (
+    <div className="outs">
+      {mine.map((o) => (
+        <div key={o.key} className="outrow">
+          <span>
+            <b className="mono">{o.component}</b>
+            {roles.aoa === o.key ? <span className="pill">moves the AoA</span> : null}
+            {o.dashboard ? <span className="faint"> · on the Tunnel screen</span> : null}
+          </span>
+          <OutputControl o={o} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const editComp = (c: ConfigComponent | NodeComponent): EditComp => ({
   id: c.id,
   driver: c.driver,
@@ -453,6 +477,12 @@ function ConfigDialog({
   const [name, setName] = useState(n.name);
   const [initial] = useState<EditComp[]>(() => (draft ? draft.components : n.components).map(editComp));
   const [comps, setComps] = useState<EditComp[]>(initial);
+  // Which outputs get a control on the Tunnel screen (kept on the server, not on the node).
+  const { outputs } = useOutputs();
+  const [dash, setDash] = useState<Record<string, boolean>>({});
+  const outKey = (c: EditComp, ch: string) => `${n.alias}.${c.id}.${ch}`;
+  const onDash = (key: string) => dash[key] ?? outputs?.find((o) => o.key === key)?.dashboard ?? false;
+  const dashChanged = Object.entries(dash).filter(([k, v]) => v !== (outputs?.find((o) => o.key === k)?.dashboard ?? false));
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [newDrv, setNewDrv] = useState('');
@@ -487,6 +517,7 @@ function ConfigDialog({
           path: { device_id: n.device_id },
           body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } },
         });
+        for (const [key, on] of dashChanged) await api.put('/api/outputs/{key}/dashboard', { path: { key }, body: { on } });
         close();
         onDone();
         toast(r.applied ? `${name}: configuration checked and applied` : `${name} is offline: the configuration is saved and goes to the node when it connects`);
@@ -542,7 +573,7 @@ function ConfigDialog({
   const chip = n.chip ? chipName(n.chip) : 'node';
   const problems = drivers ? configProblems(comps, cat, n.pins, chip) : new Map<string, string>();
   const dismiss = useDismiss(close);
-  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || !!newId;
+  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || !!newId || dashChanged.length > 0;
   const unsaved = `Discard your changes to ${n.name}? They have not been sent to the node.`;
   return (
     <Modal
@@ -672,6 +703,20 @@ function ConfigDialog({
                         onChange={(v) => upd(i, (x) => ({ ...x, params: { ...x.params, [p.name]: v } }))}
                       />
                     ))}
+                    {(desc?.channels ?? [])
+                      .filter((ch) => ch.dir === 'out')
+                      .map((ch) => (
+                        <label key={`dash-${ch.name}`} style={{ gridColumn: '1/-1', display: 'flex', gap: 8, alignItems: 'center', fontSize: 15 }}>
+                          <input
+                            type="checkbox"
+                            style={{ width: 20, height: 20 }}
+                            checked={onDash(outKey(c, ch.name))}
+                            onChange={(e) => setDash((d) => ({ ...d, [outKey(c, ch.name)]: e.target.checked }))}
+                          />{' '}
+                          Show on the Tunnel screen{desc && desc.channels.filter((x) => x.dir === 'out').length > 1 ? ` (${ch.name})` : ''}: a{' '}
+                          {c.driver === 'gpio_out' ? 'switch' : c.driver === 'pwm_out' ? 'slider' : 'control'} beside the values
+                        </label>
+                      ))}
                     {notes.length ? (
                       <div className="note warn" style={{ gridColumn: '1/-1', fontSize: 14 }}>
                         {notes.map((t) => (

@@ -11,9 +11,11 @@ import { Icon } from '../lib/icons';
 import { isProgramRun, pauseProgram, stepText, stopProgram } from '../lib/program';
 import { connection } from '../store/connection';
 import { noteStop, serverNow, setLive, stopsSoFar, useLive } from '../store/live';
-import { confirmDialog, keypad } from '../ui/dialogs';
+import { confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
+import { OutputCards } from '../ui/OutputControl';
+import { useOutputs } from '../lib/outputs';
 import { modelTitle } from '../lib/model';
 
 const STATE: Record<ControllerStateName, [string, string]> = {
@@ -51,7 +53,7 @@ export function TunnelView() {
         <ChartPanel title="Airspeed" keys={['airspeed', 'control.setpoint', 'fan.output']} span={120} onExpand={openPlot} />
         <ChartPanel title="Forces" keys={['lift', 'drag']} span={120} onExpand={openPlot} />
       </div>
-      <ValueCards cards={CARDS} />
+      <ValueCards cards={CARDS} extra={<OutputCards />} />
     </div>
   );
 }
@@ -336,7 +338,18 @@ function NowPanel() {
   const tol = useLive((s) => s.controller?.tolerance ?? 0.2);
   const v = useLive((s) => (s.values.airspeed?.fresh ? s.values.airspeed.v : null));
   const constants = useLive((s) => s.constants);
-  const aoaNode = useLive((s) => s.nodes.find((n) => n.online && n.components.some((c) => c.driver === 'servo_pwm')));
+  // The servo that moves the model (D57), chosen here; without one the AoA is set by hand.
+  const { outputs, roles } = useOutputs();
+  const servos = (outputs ?? []).filter((o) => o.kind === 'angle');
+  const aoaOut = servos.find((o) => o.key === roles.aoa) ?? null;
+  const chooseServo = (key: string) =>
+    requireAdmin(
+      () =>
+        void api
+          .put('/api/output-roles/{role}', { path: { role: 'aoa' }, body: { key: key || null } })
+          .then(() => toast(key ? 'The AoA now moves that servo' : 'The AoA is set by hand again'), fail),
+      'Choosing what moves the model needs the admin PIN.',
+    );
   const air = control.mode === 'airspeed';
   const running = control.mode !== 'stopped';
   return (
@@ -371,13 +384,15 @@ function NowPanel() {
               className="btn sm"
               onClick={() =>
                 keypad({
-                  title: 'Angle of attack (set by hand)',
+                  title: aoaOut ? 'Angle of attack' : 'Angle of attack (set by hand)',
                   unit: '°',
                   value: constants?.aoa ?? 0,
-                  min: -15,
-                  max: 25,
+                  min: aoaOut?.min ?? -15,
+                  max: aoaOut?.max ?? 25,
                   dig: 1,
-                  hint: 'Enter the angle you set on the model. It is stored with the data and used for the coefficients.',
+                  hint: aoaOut
+                    ? `The servo ${aoaOut.component} on ${aoaOut.node_name} moves the model to this angle. It is stored with the data and used for the coefficients.`
+                    : 'Enter the angle you set on the model. It is stored with the data and used for the coefficients.',
                   onOk: (a) =>
                     void api.patch('/api/constants', { body: { aoa: a } }).then((c) => {
                       setLive({ constants: c });
@@ -389,8 +404,22 @@ function NowPanel() {
               AoA <span className="num">{fmt(constants?.aoa, 1)}</span>°
             </button>
           </dd>
-          <dt>AoA actuator</dt>
-          <dd className="muted">{aoaNode ? `${aoaNode.name} connected; set the AoA by hand for now` : 'None connected (AoA set by hand)'}</dd>
+          <dt>AoA moved by</dt>
+          <dd>
+            {servos.length || aoaOut ? (
+              <select aria-label="What moves the angle of attack" value={aoaOut?.key ?? ''} onChange={(e) => chooseServo(e.target.value)} style={{ minHeight: 32 }}>
+                <option value="">Set by hand</option>
+                {servos.map((o) => (
+                  <option key={o.key} value={o.key}>
+                    Servo {o.component} on {o.node_name}
+                    {o.online ? '' : ' (offline)'}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="muted">Set by hand (no servo on a node)</span>
+            )}
+          </dd>
         </dl>
       </div>
     </section>

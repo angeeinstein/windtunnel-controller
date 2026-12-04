@@ -239,6 +239,16 @@ input[type=range].big.fan::-webkit-slider-thumb,input[type=range].big.fan::-moz-
 .val .n .pill{margin-left:auto;font-size:11px;padding:1px 7px}
 .val .v{font-family:var(--f-num);font-size:38px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
 .val .u{font-size:15px;color:var(--muted);font-weight:600;margin-left:4px}
+/* Outputs on the nodes (OutputControl): a switch, a slider, or an angle on the keypad */
+.outctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;grid-column:1/-1}
+.outctl.level input[type=range]{flex:1;min-width:120px;accent-color:var(--accent)}
+.outctl .num{font-family:var(--f-num);font-variant-numeric:tabular-nums;font-weight:600}
+.outcard{cursor:default}
+.toggle{position:relative;width:52px;height:30px;border-radius:15px;border:1px solid var(--line);background:var(--panel-2);cursor:pointer;padding:0;flex:none}
+.toggle i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--muted);transition:left .15s,background .15s}
+.toggle.on{background:var(--accent-soft);border-color:var(--accent)}
+.toggle.on i{left:25px;background:var(--accent)}
+.toggle:disabled{opacity:.5;cursor:default}
 .val .q{font-size:13px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;line-height:1.3}
 .val.stale .v{color:var(--faint)}
 /* connection lost (App.tsx Banners): every live value is the last one received */
@@ -455,3 +465,10 @@ td.kind.other,span.kind.other{color:var(--moment)}
 @media (max-width:600px){.t .wide-only{display:none}}
 .seg.wrap{flex-wrap:wrap}.seg.wrap button{flex:1 1 auto}
 .dg .st button:disabled{opacity:.4;cursor:not-allowed}
+
+/* A node's outputs on its card (NodeOutputs) */
+.outs{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.outrow{display:grid;grid-template-columns:minmax(120px,200px) 1fr;gap:12px;align-items:center}
+.outrow .pill{margin-left:8px;font-size:11px}
+.outrow .outctl{grid-column:auto}
+@media (max-width:600px){.outrow{grid-template-columns:minmax(0,1fr)}}

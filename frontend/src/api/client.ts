@@ -71,6 +71,10 @@ interface ResponseMap {
   /** draft: the template's components without pins when it was made for another chip */
   'post /api/nodes/{device_id}/adopt': { alias: string; draft: M.ConfigComponent[] | null };
   'post /api/node-templates': { key: string };
+  'get /api/outputs': { outputs: M.OutputInfo[]; roles: Record<string, string> };
+  'put /api/outputs/{key}': M.OutputInfo;
+  'put /api/outputs/{key}/dashboard': { key: string; dashboard: boolean };
+  'put /api/output-roles/{role}': { roles: Record<string, string> };
   'delete /api/node-templates/{key}': { deleted: string };
   'post /api/nodes/console/stop': { stopped: boolean };
   'get /api/system': M.SystemInfo;

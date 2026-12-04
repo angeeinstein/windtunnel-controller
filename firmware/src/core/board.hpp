@@ -47,7 +47,9 @@ struct Chip {
   std::vector<int> adc1;     // GPIO of ADC1 channel 0, 1, ...
   bool has_adc2;             // ADC2 exists but cannot be used while WiFi is on
   int i2c_buses;             // I2C controllers (i2c_bus components)
-  int ledc_channels;         // LED PWM channels (servo_pwm components)
+  int ledc_channels;         // LED PWM channels (servo_pwm and pwm_out components)
+  int ledc_timers;           // LED PWM timers: one per PWM frequency in use
+  int ledc_timer_bits;       // widest LED PWM resolution (bits), limits the lowest frequency
   std::vector<PinRule> errors;    // refused; the first rule that matches decides
   std::vector<PinRule> warnings;  // allowed with a remark; the first that matches
 };

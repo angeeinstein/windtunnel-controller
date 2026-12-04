@@ -28,6 +28,7 @@ from .db import Database, SampleWriter
 from .derive import Deriver
 from .library import ModelLibrary
 from .nodes import NodeError, NodeHub
+from .outputs import Outputs
 from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
 from .sim.nodes import SimNode, make_nodes
 from .sim.plant import Plant
@@ -114,6 +115,7 @@ class Core:
         # The first PIN: the demo PIN in a demo, otherwise 4 random digits (`./windtunnel info`).
         self.auth = Auth(self.db, Auth.DEMO_PIN if settings.simulated else f"{secrets.randbelow(10**4):04d}")
         self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
+        self.outputs = Outputs(self.hub, self.db, self.store, self.ui.event)
         # The tunnel: the real agent. A demo: the real one for what the machine can do, simulated
         # for the rest (agent_simulate). Tests and development without an agent: all simulated.
         self.agent: Any = (SimulatedAgent(settings.data_dir) if not settings.agent_socket
@@ -482,7 +484,7 @@ class Core:
         self.ui.loop = loop
         self.jobs.loop = loop
         for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
-                     self.refresh_flags(), self.clock_watch(), self.resume_system_job()):
+                     self.refresh_flags(), self.clock_watch(), self.resume_system_job(), self.outputs.run()):
             self.tasks.append(loop.create_task(coro))
         pending = self.db.get_setting("ap_rollback")
         if pending:  # an AP change was waiting for confirmation when the backend stopped

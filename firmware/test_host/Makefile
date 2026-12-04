@@ -53,6 +53,10 @@ test: build/tests
 	@./build/tests --pins esp32 | python3 -c "import json,sys; sys.exit(json.load(sys.stdin) != json.load(open('../../backend/windtunnel/sim/pins_esp32.json')))" \
 	  || { echo "backend/windtunnel/sim/pins_esp32.json differs from the firmware: ./build/tests --pins esp32 > it"; exit 1; }
 	@echo "sim/pins_esp32.json matches the firmware"
+	@# ... and offer the firmware's driver catalogue, byte for byte (its hash is the firmware's).
+	@./build/tests --catalog | head -n 1 | cmp -s - ../../backend/windtunnel/sim/catalog.json \
+	  || { echo "backend/windtunnel/sim/catalog.json differs from the firmware: ./build/tests --catalog | head -n 1 > it"; exit 1; }
+	@echo "sim/catalog.json matches the firmware"
 
 clean:
 	rm -rf build
