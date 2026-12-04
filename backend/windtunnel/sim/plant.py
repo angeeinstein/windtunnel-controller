@@ -32,7 +32,8 @@ class Plant:
     drive: float = 0.0         # what the cabinet actually applies (current-limited ramp)
     v: float = 0.0             # true airspeed m/s
     t_air: float = 21.3        # °C
-    p_amb: float = 975.0       # hPa
+    p_amb: float = 978.2       # hPa: the room's true pressure (the typed-in default is 975, as on a real day)
+    rh: float = 45.0           # % relative humidity
     aoa_deg: float = 4.0
     chord: float = 0.10        # reference length
     area: float = 0.02         # reference area
@@ -64,7 +65,7 @@ class Plant:
 
     @property
     def rho(self) -> float:
-        return air_density(self.p_amb, self.t_air)
+        return air_density(self.p_amb, self.t_air, self.rh)
 
     def gauss(self) -> float:
         return self.rng.gauss(0.0, 1.0)

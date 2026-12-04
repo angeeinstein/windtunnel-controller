@@ -101,7 +101,7 @@ export function CalibrationView() {
           <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Curve cal={A} now={values[cal.sources.dp]?.fresh ? values[cal.sources.dp].v : null} />
             <div className="code">
-              {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ)      (v in m/s)\nρ = 100 · p_amb / (287.05 · T)      (p_amb in hPa, × 100 gives Pa; T in K)`}
+              {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ)      (v in m/s)\nρ = 100 · p_amb / (287.05 · T)      (p_amb in hPa, measured or typed in; × 100 gives Pa; T in K; moist air with a humidity sensor)`}
             </div>
             <dl className="kv">
               <dt>Calibrated</dt>

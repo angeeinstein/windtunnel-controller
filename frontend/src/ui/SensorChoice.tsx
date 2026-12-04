@@ -1,18 +1,20 @@
 /* Which sensor measures the ambient pressure, the humidity or the model's angle (D59): a choice
-   among the node channels in the right unit, made with the admin PIN. */
+   among the node channels that can (backend derive.py MEASURABLE), made with the admin PIN. */
 import { api, errorMessage } from '../api/client';
 import type { Measurable } from '../api/models';
 import { setLive, useLive } from '../store/live';
 import { requireAdmin } from './dialogs';
 import { toast } from './overlay-store';
 
-const UNIT: Record<Measurable, string> = { p_amb: 'hPa', humidity: '%', aoa: '°' };
+/** The driver channels that measure each (an output's `_cmd` echo or the AS5600's unzeroed `raw`
+    have the same units, but do not). */
+const CAN: Record<Measurable, string[]> = { p_amb: ['bme280.pressure'], humidity: ['bme280.humidity'], aoa: ['as5600.angle'] };
 
 export function SensorChoice({ what, none, label }: { what: Measurable; none: string; label: string }) {
   const chosen = useLive((s) => s.constants?.measured_by?.[what] ?? null);
   const channels = useLive((s) => s.channels);
   const options = Object.values(channels)
-    .filter((c) => c.kind === 'node' && c.unit === UNIT[what])
+    .filter((c) => c.kind === 'node' && CAN[what].includes(`${c.origin.driver}.${c.origin.channel}`))
     .sort((a, b) => a.label.localeCompare(b.label));
   const choose = (key: string) =>
     requireAdmin(

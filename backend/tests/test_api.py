@@ -1539,8 +1539,11 @@ def test_sensors_measure_the_ambient_pressure_humidity_and_aoa(client):
     from windtunnel.physics import air_density
 
     c = client.app.state.core
-    for key, unit in (("room.env.pressure", "hPa"), ("room.env.humidity", "%"), ("room.env.temp", "°C"), ("model.rod.angle", "°")):
-        c.store.define(Channel(key, key, unit, kind="node", max_age_ms=5000))
+    for key, unit in (("room.env.pressure", "hPa"), ("room.env.humidity", "%"), ("room.env.temp", "°C"), ("model.rod.angle", "°"),
+                      ("light.strip.duty_cmd", "%")):
+        drv, _, ch = key.split(".", 1)[1].partition(".")
+        origin = {"driver": {"env": "bme280", "rod": "as5600", "strip": "pwm_out"}[drv], "channel": ch}
+        c.store.define(Channel(key, key, unit, kind="node", max_age_ms=5000, origin=origin))
     t = now_us()
     c.store.add("room.env.pressure", [(t, 1003.0, 0)])
     c.store.add("room.env.humidity", [(t, 60.0, 0)])
@@ -1554,7 +1557,16 @@ def test_sensors_measure_the_ambient_pressure_humidity_and_aoa(client):
     assert c.deriver.constant_env()["p_amb"] == 1003.0  # formulas use the measured pressure too
     assert air_density(*c.deriver.ambient()[:1], 20, c.deriver.ambient()[1]) < air_density(1003.0, 20)
     bad = client.put("/api/measured-by/p_amb", json={"key": "room.env.temp"})
-    assert bad.status_code == 400 and "hPa" in bad.json()["error"]["message"]
+    assert bad.status_code == 400 and "bme280.pressure" in bad.json()["error"]["message"]
+    # A dimmer's echo is in % too, but it is not a humidity.
+    assert client.put("/api/measured-by/humidity", json={"key": "light.strip.duty_cmd"}).status_code == 400
+    # A run keeps the air the density used, beside the typed-in pressure.
+    assert c.deriver.run_constants()["air"] == {"p_amb": 1003.0, "humidity": 60.0}
+    assert c.deriver.run_constants()["p_amb"] == 975.0
+    # A garbled reading is not used: the typed-in pressure instead (it would make the density 0).
+    c.store.add("room.env.pressure", [(t + 1, 0.0, 0)])
+    assert c.deriver.ambient()[0] == 975.0
+    c.store.add("room.env.pressure", [(t + 2, 1003.0, 0)])
     assert client.put("/api/measured-by/p_amb", json={"key": "airspeed"}).status_code == 400  # not a sensor
     assert client.put("/api/measured-by/wind", json={"key": None}).status_code == 400
     assert client.put("/api/measured-by/aoa", json={"key": "model.rod.angle"}).status_code == 200

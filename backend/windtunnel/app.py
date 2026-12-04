@@ -104,7 +104,7 @@ class Core:
                                                                    settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
         self.control = ControlService(self.store, self.db, fan, self.ui.event)
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).
-        self.runs = RunService(self.db, self.deriver.constants_dict)
+        self.runs = RunService(self.db, self.deriver.run_constants)
         self.library = ModelLibrary(self.db)
         self._after_stop()
         if self.plant:
@@ -161,7 +161,7 @@ class Core:
         if self.plant:
             c = self.deriver.constants
             env = self.deriver.constant_env()
-            self.plant.aoa_deg, self.plant.p_amb = float(c["aoa"]), float(c["p_amb"])
+            self.plant.aoa_deg = float(c["aoa"])
             self.plant.area, self.plant.chord, self.plant.ref_offset = env["area"], env["chord"], env["ref_offset"]
 
     def _seed_demo(self) -> None:

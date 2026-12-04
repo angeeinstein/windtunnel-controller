@@ -244,9 +244,9 @@ class SimNode:
         g = self.plant.gauss
         for c in self.components("ads1115"):  # e.g. an analogue pressure sensor: 0.5 V at zero
             out.append((f"{c['id']}.mv", 500.0 + 40.0 * self.plant.v + 0.5 * g()))
-        for c in self.components("bme280"):  # the room: a little off the typed-in pressure
-            out += [(f"{c['id']}.pressure", self.plant.p_amb + 3.2 + 0.02 * g()), (f"{c['id']}.temp", self.plant.t_air - 0.4 + 0.01 * g()),
-                    (f"{c['id']}.humidity", 45.0 + 0.1 * g())]
+        for c in self.components("bme280"):  # the room as it is (the typed-in pressure is a little off)
+            out += [(f"{c['id']}.pressure", self.plant.p_amb + 0.02 * g()), (f"{c['id']}.temp", self.plant.t_air - 0.4 + 0.01 * g()),
+                    (f"{c['id']}.humidity", self.plant.rh + 0.1 * g())]
         for c in self.components("as5600"):  # on the model's rod: the servo stops a little short under load
             p = c.get("params") or {}
             angle = self.plant.aoa_deg - 0.02 * self.plant.v * self.plant.v / 10 + 0.03 * g()
