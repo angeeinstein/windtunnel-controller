@@ -1587,11 +1587,14 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
     # A request refused for another reason does not move the servo first.
     assert client.patch("/api/constants", json={"aoa": 3, "model_tag": "X99"}).status_code == 404
     assert c.outputs.values["aoa.aoa.angle"] == 12.0
-    # Removing the light forgets its value and card; forgetting the node forgets the role too.
+    # Removing the light forgets its value and card; narrowing the servo's range brings its
+    # value (and the AoA it moves) inside; forgetting the node forgets the role too.
     del c.hub.sessions["wt-out"]  # offline: the configuration is stored for later
-    r = client.put("/api/nodes/wt-out/config", json={"config": {"schema": 1, "batch_ms": 100, "components": comps[:1]}})
+    narrow = [{**comps[0], "params": {"min_deg": -15, "max_deg": 10}}]
+    r = client.put("/api/nodes/wt-out/config", json={"config": {"schema": 1, "batch_ms": 100, "components": narrow}})
     assert r.json() == {"ok": True, "applied": False}, r.json()
     assert "aoa.light.state" not in c.outputs.values and "aoa.light.state" not in c.outputs.dashboard
-    assert c.outputs.values == {"aoa.aoa.angle": 12.0}
+    assert c.outputs.values == {"aoa.aoa.angle": 10.0}
+    assert client.get("/api/state").json()["constants"]["aoa"] == 10
     client.delete("/api/nodes/wt-out")
     assert c.outputs.values == {} and c.outputs.roles == {} and c.db.get_setting("output_roles") == {}

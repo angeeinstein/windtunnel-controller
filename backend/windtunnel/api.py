@@ -925,7 +925,12 @@ class ConfigBody(Body):
 @router.put("/nodes/{device_id}/config", dependencies=ADMIN)
 async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) -> dict:
     applied = await _node(c.hub.set_config(device_id, body.config))
-    c.outputs.prune()  # outputs removed or renamed keep no old value, role or card
+    # Outputs removed or renamed keep no old value, role or card; values outside narrowed limits
+    # are brought inside, and the AoA follows its servo there.
+    moved = c.outputs.prune()
+    aoa_key = c.outputs.roles.get("aoa")
+    if aoa_key in moved:
+        _aoa_follows(c, moved[aoa_key])
     return {"ok": True, "applied": applied}
 
 

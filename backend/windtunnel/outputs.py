@@ -139,12 +139,24 @@ class Outputs:
         self.db.event("output.role", {"role": role, "key": key})
         self.events("outputs.changed", {"role": role, "key": key})
 
-    def prune(self) -> None:
-        """Forget values, roles and Tunnel-screen choices of outputs that are no longer there (a
-        component removed or renamed, a node forgotten): a later output of the same name, or a
-        node that gets the freed alias, must start from its own initial state, not an old value."""
-        keys = {e["key"] for e in self.entries()}
-        values = {k: v for k, v in self.values.items() if k in keys}
+    def prune(self) -> dict[str, float]:
+        """After a node's configuration changed: forget values, roles and Tunnel-screen choices
+        of outputs that are no longer there (a component removed or renamed, a node forgotten),
+        so a later output of the same name, or a node that gets the freed alias, starts from its
+        own initial state; and bring values inside limits that were narrowed (the node would
+        clamp them, and what is recorded must be where it is). Returns the values it moved."""
+        now = {e["key"]: e for e in self.entries()}
+        keys = set(now)
+        values: dict[str, float] = {}
+        moved: dict[str, float] = {}
+        for k, v in self.values.items():
+            if k not in now:
+                continue
+            lo, hi = now[k]["min"], now[k]["max"]
+            nv = min(max(v, lo), hi) if lo is not None and hi is not None else v
+            values[k] = nv
+            if nv != v:
+                moved[k] = nv
         roles = {r: k for r, k in self.roles.items() if k in keys}
         dashboard = self.dashboard & keys
         if (values, roles, dashboard) != (self.values, self.roles, self.dashboard):
@@ -153,6 +165,7 @@ class Outputs:
             self.db.set_setting("output_roles", self.roles)
             self.db.set_setting("output_dashboard", sorted(self.dashboard))
             self.events("outputs.changed", {})
+        return moved
 
     # --- to the nodes -------------------------------------------------------------------------
     async def _send(self, device_id: str) -> None:
