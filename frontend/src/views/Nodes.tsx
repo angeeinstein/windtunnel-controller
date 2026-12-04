@@ -875,6 +875,7 @@ function AdoptForm({
         await api.delete('/api/node-templates/{key}', { path: { key: tpl } });
         setRemoved((r) => [...r, tpl]);
         setTpl('empty');
+        reload(); // later dialogs get the list without it
         toast('Template deleted');
       }),
     'danger');
