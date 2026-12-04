@@ -11,8 +11,15 @@ import { useLive } from '../store/live';
 import { keypad } from './dialogs';
 import { toast } from './overlay-store';
 
-const send = (o: OutputInfo, value: number) =>
-  api.put('/api/outputs/{key}', { path: { key: o.key }, body: { value } }).catch((e: unknown) => toast(errorMessage(e), 'err'));
+/** Sends a value; false (and a message) when it was refused or did not arrive. */
+const send = (o: OutputInfo, value: number): Promise<boolean> =>
+  api.put('/api/outputs/{key}', { path: { key: o.key }, body: { value } }).then(
+    () => true,
+    (e: unknown) => {
+      toast(errorMessage(e), 'err');
+      return false;
+    },
+  );
 
 /** What the node reports it drives now (its `<key>_cmd` channel), or null. */
 function useReported(o: OutputInfo): number | null {
@@ -80,13 +87,18 @@ export function OutputControl({ o }: { o: OutputInfo }) {
     position always) and shows the dragged position until the server's value catches up. */
 function LevelControl({ o, now }: { o: OutputInfo; now: number | null }) {
   const [local, setLocal] = useState<number | null>(null);
+  const [settled, setSettled] = useState(false); // the last position was accepted: show the server's next value
   const lastSent = useRef(0);
+  const latest = useRef(0);
   const trailing = useRef<number | null>(null);
-  // the server's value arrived: show it again
+  // the server's value changed: show it again once the drag is done
   const [seen, setSeen] = useState(o.value);
   if (seen !== o.value) {
     setSeen(o.value);
-    if (local !== null && o.value === local) setLocal(null);
+    if (settled || (local !== null && o.value === local)) {
+      setLocal(null);
+      setSettled(false);
+    }
   }
   const shown = local ?? o.value ?? now ?? 0;
   const push = (v: number) => {
@@ -95,7 +107,12 @@ function LevelControl({ o, now }: { o: OutputInfo; now: number | null }) {
     const go = () => {
       lastSent.current = performance.now();
       trailing.current = null;
-      void send(o, v);
+      const id = ++latest.current;
+      void send(o, v).then((ok) => {
+        if (id !== latest.current) return; // a later position is on its way
+        if (ok) setSettled(true);
+        else setLocal(null); // refused or lost: back to the server's value
+      });
     };
     if (wait <= 0) go();
     else trailing.current = window.setTimeout(go, wait);
@@ -113,6 +130,7 @@ function LevelControl({ o, now }: { o: OutputInfo; now: number | null }) {
         onChange={(e) => {
           const v = Number(e.target.value);
           setLocal(v);
+          setSettled(false);
           push(v);
         }}
       />

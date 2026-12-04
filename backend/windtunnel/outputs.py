@@ -188,17 +188,25 @@ class Outputs:
                   and isinstance(c["failsafe"].get("timeout_ms"), (int, float)) and c["failsafe"]["timeout_ms"] > 0]
         return max(MIN_REPEAT_S, min([REPEAT_S, *(t / 3 for t in leases)]))
 
+    async def _send_logged(self, device_id: str) -> None:
+        try:
+            await self._send(device_id)
+        except Exception:  # noqa: BLE001 - one node must not stop the others
+            log.exception("sending outputs to %s", device_id)
+
     async def run(self) -> None:
+        """Each node in its own task: a node whose connection is stuck (its send does not return)
+        is skipped until it does, and never holds up the leases of the others."""
         due: dict[str, float] = {}
+        sending: dict[str, asyncio.Task] = {}
         loop = asyncio.get_running_loop()
         while True:
             now = loop.time()
             for did in list(self.hub.sessions):
-                if now < due.get(did, 0.0):
+                if now < due.get(did, 0.0) or (did in sending and not sending[did].done()):
                     continue
                 due[did] = now + self._repeat_s(did)
-                try:
-                    await self._send(did)
-                except Exception:  # noqa: BLE001 - one node must not stop the others
-                    log.exception("sending outputs to %s", did)
+                sending[did] = loop.create_task(self._send_logged(did))
+            for did in [d for d, t in sending.items() if t.done() and d not in self.hub.sessions]:
+                del sending[did]
             await asyncio.sleep(MIN_REPEAT_S)

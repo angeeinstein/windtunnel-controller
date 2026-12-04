@@ -1598,3 +1598,35 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
     assert client.get("/api/state").json()["constants"]["aoa"] == 10
     client.delete("/api/nodes/wt-out")
     assert c.outputs.values == {} and c.outputs.roles == {} and c.db.get_setting("output_roles") == {}
+
+
+def test_a_stuck_node_does_not_hold_up_the_others_outputs(client):
+    """One node's connection stuck (its send never returns): the other node's values are still
+    repeated, so its lease does not run out (Codex P2)."""
+    import asyncio as _a
+    import time as _t
+    from pathlib import Path as _P
+    from types import SimpleNamespace
+
+    c = client.app.state.core
+    c.hub.catalog_cache["h-test"] = json.loads((_P(__file__).parents[1] / "windtunnel" / "sim" / "catalog.json").read_text())
+    comp = [{"id": "light", "driver": "gpio_out", "pins": {"pin": 4}}]
+    for did, alias in (("wt-stuck", "a"), ("wt-ok", "b")):
+        c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                     (did, alias, alias, "empty", json.dumps({"schema": 1, "batch_ms": 100, "components": comp}), "", "h-test"))
+    sent: list = []
+
+    async def stuck(msg):
+        await _a.Event().wait()
+
+    async def ok(msg):
+        sent.append(msg)
+
+    base = {"state": {}, "hello": {"fw": {}}, "ws": SimpleNamespace(client=None), "ota": None, "config_error": None,
+            "drops": 0, "shift_us": 0, "adopted": True}
+    c.hub.sessions["wt-stuck"] = SimpleNamespace(send=stuck, **base)
+    c.hub.sessions["wt-ok"] = SimpleNamespace(send=ok, **base)
+    c.outputs.values = {"a.light.state": 1.0, "b.light.state": 1.0}
+    _t.sleep(1.3)
+    assert len(sent) >= 2, sent
+    del c.hub.sessions["wt-stuck"], c.hub.sessions["wt-ok"]
