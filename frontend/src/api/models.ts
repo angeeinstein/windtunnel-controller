@@ -164,6 +164,8 @@ export interface NodeSummary {
   ip?: string | null;
   rssi?: number | null;
   uptime_s?: number | null;
+  /** the running firmware: "pending_verify" until it has stayed connected for 45 s, then "valid" */
+  fw_state?: string | null;
   time_synced?: boolean | null;
   simulated: boolean;
   components: NodeComponent[];

@@ -389,9 +389,11 @@ function OtaDialog({ close, ids, info }: { close: Close; ids: string[]; info: No
           <button className="btn" onClick={close}>
             Close
           </button>
-          <button className="btn pri" disabled={!!job && job.state === 'running'} onClick={start}>
-            Start update
-          </button>
+          {job?.state === 'done' ? null : (
+            <button className="btn pri" disabled={!!job && job.state === 'running'} onClick={start}>
+              {job?.state === 'failed' ? 'Try again' : 'Start update'}
+            </button>
+          )}
         </>
       }
     >
@@ -399,27 +401,71 @@ function OtaDialog({ close, ids, info }: { close: Close; ids: string[]; info: No
         <p style={{ margin: 0 }}>
           Firmware {fw}. Each node downloads the image from the Pi, restarts, and goes back to the old version by itself if the new one does not come up.
         </p>
-        {nodes.map((n) => {
-          const done = n.fw === fw;
-          const pct = done ? 100 : (n.ota?.percent ?? 0);
-          return (
-            <div key={n.device_id}>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <b>{n.name}</b>
-                <span className="muted">
-                  {done ? `running ${n.fw} ✓` : n.ota ? (pct >= 100 ? 'restarting…' : `downloading ${fmt(pct, 0)} %`) : !n.online ? 'offline' : job ? 'waiting' : `${n.fw} → ${fw}`}
-                </span>
-              </div>
-              <div className="bar">
-                <i style={{ width: `${pct}%` }} />
-              </div>
-            </div>
-          );
-        })}
+        {nodes.map((n) => (
+          <OtaSteps key={n.device_id} n={n} fw={fw ?? ''} started={!!job} />
+        ))}
+        {job?.state === 'done' ? (
+          <div className="note ok bigok" role="status">
+            <Icon name="check" />
+            <span>
+              <b>Updated.</b> {nodes.length === 1 ? `${nodes[0].name} runs` : nodes.length === 2 ? "Both nodes run" : `All ${nodes.length} nodes run`} firmware {fw}, and it has proved itself:
+              {nodes.length === 1 ? ' the node' : ' each node'} stayed connected for 45 s with it.
+            </span>
+          </div>
+        ) : job?.state === 'failed' ? (
+          <div className="note crit" role="status">
+            <b>The update did not finish.</b> {job.error ?? ''} A node that did not take the new firmware goes back to its old version by itself.
+          </div>
+        ) : null}
         <JobLog job={job} />
-        {job?.state === 'done' ? <div className="note">All nodes updated.</div> : null}
       </div>
     </Modal>
+  );
+}
+
+/** How far one node's firmware update is: download, restart, then 45 s connected before the new
+    firmware counts as good (it confirms itself then; otherwise it goes back to the old one). */
+function OtaSteps({ n, fw, started }: { n: NodeSummary; fw: string; started: boolean }) {
+  const running = n.online && n.fw === fw;
+  const proved = running && n.fw_state !== 'pending_verify';
+  const pct = n.ota?.percent ?? 0;
+  const downloading = !!n.ota && pct < 100;
+  const steps: { label: string; state: StepState; detail?: string }[] = [
+    {
+      label: 'Download',
+      state: running || (n.ota && pct >= 100) ? 'ok' : downloading ? 'run' : 'wait',
+      detail: downloading ? `${fmt(pct, 0)} %` : undefined,
+    },
+    { label: `Restart with ${fw}`, state: running ? 'ok' : n.ota && pct >= 100 ? 'run' : 'wait' },
+    {
+      label: 'Stay connected for 45 s',
+      state: proved ? 'ok' : running ? 'run' : 'wait',
+      detail:
+        running && !proved
+          ? `about ${Math.max(1, 45 - Math.round(n.uptime_s ?? 0))} s left; if it drops out, the node goes back to its old version by itself`
+          : undefined,
+    },
+  ];
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+        <b>{n.name}</b>
+        <span className="muted">{proved ? `runs ${fw}` : !n.online && !started ? 'offline' : !started && !running ? `${n.fw} → ${fw}` : ''}</span>
+      </div>
+      {started || running ? (
+        <ul className="steps">
+          {steps.map((s) => (
+            <li key={s.label} className={s.state}>
+              {STEP_ICON[s.state]}
+              <span>
+                {s.label}
+                {s.detail ? <span className="muted"> · {s.detail}</span> : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 

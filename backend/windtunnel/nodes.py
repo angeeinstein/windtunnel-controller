@@ -314,6 +314,8 @@ class NodeHub:
             **{k: ((s.hello if s else r.get("info") or {}).get("hw") or {}).get(k) for k in ("chip", "pins")},
             "ip": (s.ws.client.host if s and s.ws.client else None), "rssi": st.get("rssi"),
             "uptime_s": st.get("uptime_s"), "time_synced": st.get("time_synced"),
+            # the running image: "pending_verify" until it has kept a session for 45 s, then "valid"
+            "fw_state": st.get("ota") if isinstance(st.get("ota"), str) else None,
             # the node crashed (firmware 1.0.2) or browned out (1.0.3) repeatedly and started without
             # its configuration; passed on as the node sends it ({reason, crashes, brownouts})
             "safe_mode": st.get("safe_mode") if isinstance(st.get("safe_mode"), dict) else None,
