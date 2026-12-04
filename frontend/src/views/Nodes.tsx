@@ -516,6 +516,7 @@ function ConfigDialog({
           adminAction(async () => {
             try {
               await api.post('/api/node-templates', { body: { device_id: n.device_id, title: title.trim(), components: configComponents(), replace } });
+              onDone(); // the Nodes screen loads the templates again, so Add node offers it at once
               toast(`Template “${title.trim()}” saved: Add node offers it for ${n.chip ? chipName(n.chip) : 'this kind of'} boards`);
             } catch (e) {
               if (e instanceof ApiError && e.code === 'exists' && !replace)
@@ -835,7 +836,17 @@ function openDraft(deviceId: string, name: string, draft: { title: string; compo
   openOverlay((c) => <ConfigDialog close={c} n={n} draft={draft} onDone={onDone} />);
 }
 
-function AdoptForm({ deviceId, info, onAdopted }: { deviceId: string; info: NodesResponse | null; onAdopted: (name: string) => void }) {
+function AdoptForm({
+  deviceId,
+  info,
+  onAdopted,
+  reload,
+}: {
+  deviceId: string;
+  info: NodesResponse | null;
+  onAdopted: (name: string) => void;
+  reload: () => void;
+}) {
   // Every template: one made for another chip brings its components and settings, and the pins
   // are chosen in Configure right after. From the live list: a node flashed just now was not
   // there when this dialog opened.
@@ -853,7 +864,7 @@ function AdoptForm({ deviceId, info, onAdopted }: { deviceId: string; info: Node
       try {
         const r = await api.post('/api/nodes/{device_id}/adopt', { path: { device_id: deviceId }, body: { name: name.trim(), template: tpl } });
         onAdopted(name.trim());
-        if (r.draft) openDraft(deviceId, name.trim(), { title: sel?.title ?? tpl, components: r.draft }, () => undefined);
+        if (r.draft) openDraft(deviceId, name.trim(), { title: sel?.title ?? tpl, components: r.draft }, reload);
       } finally {
         setBusy(false);
       }
@@ -929,6 +940,7 @@ function AdoptDialog({ close, deviceId, info, onDone }: { close: Close; deviceId
         <AdoptForm
           deviceId={deviceId}
           info={info}
+          reload={onDone}
           onAdopted={(name) => {
             close();
             onDone();
@@ -1312,6 +1324,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
             <AdoptForm
               deviceId={newNode.device_id}
               info={info}
+              reload={onDone}
               onAdopted={(name) => {
                 close();
                 onDone();
