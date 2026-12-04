@@ -163,6 +163,7 @@ void init() {
 }
 
 int led_gpio() { return status_led::gpio(); }
+bool led_uses_rmt() { return status_led::uses_rmt(); }
 void led_claimed_by_config(bool claimed) { led_enable(!claimed); }
 
 void identify(int seconds) {

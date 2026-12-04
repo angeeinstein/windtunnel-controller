@@ -84,6 +84,11 @@ void check_pwm_out(const ComponentConfig& c, const board::Chip& chip, std::vecto
                           std::to_string(ledc_pwm_min_hz(kLedcClockHz, chip.ledc_timer_bits)) + " Hz"});
 }
 
+void check_rgb_led(const ComponentConfig& c, const board::Chip&, std::vector<Issue>& errors, std::vector<Issue>&) {
+  if (c.failsafe.action == FailsafeAction::Value && (c.failsafe.value < 0 || c.failsafe.value > 100))
+    errors.push_back({c.id, "failsafe.value", "failsafe value must be within 0..100 (% brightness)"});
+}
+
 void check_gpio_in(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>& errors,
                    std::vector<Issue>&) {
   auto it = c.pins.find("pin");
@@ -200,6 +205,23 @@ std::vector<DriverSpec> build() {
                 p_float("max_rate_pct_s", 0, 10000, 0, "Fade: largest change in % per second (0 = at once)")};
     d.channels = {{"duty", true, "%", 0}, {"duty_cmd", false, "%", 1}};
     d.check = check_pwm_out;
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "rgb_led";
+    d.title = "RGB LEDs (WS2812, addressable)";
+    d.pins = {{"data", PinRole::Output, true}};
+    d.params = {p_int("count", 1, 300, 1, "Number of LEDs on the strip (all show the same colour)"),
+                p_senum("order", {"grb", "rgb", "brg", "rbg", "gbr", "bgr"}, "grb",
+                        "Colour order the LEDs expect (WS2812: grb)"),
+                p_float("limit_pct", 1, 100, 100,
+                        "Brightness at 100 %: lower it to limit the current (each LED draws up to about "
+                        "60 mA at full white)"),
+                p_float("initial", 0, 100, 0, "Brightness in % after start, before the first setpoint (white)")};
+    d.channels = {{"level", true, "%", 0},       {"hue", true, "deg", 0},     {"sat", true, "%", 0},
+                  {"level_cmd", false, "%", 1}, {"hue_cmd", false, "deg", 1}, {"sat_cmd", false, "%", 1}};
+    d.check = check_rgb_led;
     v.push_back(d);
   }
   {

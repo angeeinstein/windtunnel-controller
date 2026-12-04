@@ -12,7 +12,7 @@ import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard }
 import { adminAction, confirmDialog, promptText, requireAdmin } from '../ui/dialogs';
 import { LogBox } from '../ui/LogBox';
 import { OutputControl } from '../ui/OutputControl';
-import { LIGHT_PARTS, useOutputs } from '../lib/outputs';
+import { LIGHT_PARTS, controlsOf, useOutputs } from '../lib/outputs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
@@ -627,8 +627,12 @@ function ConfigDialog({
                 <div key={i} className="panel" style={{ boxShadow: 'none' }}>
                   <div className="ph">
                     <b className="mono">{c.id}</b>
-                    <span className="sp" />
-                    <select aria-label="Driver" value={c.driver} onChange={(e) => changeDriver(i, e.target.value)} style={{ minHeight: 40, flex: '0 1 auto', minWidth: 0 }}>
+                    <select
+                      aria-label="Driver"
+                      value={c.driver}
+                      onChange={(e) => changeDriver(i, e.target.value)}
+                      style={{ minHeight: 40, flex: '1 1 0', minWidth: 0, maxWidth: 440, marginLeft: 'auto' }}
+                    >
                       {drivers.map((d) => (
                         <option key={d.driver} value={d.driver}>
                           {d.driver} · {d.title}

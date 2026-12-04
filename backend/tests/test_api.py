@@ -1531,6 +1531,38 @@ def test_https_that_cannot_start_leaves_http_running(tmp_path: Path):
             asyncio.run(main())
 
 
+def test_rgb_leds_are_one_light_set_in_one_message(client):
+    """RGB LEDs (D58): level, hue and saturation are listed with their kinds and limits, set
+    together in one message to the node, the hue wraps round the circle, and a light is never
+    offered for the AoA."""
+    from pathlib import Path as _P
+    from types import SimpleNamespace
+
+    c = client.app.state.core
+    cat = json.loads((_P(__file__).parents[1] / "windtunnel" / "sim" / "catalog.json").read_text())
+    c.hub.catalog_cache["h-led"] = cat
+    comps = [{"id": "led", "driver": "rgb_led", "pins": {"data": 48}, "params": {"count": 1}}]
+    c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                 ("wt-led", "Bench", "bench", "", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}), "", "h-led"))
+    sent: list = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    c.hub.sessions["wt-led"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None), ota=None,
+                                               config_error=None, drops=0, shift_us=0, adopted=True)
+    outs = {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}
+    assert {k: (o["kind"], o["unit"], o["min"], o["max"]) for k, o in outs.items()} == {
+        "bench.led.level": ("level", "%", 0, 100), "bench.led.hue": ("hue", "°", 0, 360), "bench.led.sat": ("sat", "%", 0, 100)}
+    r = client.put("/api/outputs", json={"values": {"bench.led.hue": 370, "bench.led.sat": 80}})
+    assert r.status_code == 200 and {o["key"]: o["value"] for o in r.json()["outputs"]} == {"bench.led.hue": 10, "bench.led.sat": 80}
+    assert sent[-1] == {"t": "set", "v": {"led.hue": 10.0, "led.sat": 80.0}}
+    assert client.put("/api/outputs", json={"values": {"bench.led.sat": 120}}).json()["error"]["code"] == "out_of_range"
+    assert client.put("/api/outputs", json={"values": {}}).status_code == 400
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.put("/api/output-roles/aoa", json={"key": "bench.led.hue"}).json()["error"]["code"] == "invalid_role"
+
+
 def test_outputs_are_set_repeated_and_move_the_aoa(client):
     """Node outputs (D57): listed with their kind and limits, set within them, repeated to the
     node (its lease), and the servo chosen for the AoA moves when the AoA is set."""

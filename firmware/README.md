@@ -19,14 +19,14 @@ The same firmware is built for every chip; what differs is in the chip's pin
 table ([`src/core/board.cpp`](src/core/board.cpp)), its
 `sdkconfig.defaults.<chip>` and the status LED default.
 
-| Chip (environment) | Board it is set up for | Cores | Status LED (default) | I²C buses | Servo and PWM outputs | ADC1 pins |
-|---|---|---|---|---|---|---|
-| `esp32` | ESP32-DevKitC (ESP-WROOM-32) and clones | 2 | plain LED, GPIO 2 | 2 | 8 | 32-36, 39 |
-| `esp32s2` | ESP32-S2-Saola-1 | 1 | RGB, GPIO 18 | 2 | 8 | 1-10 |
-| `esp32s3` | ESP32-S3-DevKitC-1 | 2 | RGB, GPIO 38 | 2 | 8 | 1-10 |
-| `esp32c3` | ESP32-C3-DevKitM-1 | 1 | RGB, GPIO 8 | 1 | 6 | 0-4 |
-| `esp32c5` | ESP32-C5-DevKitC-1 | 1 | RGB, GPIO 27 | 1 | 6 | 1-6 |
-| `esp32c6` | ESP32-C6-DevKitC-1 | 1 | RGB, GPIO 8 | 1 | 6 | 0-6 |
+| Chip (environment) | Board it is set up for | Cores | Status LED (default) | I²C buses | Servo and PWM outputs | RGB LED strips | ADC1 pins |
+|---|---|---|---|---|---|---|---|
+| `esp32` | ESP32-DevKitC (ESP-WROOM-32) and clones | 2 | plain LED, GPIO 2 | 2 | 8 | 8 | 32-36, 39 |
+| `esp32s2` | ESP32-S2-Saola-1 | 1 | RGB, GPIO 18 | 2 | 8 | 4 | 1-10 |
+| `esp32s3` | ESP32-S3-DevKitC-1 | 2 | RGB, GPIO 38 | 2 | 8 | 4 | 1-10 |
+| `esp32c3` | ESP32-C3-DevKitM-1 | 1 | RGB, GPIO 8 | 1 | 6 | 2 | 0-4 |
+| `esp32c5` | ESP32-C5-DevKitC-1 | 1 | RGB, GPIO 27 | 1 | 6 | 2 | 1-6 |
+| `esp32c6` | ESP32-C6-DevKitC-1 | 1 | RGB, GPIO 8 | 1 | 6 | 2 | 0-6 |
 
 Not supported: the ESP32-H2 and P4 (no WiFi) and the ESP32-C2 (too little
 memory). The ESP32-S3-DevKitC-1 has its RGB LED on GPIO 38 from board version
@@ -42,6 +42,12 @@ one channel each, and one of its 4 timers per frequency (all servos share
 one at 50 Hz). A `pwm_out` goes down to 1 Hz on the ESP32, C5 and C6, and to
 5 Hz on the S2, S3 and C3, whose timers have 14 bits instead of 20.
 
+RGB LED strips (`rgb_led`) each take one of the chip's RMT channels that can
+send (the "RGB LED strips" column). An RGB status LED takes one of them too,
+unless a component uses its pin: on a C3, C5 or C6 with the status LED on,
+one `rgb_led` is left; put the `rgb_led` on the status LED's pin (the board's
+own RGB LED) and there are two.
+
 ## Build
 
 ```sh
@@ -53,7 +59,7 @@ pio run                           # every chip, one after the other
 
 The first build of a chip downloads its toolchain (Xtensa for the ESP32,
 S2 and S3, RISC-V for the C3, C5 and C6), ESP-IDF and the managed components
-(`espressif/esp_websocket_client`, `espressif/mdns`, `espressif/led_strip`;
+(`espressif/esp_websocket_client`, `espressif/mdns`;
 versions locked in `dependencies.lock.<chip>`, one file per chip because the
 component manager records the chip in it). Outputs in `.pio/build/<chip>/`:
 
@@ -394,7 +400,9 @@ are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
   duplicate I²C address on one bus; at most as many `i2c_bus` as the chip
   has I²C controllers, as many `servo_pwm` and `pwm_out` together as it has
   LED PWM channels, and as many different PWM frequencies as it has LED PWM
-  timers (4; every servo runs at 50 Hz) ([Supported chips](#supported-chips));
+  timers (4; every servo runs at 50 Hz), as many `rgb_led` as it has RMT
+  channels that can send, less one for an RGB status LED whose pin no
+  component uses ([Supported chips](#supported-chips));
   a `pwm_out` frequency the chip cannot make (below 5 Hz on the S2, S3 and
   C3). Warnings: strapping pins, console
   pins, the status LED pin (the LED is then switched off), an actuator without
@@ -404,7 +412,7 @@ are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
 * `failsafe` is only allowed on drivers with an output channel:
   `timeout_ms` 50–600000 (default 1000), `action` `hold|value|disable`,
   `value` required for `value` (servo: within min_deg..max_deg; gpio_out: 0 or 1;
-  pwm_out: 0–100).
+  pwm_out: 0–100; rgb_led: 0–100, the brightness).
 * **config_hash** = `"sha256:"` + hex SHA-256 of the **canonical JSON** of the
   config object as received:
   * object keys sorted (UTF-8 byte order = code point order), no whitespace;
@@ -604,7 +612,9 @@ Shape as in the spec, plus:
 * Limits are applied on the node: servo angles are clamped to
   min_deg..max_deg and rate-limited by `max_rate_deg_s`; gpio_out treats
   values ≥ 0.5 as 1; pwm_out clamps to 0–100 % and fades at
-  `max_rate_pct_s`.
+  `max_rate_pct_s`; rgb_led clamps `level` and `sat` to 0–100 % and wraps
+  `hue` into 0–360° (360 is 0, −90 is 270). A value that is not a number is
+  refused.
 * A servo is not driven (no pulses) after start until its first setpoint; the
   first setpoint is applied directly (the real position is unknown), later
   ones are rate-limited. Failsafe `disable` stops the pulses again. A servo
@@ -615,10 +625,18 @@ Shape as in the spec, plus:
   `disable` stops the pulses and lets the pin float (high impedance, like
   gpio_out), so a pull resistor decides the level; the next setpoint fades up
   from 0 %.
+* RGB LEDs (`rgb_led`) show white at `initial` from start until the first
+  setpoint; every change shows at once, without a fade. Failsafe `hold` keeps
+  the colour, `value` sets the brightness (`level`) and keeps hue and
+  saturation, `disable` turns the LEDs off (black) but keeps driving the data
+  line low (a floating data line can make the LEDs show noise as colours);
+  the next setpoint, for any of the three, turns them on again.
 * The commanded value is reported as input channel `aoa.angle_cmd` at 10 Hz
   (`gpio_out`: `state_cmd` on change and every 1 s; `pwm_out`: `duty_cmd` on
-  change, at most every 100 ms while it fades, and every 1 s); `null` while
-  the output is not driven.
+  change, at most every 100 ms while it fades, and every 1 s; `rgb_led`:
+  `level_cmd`, `hue_cmd` and `sat_cmd`, each on change and every 1 s); `null`
+  while the output is not driven (`rgb_led`: `level_cmd` while failsafe
+  `disable` has turned the LEDs off).
 
 ### Commands
 
@@ -686,7 +704,7 @@ the old network.
 
 Set in menuconfig (*Windtunnel node* → *Status LED*): a plain LED on a GPIO,
 an addressable RGB LED (WS2812, as on Espressif's S2/S3/C3/C5/C6 boards,
-driven by the RMT through Espressif's `led_strip` component), or none. The
+sent by the RMT with the same code as `rgb_led`), or none. The
 defaults per chip are in [Supported chips](#supported-chips). A plain LED
 shows the blink pattern, an RGB LED the same pattern in a colour (dimmed; a
 WS2812 at full power is glaring):
@@ -702,7 +720,11 @@ WS2812 at full power is glaring):
 
 A config may use the LED's pin for a component (with a warning): the LED is
 then switched off and its pin released (an RGB LED is set dark first, since
-a WS2812 keeps its colour), and taken back when the pin is free again.
+a WS2812 keeps its colour), and taken back when the pin is free again. So
+the board's own RGB LED can be an `rgb_led` component: put it on the status
+LED's pin (ESP32-S3-DevKitC-1: GPIO 38 on board version 1.1, 48 on 1.0;
+ESP32-C3-DevKitM-1 and ESP32-C6-DevKitC-1: GPIO 8; ESP32-C5-DevKitC-1:
+GPIO 27).
 
 ## Drivers
 
@@ -717,6 +739,7 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 | `gpio_in` | `pin` (input) | `pull` none/up/down (none), `invert`, `debounce_ms` 0–1000 (10), `poll_hz` 1–1000 (100), `report_ms` 100–60000 (1000) | `state` 0/1 | – |
 | `gpio_out` | `pin` (output) | `initial` (false), `invert`, `open_drain` | out `state`, in `state_cmd` | – |
 | `pwm_out` | `pin` (output) | `freq_hz` 1–40000 (1000), `invert`, `initial` 0–100 % (0), `max_rate_pct_s` 0–10000, 0 = at once (0) | out `duty` %, in `duty_cmd` % | – |
+| `rgb_led` | `data` (output) | `count` 1–300 (1), `order` grb/rgb/brg/rbg/gbr/bgr (grb), `limit_pct` 1–100 (100), `initial` 0–100 % (0) | out `level` %, `hue` deg, `sat` %; in `level_cmd` %, `hue_cmd` deg, `sat_cmd` % | – |
 | `adc` | `pin` (analog, ADC1) | `atten` 0/2.5/6/12 dB (12), `rate_hz` 1–1000 (10), `avg` 1–64 (4) | `raw` counts, `mv` mV | – |
 | `sim` | – | `waveform` sine/step/noise, `rate_hz` (10), `amplitude` (1), `offset` (0), `period_s` (10), `noise` (0) | `value` (every sample `st` = 1) | – |
 
@@ -753,6 +776,25 @@ Driver behaviour:
   timer counts one 80 MHz clock (APB; PLL_F80M on the C5 and C6), so servos
   and PWM outputs of any frequency can run side by side. `invert` inverts the
   pin in the GPIO matrix, so an inverted output is high from the first moment.
+* **rgb_led**: WS2812, WS2812B and SK6812 (RGB) LEDs on one data line, sent
+  by an RMT channel at 0.1 µs steps (a 0 bit 0.3 µs high and 0.9 µs low, a 1
+  bit 0.9 µs high and 0.3 µs low, then 280 µs low so the LEDs take the
+  frame). Every LED of the strip shows the same colour: hue and saturation at
+  full value, times `level` and `limit_pct`, then a brightness curve (each
+  colour to the power of 2.2, so 50 % looks about half as bright), rounded
+  to 0–255; when that would turn a lit strip fully dark, its brightest
+  colours get 1, so a low setting still glows. The three bytes go out in
+  `order`. A frame is sent when the colour changes, and once a second anyway
+  (an LED that caught a glitch, or a strip plugged in later, catches up; 300
+  LEDs take 9 ms). Sending never waits: while a frame is still going out, the
+  next actuator tick (10 ms) tries again. Each LED draws up to about 60 mA at
+  full white, so a long strip needs its own 5 V supply (common ground with
+  the node; the node's 3.3 V data line usually works, a level shifter such as
+  a 74AHCT125 helps when it does not); `limit_pct` caps the brightness, and
+  with it the current. The
+  RMT refills its small buffer from an interrupt while a long strip is sent;
+  if WiFi delays that interrupt, a frame can come out garbled, and the
+  resend a second later puts it right.
 * Nodes report raw values only. Zero, tare and every other calibration are data
   on the server (versioned, with their measurement points), so there is one
   place that defines what a raw value means.
@@ -766,7 +808,10 @@ ESP32, RGB colours on the DevKits, and that a component on the LED pin takes
 it over and gives it back), the log on UART0 and on the chip's own USB port,
 the pin table against the actual boards (especially the S3 module variants
 and the S2's GPIO 46), the ADC calibration and its `mv` values, servo pulses
-at 14-bit resolution, `pwm_out` beside a servo (both on the 80 MHz clock;
+at 14-bit resolution, `rgb_led` (colours, `order`, a strip of many LEDs while
+WiFi is busy, failsafe `disable`, the board's own RGB LED taken over from the
+status LED and given back, and the status LED itself, now sent by the same
+code), `pwm_out` beside a servo (both on the 80 MHz clock;
 the C5 and C6 count PLL_F80M where they took the crystal before) at 1 kHz,
 25 kHz and the chip's lowest frequency, with 0 %, 100 %, `invert`, a fade
 and failsafe `disable`, HX711 reads at 80 SPS on a single-core chip while WiFi

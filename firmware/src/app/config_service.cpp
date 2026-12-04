@@ -55,7 +55,7 @@ struct Outcome {
   bool changed = false;
 };
 
-ValidateOptions options() { return ValidateOptions{device::chip(), status::led_gpio()}; }
+ValidateOptions options() { return ValidateOptions{device::chip(), status::led_gpio(), status::led_uses_rmt()}; }
 
 // `retry`: config.set, where the operator may send the stored config again
 // to try it once more in safe mode.

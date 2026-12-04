@@ -4,5 +4,3 @@ dependencies:
   idf: ">=5.3,<6.0"
   espressif/esp_websocket_client: "^1.4.0"
   espressif/mdns: "^1.8.0"
-  # The addressable RGB status LED (WS2812) of the S2/S3/C3/C5/C6 DevKits, on the RMT.
-  espressif/led_strip: "==3.0.3"
