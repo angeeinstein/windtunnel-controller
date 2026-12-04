@@ -19,7 +19,7 @@ The same firmware is built for every chip; what differs is in the chip's pin
 table ([`src/core/board.cpp`](src/core/board.cpp)), its
 `sdkconfig.defaults.<chip>` and the status LED default.
 
-| Chip (environment) | Board it is set up for | Cores | Status LED (default) | I²C buses | Servo outputs | ADC1 pins |
+| Chip (environment) | Board it is set up for | Cores | Status LED (default) | I²C buses | Servo and PWM outputs | ADC1 pins |
 |---|---|---|---|---|---|---|
 | `esp32` | ESP32-DevKitC (ESP-WROOM-32) and clones | 2 | plain LED, GPIO 2 | 2 | 8 | 32-36, 39 |
 | `esp32s2` | ESP32-S2-Saola-1 | 1 | RGB, GPIO 18 | 2 | 8 | 1-10 |
@@ -36,6 +36,11 @@ bootloader needs ESP32-C5 revision v1.0 or later and ESP32-C3 v0.3 or later:
 early engineering samples of the C5 DevKit do not start. On the ESP32-S2 the
 ADC's millivolt values need the calibration stored in the chip; a chip without
 it reports its `mv` samples as invalid.
+
+Servos (`servo_pwm`) and PWM outputs (`pwm_out`) share the chip's LED PWM:
+one channel each, and one of its 4 timers per frequency (all servos share
+one at 50 Hz). A `pwm_out` goes down to 1 Hz on the ESP32, C5 and C6, and to
+5 Hz on the S2, S3 and C3, whose timers have 14 bits instead of 20.
 
 ## Build
 
@@ -119,8 +124,11 @@ It also checks the node's `config_hash` against the Python reference
 [`test_host/config_hash.py`](test_host/config_hash.py). cJSON is taken from the
 ESP-IDF package that `pio run` installs; set `CJSON_DIR` to use another copy.
 
-`./build/tests --catalog` prints the exact driver catalogue JSON and its hash
-(handy for the backend's simulated nodes).
+`./build/tests --catalog` prints the exact driver catalogue JSON and its hash.
+The backend's simulated nodes offer the same catalogue from
+`backend/windtunnel/sim/catalog.json`, and `make` checks that the file is still
+the first line of that output: after a catalogue change, run
+`./build/tests --catalog | head -n 1 > ../../backend/windtunnel/sim/catalog.json`.
 
 ## Flash layout
 
@@ -383,16 +391,20 @@ are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
   unknown pins, params and `uses` keys are errors; unknown other fields are
   warnings; `version`, if given, must equal the driver's version; pins are
   checked against the node's chip ([pin rules](#pin-rules-per-chip));
-  duplicate I²C address on one bus; at most as many `i2c_bus` and
-  `servo_pwm` as the chip has I²C controllers and LED PWM channels
-  ([Supported chips](#supported-chips)). Warnings: strapping pins, console
+  duplicate I²C address on one bus; at most as many `i2c_bus` as the chip
+  has I²C controllers, as many `servo_pwm` and `pwm_out` together as it has
+  LED PWM channels, and as many different PWM frequencies as it has LED PWM
+  timers (4; every servo runs at 50 Hz) ([Supported chips](#supported-chips));
+  a `pwm_out` frequency the chip cannot make (below 5 Hz on the S2, S3 and
+  C3). Warnings: strapping pins, console
   pins, the status LED pin (the LED is then switched off), an actuator without
   `failsafe` (default `{"timeout_ms": 1000, "action": "hold"}`), HX711 `dout`
   on a pin without internal pull-up (ESP32 GPIO 34–39, ESP32-S2 GPIO 46: fit an
   external one).
 * `failsafe` is only allowed on drivers with an output channel:
   `timeout_ms` 50–600000 (default 1000), `action` `hold|value|disable`,
-  `value` required for `value` (servo: within min_deg..max_deg; gpio_out: 0 or 1).
+  `value` required for `value` (servo: within min_deg..max_deg; gpio_out: 0 or 1;
+  pwm_out: 0–100).
 * **config_hash** = `"sha256:"` + hex SHA-256 of the **canonical JSON** of the
   config object as received:
   * object keys sorted (UTF-8 byte order = code point order), no whitespace;
@@ -483,8 +495,8 @@ safe mode:
   the stored config. A crash or brownout while in safe mode (not caused by
   the config) keeps it in safe mode and counts on.
 * **Outputs after a crash.** A crash restart (`esp_restart`) resets only a
-  few peripherals: the LED PWM keeps sending a servo's last pulse and a GPIO
-  output keeps its level. So at every boot the pins the stored config names
+  few peripherals: the LED PWM keeps sending a servo's last pulse (and a
+  PWM output its duty) and a GPIO output keeps its level. So at every boot the pins the stored config names
   are released first (output off, no pulls), before the config is applied or
   safe mode is entered; a component then takes its pins again.
 * A config that cannot be **stored** (NVS full, flash error) is not applied
@@ -591,15 +603,22 @@ Shape as in the spec, plus:
   that held its position in failsafe moves on rate-limited.
 * Limits are applied on the node: servo angles are clamped to
   min_deg..max_deg and rate-limited by `max_rate_deg_s`; gpio_out treats
-  values ≥ 0.5 as 1.
+  values ≥ 0.5 as 1; pwm_out clamps to 0–100 % and fades at
+  `max_rate_pct_s`.
 * A servo is not driven (no pulses) after start until its first setpoint; the
   first setpoint is applied directly (the real position is unknown), later
   ones are rate-limited. Failsafe `disable` stops the pulses again. A servo
   keeps driving across a config change that leaves its own entry unchanged;
   one whose entry changed starts again undriven.
+* A PWM output (`pwm_out`) runs at `initial` from start until its first
+  setpoint. 0 % and 100 % are steady levels without pulses. Failsafe
+  `disable` stops the pulses and lets the pin float (high impedance, like
+  gpio_out), so a pull resistor decides the level; the next setpoint fades up
+  from 0 %.
 * The commanded value is reported as input channel `aoa.angle_cmd` at 10 Hz
-  (`gpio_out`: `state_cmd` on change and every 1 s); `null` while the output
-  is not driven.
+  (`gpio_out`: `state_cmd` on change and every 1 s; `pwm_out`: `duty_cmd` on
+  change, at most every 100 ms while it fades, and every 1 s); `null` while
+  the output is not driven.
 
 ### Commands
 
@@ -697,6 +716,7 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 | `servo_pwm` | `signal` (output) | `min_us`/`max_us` 500–2500 (1000/2000), `min_deg`/`max_deg` ±360 (−45/45), `max_rate_deg_s` 0–1000, 0 = none (30) | out `angle` deg, in `angle_cmd` deg | – |
 | `gpio_in` | `pin` (input) | `pull` none/up/down (none), `invert`, `debounce_ms` 0–1000 (10), `poll_hz` 1–1000 (100), `report_ms` 100–60000 (1000) | `state` 0/1 | – |
 | `gpio_out` | `pin` (output) | `initial` (false), `invert`, `open_drain` | out `state`, in `state_cmd` | – |
+| `pwm_out` | `pin` (output) | `freq_hz` 1–40000 (1000), `invert`, `initial` 0–100 % (0), `max_rate_pct_s` 0–10000, 0 = at once (0) | out `duty` %, in `duty_cmd` % | – |
 | `adc` | `pin` (analog, ADC1) | `atten` 0/2.5/6/12 dB (12), `rate_hz` 1–1000 (10), `avg` 1–64 (4) | `raw` counts, `mv` mV | – |
 | `sim` | – | `waveform` sine/step/noise, `rate_hz` (10), `amplitude` (1), `offset` (0), `period_s` (10), `noise` (0) | `value` (every sample `st` = 1) | – |
 
@@ -727,6 +747,12 @@ Driver behaviour:
   (`default_vref` 1100 mV when the eFuse has none) and S2, curve fitting on
   the S3, C3, C5 and C6. The highest raw value (4095; 8191 on the S2) is sent
   with `st` 5. The `mv` range of an attenuation differs a little per chip.
+* **pwm_out**: LED PWM at `freq_hz` with the finest duty resolution that
+  frequency allows, up to 14 bit (steps of 0.006 %; 10 bit at 40 kHz, and
+  more than 14 only below 5 Hz, where the hardware needs them). Every LED PWM
+  timer counts one 80 MHz clock (APB; PLL_F80M on the C5 and C6), so servos
+  and PWM outputs of any frequency can run side by side. `invert` inverts the
+  pin in the GPIO matrix, so an inverted output is high from the first moment.
 * Nodes report raw values only. Zero, tare and every other calibration are data
   on the server (versioned, with their measurement points), so there is one
   place that defines what a raw value means.
@@ -740,7 +766,10 @@ ESP32, RGB colours on the DevKits, and that a component on the LED pin takes
 it over and gives it back), the log on UART0 and on the chip's own USB port,
 the pin table against the actual boards (especially the S3 module variants
 and the S2's GPIO 46), the ADC calibration and its `mv` values, servo pulses
-at 14-bit resolution, HX711 reads at 80 SPS on a single-core chip while WiFi
+at 14-bit resolution, `pwm_out` beside a servo (both on the 80 MHz clock;
+the C5 and C6 count PLL_F80M where they took the crystal before) at 1 kHz,
+25 kHz and the chip's lowest frequency, with 0 %, 100 %, `invert`, a fade
+and failsafe `disable`, HX711 reads at 80 SPS on a single-core chip while WiFi
 is busy, and that the boot-loop counts survive a brownout reset on every
 chip. Also on hardware: WiFi/discovery/reconnect against the real backend, HX711 timing
 (10 and 80 SPS), data-ready timeouts with a disconnected module and the

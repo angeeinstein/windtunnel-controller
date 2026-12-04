@@ -29,6 +29,7 @@ from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, m
 from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
 from .nodes import NodeError, chip_name
+from .outputs import OutputError
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
 
@@ -397,6 +398,12 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
             if m["area"] <= 0:
                 raise fail(400, "invalid_model", "Another model needs a reference area more than 0.")
             values.update({"span": 0.0, "pivot": 0.0, "shape": {}})  # an airfoil's dimensions do not apply
+    aoa_out = c.outputs.role("aoa") if "aoa" in values else None
+    if aoa_out:  # the AoA has a servo (D57): once all else is checked it moves there; a refused angle is not stored
+        try:
+            await c.outputs.set(aoa_out["key"], float(values["aoa"]))
+        except OutputError as e:
+            raise fail(400, e.code, e.message) from e
     before = dict(c.deriver.constants)
     c.deriver.set_constants(values)
     if _swapped(before, c.deriver.constants):
@@ -827,6 +834,65 @@ async def adopt(device_id: str, body: AdoptBody, c: Core = Depends(core)) -> dic
     return await _node(c.hub.adopt(device_id, body.name, body.template))
 
 
+# ---------------------------------------------------------------- outputs (D57)
+@router.get("/outputs")
+def outputs(c: Core = Depends(core)) -> dict:
+    """Every output on the adopted nodes: kind (switch, level, angle, value), limits, the value
+    set here, the value the node drives (reported), its roles and whether the Tunnel screen shows it."""
+    return {"outputs": c.outputs.entries(), "roles": dict(c.outputs.roles)}
+
+
+class OutputBody(Body):
+    value: float
+
+
+def _aoa_follows(c: Core, value: float) -> None:
+    """The servo that moves the model was set directly (its node card or card on the Tunnel
+    screen): the recorded AoA, and what the coefficients use, is where it was sent."""
+    c.deriver.set_constants({"aoa": value})
+    c.sync_plant()
+    c.ui.event("constants.changed", c.deriver.constants_dict())
+
+
+# Without the PIN, like the fan: whoever runs the tunnel switches its lights and moves the model.
+@router.put("/outputs/{key}")
+async def set_output(key: str, body: OutputBody, c: Core = Depends(core)) -> dict:
+    try:
+        res = await c.outputs.set(key, body.value)
+    except OutputError as e:
+        raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e
+    if c.outputs.roles.get("aoa") == key:
+        _aoa_follows(c, res["value"])
+    return res
+
+
+class DashboardBody(Body):
+    on: bool
+
+
+@router.put("/outputs/{key}/dashboard", dependencies=ADMIN)
+def set_output_dashboard(key: str, body: DashboardBody, c: Core = Depends(core)) -> dict:
+    c.outputs.set_dashboard(key, body.on)
+    return {"key": key, "dashboard": body.on}
+
+
+class RoleBody(Body):
+    key: str | None = Field(None, max_length=200)
+
+
+@router.put("/output-roles/{role}", dependencies=ADMIN)
+def set_output_role(role: str, body: RoleBody, c: Core = Depends(core)) -> dict:
+    """Which output is used as `role`: "aoa", the model's angle of attack (a servo); null: none."""
+    try:
+        c.outputs.set_role(role, body.key)
+    except OutputError as e:
+        raise fail(400, e.code, e.message) from e
+    chosen = c.outputs.role("aoa") if role == "aoa" else None
+    if chosen and chosen["value"] is not None:  # the model is where the servo was sent: not moved now
+        _aoa_follows(c, chosen["value"])
+    return {"roles": dict(c.outputs.roles)}
+
+
 class TemplateBody(Body):
     device_id: str = Field(max_length=64)
     title: str = Field(min_length=1, max_length=60)
@@ -859,6 +925,12 @@ class ConfigBody(Body):
 @router.put("/nodes/{device_id}/config", dependencies=ADMIN)
 async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) -> dict:
     applied = await _node(c.hub.set_config(device_id, body.config))
+    # Outputs removed or renamed keep no old value, role or card; values outside narrowed limits
+    # are brought inside, and the AoA follows its servo there.
+    moved = c.outputs.prune()
+    aoa_key = c.outputs.roles.get("aoa")
+    if aoa_key in moved:
+        _aoa_follows(c, moved[aoa_key])
     return {"ok": True, "applied": applied}
 
 
@@ -875,6 +947,7 @@ async def rename_node(device_id: str, body: RenameBody, c: Core = Depends(core))
 @router.delete("/nodes/{device_id}", dependencies=ADMIN)
 async def forget_node(device_id: str, c: Core = Depends(core)) -> dict:
     await c.hub.forget(device_id)
+    c.outputs.prune()
     c.ui.event("channels.changed", {"key": None})
     return {"ok": True}
 

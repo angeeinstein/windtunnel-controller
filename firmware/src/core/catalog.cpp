@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 
+#include "actuator.hpp"
 #include "config.hpp"
 #include "json_fmt.hpp"
 #include "sha256.hpp"
@@ -71,6 +72,16 @@ void check_gpio_out(const ComponentConfig& c, const board::Chip&, std::vector<Is
                     std::vector<Issue>&) {
   if (c.failsafe.action == FailsafeAction::Value && c.failsafe.value != 0 && c.failsafe.value != 1)
     errors.push_back({c.id, "failsafe.value", "failsafe value must be 0 or 1"});
+}
+
+void check_pwm_out(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>& errors,
+                   std::vector<Issue>&) {
+  if (c.failsafe.action == FailsafeAction::Value && (c.failsafe.value < 0 || c.failsafe.value > 100))
+    errors.push_back({c.id, "failsafe.value", "failsafe value must be within 0..100 (%)"});
+  if (ledc_pwm_bits(kLedcClockHz, uint32_t(c.params.integer("freq_hz")), chip.ledc_timer_bits) == 0)
+    errors.push_back({c.id, "params.freq_hz",
+                      std::string("the ") + chip.title + " cannot make a PWM frequency below " +
+                          std::to_string(ledc_pwm_min_hz(kLedcClockHz, chip.ledc_timer_bits)) + " Hz"});
 }
 
 void check_gpio_in(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>& errors,
@@ -175,6 +186,20 @@ std::vector<DriverSpec> build() {
                 p_bool("open_drain", false, "Open-drain output instead of push-pull")};
     d.channels = {{"state", true, "", 0}, {"state_cmd", false, "", 1}};
     d.check = check_gpio_out;
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "pwm_out";
+    d.title = "PWM output (dimmable)";
+    d.pins = {{"pin", PinRole::Output, true}};
+    d.params = {p_int("freq_hz", 1, 40000, 1000,
+                      "PWM frequency in Hz (LEDs: 1000 or more avoids flicker; above 20000 is silent)"),
+                p_bool("invert", false, "Drive the pin low for 100 %"),
+                p_float("initial", 0, 100, 0, "Duty in % after start, before the first setpoint"),
+                p_float("max_rate_pct_s", 0, 10000, 0, "Fade: largest change in % per second (0 = at once)")};
+    d.channels = {{"duty", true, "%", 0}, {"duty_cmd", false, "%", 1}};
+    d.check = check_pwm_out;
     v.push_back(d);
   }
   {

@@ -302,6 +302,7 @@ static void test_board() {
     CHECK(!c.adc1.empty());
     for (int g : c.adc1) CHECK(board::gpio_exists(c, g));
     CHECK(c.i2c_buses >= 1 && c.ledc_channels >= 6);
+    CHECK(c.ledc_timers == 4 && (c.ledc_timer_bits == 14 || c.ledc_timer_bits == 20));
   }
   CHECK(board::find_chip("esp32h2") == nullptr);
   CHECK(board::find_chip("esp32c2") == nullptr);
@@ -324,7 +325,7 @@ static void test_catalog() {
   CHECK(js.size() < 12 * 1024);  // must fit one message with the envelope
   Json j(js);
   CHECK(cJSON_IsArray(j.p));
-  for (const char* d : {"i2c_bus", "sdp8xx", "hx711", "servo_pwm", "gpio_in", "gpio_out", "adc", "sim"})
+  for (const char* d : {"i2c_bus", "sdp8xx", "hx711", "servo_pwm", "gpio_in", "gpio_out", "pwm_out", "adc", "sim"})
     CHECK(find_by(j.p, "driver", d) != nullptr);
 
   // hx711 entry in the shape of node-protocol.md
@@ -365,6 +366,36 @@ static void test_catalog() {
   const cJSON* angle = find_by(cJSON_GetObjectItem(servo, "channels"), "name", "angle");
   CHECK_EQ(std::string(cJSON_GetObjectItem(angle, "dir")->valuestring), std::string("out"));
   CHECK(cJSON_GetObjectItem(angle, "nominal_rate_hz") == nullptr);
+  // pwm_out: duty in %, its commanded value reported at least once a second
+  const cJSON* pwm = find_by(j.p, "driver", "pwm_out");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(pwm, "title")->valuestring), std::string("PWM output (dimmable)"));
+  const cJSON* ppin = find_by(cJSON_GetObjectItem(pwm, "pins"), "name", "pin");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(ppin, "role")->valuestring), std::string("output"));
+  CHECK(cJSON_IsTrue(cJSON_GetObjectItem(ppin, "required")));
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(pwm, "params")), 4);
+  const cJSON* freq = find_by(cJSON_GetObjectItem(pwm, "params"), "name", "freq_hz");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(freq, "type")->valuestring), std::string("int"));
+  CHECK_EQ(cJSON_GetObjectItem(freq, "min")->valueint, 1);
+  CHECK_EQ(cJSON_GetObjectItem(freq, "max")->valueint, 40000);
+  CHECK_EQ(cJSON_GetObjectItem(freq, "default")->valueint, 1000);
+  const cJSON* inv = find_by(cJSON_GetObjectItem(pwm, "params"), "name", "invert");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(inv, "type")->valuestring), std::string("bool"));
+  CHECK(cJSON_IsFalse(cJSON_GetObjectItem(inv, "default")));
+  const cJSON* init = find_by(cJSON_GetObjectItem(pwm, "params"), "name", "initial");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(init, "type")->valuestring), std::string("float"));
+  CHECK_EQ(cJSON_GetObjectItem(init, "max")->valueint, 100);
+  CHECK_EQ(cJSON_GetObjectItem(init, "default")->valueint, 0);
+  const cJSON* fade = find_by(cJSON_GetObjectItem(pwm, "params"), "name", "max_rate_pct_s");
+  CHECK_EQ(cJSON_GetObjectItem(fade, "max")->valueint, 10000);
+  CHECK_EQ(cJSON_GetObjectItem(fade, "default")->valueint, 0);
+  const cJSON* duty = find_by(cJSON_GetObjectItem(pwm, "channels"), "name", "duty");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(duty, "dir")->valuestring), std::string("out"));
+  CHECK_EQ(std::string(cJSON_GetObjectItem(duty, "unit")->valuestring), std::string("%"));
+  CHECK(cJSON_GetObjectItem(duty, "nominal_rate_hz") == nullptr);
+  const cJSON* duty_cmd = find_by(cJSON_GetObjectItem(pwm, "channels"), "name", "duty_cmd");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(duty_cmd, "dir")->valuestring), std::string("in"));
+  CHECK_EQ(std::string(cJSON_GetObjectItem(duty_cmd, "unit")->valuestring), std::string("%"));
+  CHECK_EQ(cJSON_GetObjectItem(duty_cmd, "nominal_rate_hz")->valueint, 1);
   const cJSON* sdp = find_by(j.p, "driver", "sdp8xx");
   const cJSON* bus = find_by(cJSON_GetObjectItem(sdp, "uses"), "name", "bus");
   CHECK_EQ(std::string(cJSON_GetObjectItem(bus, "driver")->valuestring), std::string("i2c_bus"));
@@ -463,6 +494,14 @@ static void test_config_errors() {
   CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"value"}})").errors, "x", "failsafe.value", "numeric"));
   CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"stop"}})").errors, "x", "failsafe.action"));
   CHECK(has_issue(one(R"({"id":"x","driver":"servo_pwm","pins":{"signal":25},"failsafe":{"action":"hold","timeout_ms":10}})").errors, "x", "failsafe.timeout_ms"));
+  // pwm_out: failsafe value in %, frequency within the catalogue's range
+  CHECK(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"failsafe":{"action":"value","value":100}})").ok());
+  CHECK(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"failsafe":{"action":"value","value":0}})").ok());
+  CHECK(has_issue(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"failsafe":{"action":"value","value":101}})").errors, "x", "failsafe.value", "0..100"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"failsafe":{"action":"value","value":-1}})").errors, "x", "failsafe.value", "0..100"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"params":{"freq_hz":40001}})").errors, "x", "params.freq_hz"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":34}})").errors, "x", "pins.pin", "input-only"));
+  CHECK(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"params":{"freq_hz":1,"invert":true,"initial":50,"max_rate_pct_s":20},"failsafe":{"action":"disable"}})").ok());
   CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":35},"params":{"pull":"up"}})").errors, "x", "params.pull"));
   // HX711 DOUT on a pin without pull-up: allowed, with a warning
   ValidationResult hx = one(R"({"id":"x","driver":"hx711","pins":{"dout":34,"sck":4}})");
@@ -528,10 +567,30 @@ static void test_config_chips() {
   CHECK(has_issue(on("esp32c6", two_buses).errors, "", "components", "only 1 I2C controller"));
   CHECK(has_issue(on("esp32", two_buses + R"(,{"id":"c","driver":"i2c_bus","pins":{"sda":21,"scl":22}})").errors, "",
                   "components", "the ESP32 has only 2 I2C controllers"));
+  auto pwm = [](const char* id, int pin, int freq_hz) {
+    return std::string(R"(,{"id":")") + id + R"(","driver":"pwm_out","pins":{"pin":)" + std::to_string(pin) +
+           R"(},"params":{"freq_hz":)" + std::to_string(freq_hz) + "}}";
+  };
   CHECK(on("esp32c6", servos(6, 0)).ok());
-  CHECK(has_issue(on("esp32c6", servos(7, 0)).errors, "", "components", "at most 6 servo_pwm outputs are supported on the ESP32-C6"));
+  CHECK(has_issue(on("esp32c6", servos(7, 0)).errors, "", "components",
+                  "at most 6 servo_pwm and pwm_out components together are supported on the ESP32-C6"));
   CHECK(on("esp32s3", servos(8, 1)).ok());
   CHECK(has_issue(on("esp32s3", servos(9, 1)).errors, "", "components", "at most 8"));
+  // Servos and PWM outputs share the LED PWM: channels in total, a timer per frequency.
+  CHECK(on("esp32c6", servos(5, 0) + pwm("p", 10, 1000)).ok());
+  CHECK(has_issue(on("esp32c6", servos(6, 0) + pwm("p", 10, 1000)).errors, "", "components", "at most 6 servo_pwm and pwm_out"));
+  CHECK(on("esp32s3", servos(1, 1) + pwm("a", 4, 50) + pwm("b", 5, 1000) + pwm("c", 6, 1000) + pwm("d", 7, 25000) +
+                          pwm("e", 8, 200)).ok());  // 50 Hz shares the servos' timer
+  CHECK(has_issue(on("esp32s3", servos(1, 1) + pwm("b", 5, 1000) + pwm("d", 7, 25000) + pwm("e", 8, 200) +
+                                    pwm("f", 9, 300)).errors,
+                  "", "components", "at most 4 different PWM frequencies are supported on the ESP32-S3"));
+  // The lowest frequency depends on the chip's widest timer: 1 Hz on the ESP32, 5 Hz on the S3.
+  CHECK(on("esp32", pwm("p", 25, 1).substr(1)).ok());
+  CHECK(on("esp32c6", pwm("p", 10, 1).substr(1)).ok());
+  CHECK(on("esp32s3", pwm("p", 4, 5).substr(1)).ok());
+  CHECK(has_issue(on("esp32s3", pwm("p", 4, 4).substr(1)).errors, "p", "params.freq_hz",
+                  "the ESP32-S3 cannot make a PWM frequency below 5 Hz"));
+  CHECK(has_issue(on("esp32c3", pwm("p", 4, 1).substr(1)).errors, "p", "params.freq_hz", "below 5 Hz"));
   // Pull resistors: GPIO 46 of the ESP32-S2 has none, every pin of the C3 has them.
   CHECK(has_issue(on("esp32s2", R"({"id":"x","driver":"gpio_in","pins":{"pin":46},"params":{"pull":"up"}})").errors, "x",
                   "params.pull", "GPIO 46 has no internal pull resistors (GPIO 46 on the ESP32-S2)"));
@@ -702,6 +761,59 @@ static void test_actuator_math() {
   CHECK_EQ(servo_us_to_duty(1500, 16), 4915u);
   CHECK_EQ(servo_us_to_duty(20000, 16), 65536u);
   CHECK_EQ(servo_us_to_duty(1500, 14), 1229u);  // the resolution the servo driver uses
+  CHECK_EQ(servo_us_to_duty(1500, kServoBits), 1229u);
+  CHECK(ledc_divider_ok(ledc_divider(kLedcClockHz, kServoFreqHz, kServoBits)));
+
+  // pwm_out duty: % of 2^bits, clamped, rounded
+  CHECK_EQ(pct_to_duty(0, 14), 0u);
+  CHECK_EQ(pct_to_duty(100, 14), 16384u);
+  CHECK_EQ(pct_to_duty(50, 14), 8192u);
+  CHECK_EQ(pct_to_duty(25, 10), 256u);
+  CHECK_EQ(pct_to_duty(33.3f, 10), 341u);
+  CHECK_EQ(pct_to_duty(150, 10), 1024u);
+  CHECK_EQ(pct_to_duty(-5, 10), 0u);
+  CHECK_EQ(pct_to_duty(NAN, 10), 0u);
+  CHECK_EQ(pct_to_duty(0.001f, 14), 0u);  // rounds to off: a constant level
+  CHECK_EQ(pct_to_duty(100, 17), 131072u);
+  CHECK_EQ(pct_to_duty(50, 1), 1u);
+
+  // ESP-IDF's divider: 80 MHz / (50 Hz * 2^14) = 97.66 -> 25000 / 256
+  CHECK_EQ(ledc_divider(kLedcClockHz, 50, 14), 25000u);
+  CHECK(!ledc_divider_ok(255));
+  CHECK(ledc_divider_ok(256));
+  CHECK(ledc_divider_ok(0x3FFFF));
+  CHECK(!ledc_divider_ok(0x40000));
+  // pwm_out resolution: the finest the frequency allows, at most 14 bit ...
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 1000, 14), 14);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 1000, 20), 14);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 4882, 20), 14);  // 80 MHz / 2^14
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 4883, 20), 13);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 20000, 14), 11);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 25000, 14), 11);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 40000, 14), 10);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 50, 14), kServoBits);  // shares the servos' timer
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 50, 20), kServoBits);
+  // ... more at very low frequencies where the chip has them, else none.
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 5, 14), 14);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 4, 14), 0);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 4, 20), 15);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 1, 20), 17);
+  CHECK_EQ(ledc_pwm_bits(kLedcClockHz, 0, 20), 0);
+  CHECK_EQ(ledc_pwm_min_hz(kLedcClockHz, 14), 5u);
+  CHECK_EQ(ledc_pwm_min_hz(kLedcClockHz, 20), 1u);
+  // Every frequency the catalogue allows works on the chips with a 20-bit timer,
+  // from 5 Hz on the others, always with a valid divider.
+  for (int width : {14, 20}) {
+    bool all_ok = true;
+    for (uint32_t f = 1; f <= 40000; ++f) {
+      int b = ledc_pwm_bits(kLedcClockHz, f, width);
+      if (width == 14 && f < 5)
+        all_ok &= b == 0;
+      else
+        all_ok &= b >= 1 && b <= width && (b <= 14 || f < 5) && ledc_divider_ok(ledc_divider(kLedcClockHz, f, b));
+    }
+    CHECK(all_ok);
+  }
 }
 
 static void test_codecs() {

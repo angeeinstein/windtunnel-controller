@@ -5,7 +5,7 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 ## Goals
 
 * **One generic firmware image** for all nodes. What a node does is defined by its runtime config ([node-protocol](node-protocol.md#configuration-model)), not by compile-time options. This is ESPHome's idea of "flash once, configure later", but configured at runtime.
-* Measurement **and** actuation (AoA servo today; steppers and other actuators later).
+* Measurement **and** actuation (AoA servo and dimmable PWM outputs today; steppers and other actuators later).
 * Over-the-air updates with rollback. USB is only needed for the first flash.
 * Honest data, robust timing, and no blocking of the network stack by sensors, or the other way round.
 
@@ -31,8 +31,8 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 │  config    NVS store, hash, validation (pins, buses, params), apply/rollback  │
 │  safe_mode crashes, brownouts in a row (RTC memory); after 3 / 5, no config   │
 │  registry  driver catalogue + factory: driver name → class                    │
-│  drivers/  hx711 · sdp8xx · i2c_bus · servo_pwm · gpio_in · gpio_out · adc ·  │
-│            sim · (stepper later)                                              │
+│  drivers/  hx711 · sdp8xx · i2c_bus · servo_pwm · gpio_in · gpio_out ·        │
+│            pwm_out · adc · sim · (stepper later)                              │
 │  sampler   per-channel lock-free ring buffers → batcher task → link           │
 │  actuate   setpoint intake, limits, rate limits, failsafe timers              │
 │  ota       esp_https_ota, verify, pending-verify confirm on welcome           │
@@ -89,10 +89,17 @@ entry is static data, and it is what the node reports to the server.
 | `hx711` | `raw` (counts) | Data-ready interrupt, gain 128/64/32, optional averaging. A missing DOUT edge gives a timeout status, not a hang. Raw counts; tare and scale are applied on the Pi. |
 | `servo_pwm` | out `angle`, in `angle_cmd` | LEDC 50 Hz, µs↔deg mapping, limits, rate limit, failsafe |
 | `gpio_in` / `gpio_out` | `state` | Pull-ups, debounce; outputs with failsafe |
+| `pwm_out` | out `duty` (%), in `duty_cmd` (%) | LEDC at 1–40000 Hz, for an LED strip through a MOSFET or anything else driven by a duty cycle. Clamped to 0–100 %, optional fade (`max_rate_pct_s`), `invert`, failsafe |
 | `adc` | `raw`, `mv` | Oneshot ADC with calibration (`adc_cali`) |
 | `sim` | configurable | Sine/step/noise generator. Every sample is flagged `st=1`. For tests only. |
 | `stepper` (later) | out `position`, in `position_cmd` | RMT/MCPWM step/dir, limit/home switch input, for an AoA stepper |
 | `uart_lines` (later) | configurable | Generic serial-instrument reader: a line regex or a delimited-field mapping → channels. Bridges simple instruments without writing a new driver. |
+
+`servo_pwm` and `pwm_out` share the chip's LED PWM (LEDC): each takes one
+channel (8 on the ESP32, S2 and S3, 6 on the C3, C5 and C6), and outputs of the
+same frequency share one of the 4 timers. All timers count one 80 MHz clock, so
+any mix of frequencies works; the node refuses a config that needs more
+channels or timers than the chip has.
 
 New drivers are added by implementing the interface above and registering a
 catalogue entry. The backend and UI need no changes to configure them (see

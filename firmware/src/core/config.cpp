@@ -4,6 +4,7 @@
 #include <cstring>
 #include <set>
 
+#include "actuator.hpp"
 #include "board.hpp"
 
 namespace wt {
@@ -407,10 +408,23 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
 
   // Cross-component checks.
   std::set<std::pair<std::string, int>> i2c_addrs;
-  int buses = 0, servos = 0;
+  // LED PWM: one channel per servo_pwm and pwm_out, one timer per
+  // frequency and resolution (drivers/ledc_shared.cpp hands them out alike).
+  const board::Chip& chip = opt.chip;
+  int buses = 0, pwm_outputs = 0;
+  std::set<std::pair<uint32_t, int>> pwm_timers;
   for (const auto& cc : cfg.components) {
     if (cc.driver == "i2c_bus") ++buses;
-    if (cc.driver == "servo_pwm") ++servos;
+    if (cc.driver == "servo_pwm") {
+      ++pwm_outputs;
+      pwm_timers.insert({kServoFreqHz, kServoBits});
+    }
+    if (cc.driver == "pwm_out") {
+      ++pwm_outputs;
+      uint32_t f = uint32_t(cc.params.integer("freq_hz"));
+      int bits = ledc_pwm_bits(kLedcClockHz, f, chip.ledc_timer_bits);
+      if (bits) pwm_timers.insert({f, bits});  // 0: check_pwm_out has refused the frequency
+    }
     if (cc.driver == "sdp8xx") {
       auto it = cc.uses.find("bus");
       if (it != cc.uses.end() &&
@@ -419,15 +433,18 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
                           "another device on bus '" + it->second + "' has the same address"});
     }
   }
-  const board::Chip& chip = opt.chip;
   if (buses > chip.i2c_buses)
     errors.push_back({"", "components",
                       std::string("the ") + chip.title + " has only " + std::to_string(chip.i2c_buses) +
                           (chip.i2c_buses == 1 ? " I2C controller" : " I2C controllers")});
-  if (servos > chip.ledc_channels)
+  if (pwm_outputs > chip.ledc_channels)
     errors.push_back({"", "components",
-                      "at most " + std::to_string(chip.ledc_channels) + " servo_pwm outputs are supported on the " +
-                          chip.title});
+                      "at most " + std::to_string(chip.ledc_channels) +
+                          " servo_pwm and pwm_out components together are supported on the " + chip.title});
+  if (int(pwm_timers.size()) > chip.ledc_timers)
+    errors.push_back({"", "components",
+                      "at most " + std::to_string(chip.ledc_timers) + " different PWM frequencies are supported on the " +
+                          chip.title + " (servo_pwm runs at " + std::to_string(kServoFreqHz) + " Hz)"});
   return r;
 }
 

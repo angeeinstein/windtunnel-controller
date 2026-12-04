@@ -50,6 +50,7 @@ class SimNode:
         self.boot = time.time()
         self.confirm_at = 0.0  # a new image is confirmed then (shorter than the real 45 s, for demos)
         self.servo = {"angle": None, "target": None, "lease": 0.0}
+        self.levels: dict[str, float] = {}  # "<component>.<state|duty>": what a switch or dimmable output drives
         self.stop = asyncio.Event()
         self.reboot = asyncio.Event()
         self.identify_until = 0.0
@@ -97,6 +98,8 @@ class SimNode:
                     for k, v in (msg.get("v") or {}).items():
                         if k.endswith(".angle"):
                             self.servo["target"] = float(v)
+                        elif k.endswith((".state", ".duty")):  # a switch or a dimmable output: at once
+                            self.levels[k] = float(v)
                     self.servo["lease"] = time.time()
                 if self.reboot.is_set():
                     break
@@ -195,7 +198,8 @@ class SimNode:
 
     def rates(self, comp: dict) -> dict[str, float]:
         """Effective rate per input channel, as the firmware reports it (all simulated inputs run at `period`)."""
-        names = {"sdp8xx": ["dp", "temp"], "hx711": ["raw"], "servo_pwm": ["angle_cmd"], "sim": ["value"]}
+        names = {"sdp8xx": ["dp", "temp"], "hx711": ["raw"], "servo_pwm": ["angle_cmd"], "sim": ["value"],
+                 "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"]}
         return {n: 1 / self.period for n in names.get(comp.get("driver", ""), [])}
 
     async def sender(self, ws: Any) -> None:
@@ -238,6 +242,11 @@ class SimNode:
                 self.plant.aoa_deg = self.servo["angle"]
         for c in self.components("sim"):
             out.append((f"{c['id']}.value", math.sin(time.time() * 2 * math.pi / 10)))
+        for drv, ch, start in (("gpio_out", "state", "initial"), ("pwm_out", "duty", "initial")):
+            for c in self.components(drv):
+                key = f"{c['id']}.{ch}"
+                v = self.levels.get(key, float((c.get("params") or {}).get(start, 0)))
+                out.append((f"{key}_cmd", 1.0 if drv == "gpio_out" and v >= 0.5 else 0.0 if drv == "gpio_out" else v))
         return out
 
     def step_servo(self, comp: dict) -> None:

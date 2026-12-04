@@ -1,5 +1,6 @@
-// Pure actuator logic: setpoint lease / failsafe timer, rate limiting and
-// the servo angle <-> pulse mapping (node-protocol.md "Actuators and safety").
+// Pure actuator logic: setpoint lease / failsafe timer, rate limiting, the
+// servo angle <-> pulse mapping and the LED PWM (LEDC) arithmetic of servo_pwm
+// and pwm_out (node-protocol.md "Actuators and safety").
 #pragma once
 
 #include <cmath>
@@ -71,11 +72,63 @@ inline float servo_deg_to_us(float deg, float min_deg, float max_deg, float min_
   return min_us + (d - min_deg) * (max_us - min_us) / (max_deg - min_deg);
 }
 
+// ---- LED PWM (LEDC) ---------------------------------------------------------
+
+// Every LEDC timer counts the same 80 MHz clock (APB, or PLL_F80M on the
+// ESP32-C5/C6; drivers/ledc_shared.cpp selects it). With one clock for all,
+// timers of different frequencies can run side by side, and the resolution
+// follows from the frequency alone, so config validation can check it.
+constexpr uint32_t kLedcClockHz = 80000000;
+
+// The servo's timer: 50 Hz (20 ms frame), 14 bit (steps of 1.2 us).
+constexpr uint32_t kServoFreqHz = 50;
+constexpr int kServoBits = 14;
+
 // LEDC duty for a pulse width at 50 Hz (20 ms period) and `bits` resolution.
 inline uint32_t servo_us_to_duty(float us, int bits) {
   float duty = us * float(1u << bits) / 20000.0f;
   if (duty < 0) duty = 0;
   return static_cast<uint32_t>(duty + 0.5f);
+}
+
+// The clock divider ESP-IDF's LEDC driver computes for a frequency and
+// resolution (fixed point, 8 fractional bits), and whether the hardware has
+// it: from 1.0 up to just under 1024.
+inline uint32_t ledc_divider(uint32_t clk_hz, uint32_t freq_hz, int bits) {
+  uint64_t steps = uint64_t(freq_hz) << bits;
+  return static_cast<uint32_t>(((uint64_t(clk_hz) << 8) + steps / 2) / steps);
+}
+inline bool ledc_divider_ok(uint32_t div) { return div >= 256 && div <= 0x3FFFF; }
+
+// Duty resolution (bits) of a pwm_out at freq_hz: the finest the frequency
+// allows, up to 14 bit (steps of 0.006 %), at least 1 bit. At 40 kHz that is
+// 10 bit, at 1 kHz 14 bit. Below about 5 Hz, 14 bit would need a larger
+// divider than the hardware has; there more bits help, up to timer_bits (the
+// chip's widest: 20 on the ESP32, C5 and C6, which so reach 1 Hz; 14 on the
+// S2, S3 and C3, whose lowest frequency is 5 Hz). 0: the chip cannot make
+// this frequency.
+inline int ledc_pwm_bits(uint32_t clk_hz, uint32_t freq_hz, int timer_bits) {
+  if (freq_hz == 0) return 0;
+  int bits = 1;
+  while (bits < 14 && bits < timer_bits && (uint64_t(freq_hz) << (bits + 1)) <= clk_hz) ++bits;
+  for (; bits <= timer_bits; ++bits)
+    if (ledc_divider_ok(ledc_divider(clk_hz, freq_hz, bits))) return bits;
+  return 0;
+}
+
+// Lowest whole frequency in Hz a pwm_out can have on a chip (for messages).
+inline uint32_t ledc_pwm_min_hz(uint32_t clk_hz, int timer_bits) {
+  uint32_t f = 1;
+  while (f < clk_hz && ledc_pwm_bits(clk_hz, f, timer_bits) == 0) ++f;
+  return f;
+}
+
+// LEDC duty for a duty cycle in % at `bits` resolution: 0 (always off) to
+// 2^bits (always on). Out-of-range and NaN values are clamped (NaN to 0).
+inline uint32_t pct_to_duty(float pct, int bits) {
+  float p = pct > 0 ? (pct < 100 ? pct : 100) : 0;
+  float full = float(uint32_t(1) << bits);
+  return static_cast<uint32_t>(p * full / 100.0f + 0.5f);
 }
 
 }  // namespace wt

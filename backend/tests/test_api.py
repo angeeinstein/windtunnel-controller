@@ -1529,3 +1529,104 @@ def test_https_that_cannot_start_leaves_http_running(tmp_path: Path):
                 await asyncio.wait_for(task, 15)
 
             asyncio.run(main())
+
+
+def test_outputs_are_set_repeated_and_move_the_aoa(client):
+    """Node outputs (D57): listed with their kind and limits, set within them, repeated to the
+    node (its lease), and the servo chosen for the AoA moves when the AoA is set."""
+    import time as _t
+    from pathlib import Path as _P
+    from types import SimpleNamespace
+
+    c = client.app.state.core
+    cat = json.loads((_P(__file__).parents[1] / "windtunnel" / "sim" / "catalog.json").read_text())
+    c.hub.catalog_cache["h-test"] = cat
+    comps = [{"id": "aoa", "driver": "servo_pwm", "pins": {"signal": 25}, "params": {"min_deg": -15, "max_deg": 25}},
+             {"id": "light", "driver": "gpio_out", "pins": {"pin": 4}}]
+    c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                 ("wt-out", "AoA servo", "aoa", "aoa", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}), "", "h-test"))
+    sent: list = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    c.hub.sessions["wt-out"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None), ota=None,
+                                               config_error=None, drops=0, shift_us=0, adopted=True)
+    outs = {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}
+    assert outs["aoa.aoa.angle"]["kind"] == "angle" and (outs["aoa.aoa.angle"]["min"], outs["aoa.aoa.angle"]["max"]) == (-15, 25)
+    assert outs["aoa.light.state"]["kind"] == "switch" and outs["aoa.light.state"]["value"] is None
+    r = client.put("/api/outputs/aoa.aoa.angle", json={"value": 30})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "out_of_range"
+    assert client.put("/api/outputs/aoa.light.state", json={"value": 1}).json()["value"] == 1
+    assert client.put("/api/outputs/nope.x.y", json={"value": 1}).status_code == 404
+    _t.sleep(1.2)  # repeated every half second, so the node's lease (1 s) does not run out
+    assert len([m for m in sent if m == {"t": "set", "v": {"light.state": 1.0}}]) >= 2, sent
+    # The AoA: only a servo can move it, chosen with the PIN; then setting the AoA moves it.
+    assert client.put("/api/output-roles/aoa", json={"key": "aoa.aoa.angle"}).status_code == 403
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.put("/api/output-roles/aoa", json={"key": "aoa.light.state"}).json()["error"]["code"] == "invalid_role"
+    assert client.put("/api/output-roles/aoa", json={"key": "aoa.aoa.angle"}).json() == {"roles": {"aoa": "aoa.aoa.angle"}}
+    bad = client.patch("/api/constants", json={"aoa": 40})
+    assert bad.status_code == 400 and client.get("/api/state").json()["constants"]["aoa"] != 40
+    assert client.patch("/api/constants", json={"aoa": 7.5}).json()["aoa"] == 7.5
+    assert c.outputs.values["aoa.aoa.angle"] == 7.5
+    assert {"t": "set", "v": {"aoa.angle": 7.5, "light.state": 1.0}} in sent
+    # The servo set directly (its node card): the recorded AoA follows it.
+    assert client.put("/api/outputs/aoa.aoa.angle", json={"value": 12}).status_code == 200
+    assert client.get("/api/state").json()["constants"]["aoa"] == 12
+    # Repeated within the node's lease: a third of a 300 ms failsafe timeout.
+    assert c.outputs._repeat_s("wt-out") == 0.5
+    cfg = json.loads(c.db.query("SELECT config FROM nodes WHERE device_id='wt-out'")[0]["config"])
+    cfg["components"][0]["failsafe"] = {"timeout_ms": 300, "action": "hold"}
+    c.db.execute("UPDATE nodes SET config=? WHERE device_id='wt-out'", (json.dumps(cfg),))
+    assert abs(c.outputs._repeat_s("wt-out") - 0.1) < 1e-9
+    # Shown on the Tunnel screen: chosen with the PIN, kept on the server.
+    assert client.put("/api/outputs/aoa.light.state/dashboard", json={"on": True}).json()["dashboard"] is True
+    assert {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}["aoa.light.state"]["dashboard"] is True
+    assert c.db.get_setting("outputs") == {"aoa.light.state": 1.0, "aoa.aoa.angle": 12.0}
+    # A request refused for another reason does not move the servo first.
+    assert client.patch("/api/constants", json={"aoa": 3, "model_tag": "X99"}).status_code == 404
+    assert c.outputs.values["aoa.aoa.angle"] == 12.0
+    # Removing the light forgets its value and card; narrowing the servo's range brings its
+    # value (and the AoA it moves) inside; forgetting the node forgets the role too.
+    del c.hub.sessions["wt-out"]  # offline: the configuration is stored for later
+    narrow = [{**comps[0], "params": {"min_deg": -15, "max_deg": 10}}]
+    r = client.put("/api/nodes/wt-out/config", json={"config": {"schema": 1, "batch_ms": 100, "components": narrow}})
+    assert r.json() == {"ok": True, "applied": False}, r.json()
+    assert "aoa.light.state" not in c.outputs.values and "aoa.light.state" not in c.outputs.dashboard
+    assert c.outputs.values == {"aoa.aoa.angle": 10.0}
+    assert client.get("/api/state").json()["constants"]["aoa"] == 10
+    client.delete("/api/nodes/wt-out")
+    assert c.outputs.values == {} and c.outputs.roles == {} and c.db.get_setting("output_roles") == {}
+
+
+def test_a_stuck_node_does_not_hold_up_the_others_outputs(client):
+    """One node's connection stuck (its send never returns): the other node's values are still
+    repeated, so its lease does not run out (Codex P2)."""
+    import asyncio as _a
+    import time as _t
+    from pathlib import Path as _P
+    from types import SimpleNamespace
+
+    c = client.app.state.core
+    c.hub.catalog_cache["h-test"] = json.loads((_P(__file__).parents[1] / "windtunnel" / "sim" / "catalog.json").read_text())
+    comp = [{"id": "light", "driver": "gpio_out", "pins": {"pin": 4}}]
+    for did, alias in (("wt-stuck", "a"), ("wt-ok", "b")):
+        c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                     (did, alias, alias, "empty", json.dumps({"schema": 1, "batch_ms": 100, "components": comp}), "", "h-test"))
+    sent: list = []
+
+    async def stuck(msg):
+        await _a.Event().wait()
+
+    async def ok(msg):
+        sent.append(msg)
+
+    base = {"state": {}, "hello": {"fw": {}}, "ws": SimpleNamespace(client=None), "ota": None, "config_error": None,
+            "drops": 0, "shift_us": 0, "adopted": True}
+    c.hub.sessions["wt-stuck"] = SimpleNamespace(send=stuck, **base)
+    c.hub.sessions["wt-ok"] = SimpleNamespace(send=ok, **base)
+    c.outputs.values = {"a.light.state": 1.0, "b.light.state": 1.0}
+    _t.sleep(1.3)
+    assert len(sent) >= 2, sent
+    del c.hub.sessions["wt-stuck"], c.hub.sessions["wt-ok"]

@@ -127,6 +127,8 @@ class Connection {
         this.version = version;
         setChannels(msg.channels);
         setConn('open');
+        // A (new) connection: outputs may have changed while this screen was away from it.
+        setLive((s) => ({ outputsVersion: s.outputsVersion + 1 }));
         setLive({
           ready: true,
           clockOffset: msg.server_time / 1000 - Date.now(),
@@ -196,6 +198,8 @@ class Connection {
       setLive({ constants: data as never });
     } else if (kind === 'controller.changed') {
       setLive({ controller: data as never });
+    } else if (kind === 'outputs.changed') {
+      setLive((s) => ({ outputsVersion: s.outputsVersion + 1 }));
     } else if (kind === 'run.started' || kind === 'run.ended') {
       setLive((s) => ({ runsVersion: s.runsVersion + 1 }));
       void api
