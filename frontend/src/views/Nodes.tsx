@@ -2,14 +2,14 @@
    restart, firmware update, Add node over USB (serial port → flash → new node → adopt). */
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
-import type { DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, PinMap, SerialPort } from '../api/models';
+import type { ConfigComponent, DriverDesc, Job, NodeComponent, NodeSummary, NodesResponse, ParamDesc, PinMap, SerialPort } from '../api/models';
 import { chipName, dur, fmt } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
 import { ConsoleWatch, diagnosis, type StepState } from '../lib/nodeconsole';
 import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard } from '../lib/webflash';
-import { adminAction, confirmDialog, requireAdmin } from '../ui/dialogs';
+import { adminAction, confirmDialog, promptText, requireAdmin } from '../ui/dialogs';
 import { LogBox } from '../ui/LogBox';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -72,8 +72,11 @@ function configProblems(comps: EditComp[], cat: (d: string) => DriverDesc | unde
     const desc = cat(c.driver);
     for (const p of desc?.pins ?? []) {
       const g = c.pins[p.name];
-      if (g === undefined) continue;
       const key = `${i}.pins.${p.name}`;
+      if (g === undefined) {
+        if (p.required) out.set(key, 'Choose the GPIO it is wired to.');
+        continue;
+      }
       if (pins && !allowed(pins, p.role).includes(g))
         out.set(key, `GPIO ${g} cannot be ${ROLE_TEXT[p.role as PinRole] ?? 'used for this'} on the ${chip}: choose one from the list.`);
       users.set(g, [...(users.get(g) ?? []), key]);
@@ -244,6 +247,15 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
         </dl>
         {/* the notes go with the component table, in the second column */}
         <div className="nodemain">
+          {n.draft ? (
+            <div className="note warn">
+              <b>Pins to set:</b> the components of “{n.draft.title}” are waiting for the GPIOs they are wired to on this {n.chip ? chipName(n.chip) : 'board'}.{' '}
+              <button className="btn sm" onClick={configure}>
+                <Icon name="lock" />
+                Set the pins
+              </button>
+            </div>
+          ) : null}
           {n.safe_mode ? (
             <div className="note crit">
               <b>{safeModeText(n.safe_mode)}</b> Its configuration was not applied — check it and send it again.{' '}
@@ -318,7 +330,7 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
                   ))}
                 </tbody>
               </table>
-            ) : (
+            ) : n.draft ? null : (
               <p className="muted" style={{ margin: 0 }}>
                 {n.adopted ? 'No components configured. Tap Configure to add some.' : 'Adopt this node to give it a name and a configuration.'}
               </p>
@@ -412,12 +424,34 @@ interface EditComp {
   failsafe?: Record<string, unknown>;
 }
 
-function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDone: () => void }) {
+const editComp = (c: ConfigComponent | NodeComponent): EditComp => ({
+  id: c.id,
+  driver: c.driver,
+  pins: { ...(c.pins ?? {}) },
+  params: { ...(c.params ?? {}) },
+  uses: { ...(c.uses ?? {}) },
+  failsafe: c.failsafe,
+});
+
+/** Configure a node. draft: components to start from instead of the node's (a template made for
+    another chip, without pins: adopting opens this to set them). */
+function ConfigDialog({
+  close,
+  n,
+  onDone,
+  draft: given,
+}: {
+  close: Close;
+  n: NodeSummary;
+  onDone: () => void;
+  draft?: { title: string; components: ConfigComponent[] };
+}) {
+  // A template's components waiting for their pins: given right after adopting, else as the
+  // server keeps them until a configuration is sent.
+  const draft = given ?? n.draft ?? undefined;
   const [drivers, setDrivers] = useState<DriverDesc[] | null>(null);
   const [name, setName] = useState(n.name);
-  const [initial] = useState<EditComp[]>(() =>
-    n.components.map((c) => ({ id: c.id, driver: c.driver, pins: { ...(c.pins ?? {}) }, params: { ...(c.params ?? {}) }, uses: { ...(c.uses ?? {}) }, failsafe: c.failsafe })),
-  );
+  const [initial] = useState<EditComp[]>(() => (draft ? draft.components : n.components).map(editComp));
   const [comps, setComps] = useState<EditComp[]>(initial);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -448,12 +482,7 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
       setErr('');
       try {
         if (name.trim() && name !== n.name) await api.patch('/api/nodes/{device_id}', { path: { device_id: n.device_id }, body: { name: name.trim() } });
-        const components = comps.map((c) => {
-          const out: Record<string, unknown> = { id: c.id, driver: c.driver, pins: c.pins, params: c.params };
-          if (Object.keys(c.uses).length) out.uses = c.uses;
-          if (c.failsafe) out.failsafe = c.failsafe;
-          return out;
-        });
+        const components = configComponents();
         const r = await api.put('/api/nodes/{device_id}/config', {
           path: { device_id: n.device_id },
           body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } },
@@ -467,6 +496,37 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
         setBusy(false);
       }
     }, 'Changing a node configuration needs the admin PIN.');
+
+  // What the dialog holds now, as the node and a template take it.
+  const configComponents = () =>
+    comps.map((c) => {
+      const out: Record<string, unknown> = { id: c.id, driver: c.driver, pins: c.pins, params: c.params };
+      if (Object.keys(c.uses).length) out.uses = c.uses;
+      if (c.failsafe) out.failsafe = c.failsafe;
+      return out;
+    });
+
+  const saveTemplate = () =>
+    promptText(
+      'Save as template',
+      'Template name',
+      name.trim(),
+      (title) => {
+        const save = (replace: boolean) =>
+          adminAction(async () => {
+            try {
+              await api.post('/api/node-templates', { body: { device_id: n.device_id, title: title.trim(), components: configComponents(), replace } });
+              toast(`Template “${title.trim()}” saved: Add node offers it for ${n.chip ? chipName(n.chip) : 'this kind of'} boards`);
+            } catch (e) {
+              if (e instanceof ApiError && e.code === 'exists' && !replace)
+                confirmDialog('Replace the template?', `${errorMessage(e)} Replace it with this configuration?`, 'Replace', () => save(true));
+              else fail(e);
+            }
+          }, 'Saving a template needs the admin PIN.');
+        save(false);
+      },
+      'Its components, pins and settings, for further nodes with the same chip. On another chip its pins are left to choose.',
+    );
 
   const forget = () =>
     confirmDialog(`Remove ${n.name}`, 'The node is forgotten by the tunnel computer. Its recorded data stays. To use it again, adopt it again.', 'Remove', () =>
@@ -482,15 +542,19 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
   const problems = drivers ? configProblems(comps, cat, n.pins, chip) : new Map<string, string>();
   const dismiss = useDismiss(close);
   const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || !!newId;
+  const unsaved = `Discard your changes to ${n.name}? They have not been sent to the node.`;
   return (
     <Modal
       title={`Configure ${n.name}`}
       close={close}
-      unsaved={changed ? `Discard your changes to ${n.name}? They have not been sent to the node.` : null}
+      unsaved={changed ? unsaved : null}
       footer={
         <>
           <button className="btn danger" onClick={forget}>
             Remove node
+          </button>
+          <button className="btn" disabled={!drivers || !comps.length || problems.size > 0} onClick={saveTemplate}>
+            Save as template
           </button>
           <span style={{ flex: 1 }} />
           <button className="btn" onClick={dismiss}>
@@ -508,7 +572,14 @@ function ConfigDialog({ close, n, onDone }: { close: Close; n: NodeSummary; onDo
             {safeModeText(n.safe_mode)} The node started without this configuration. Check it, for example the pins and the wiring, before sending it again.
           </div>
         ) : null}
-        <p style={{ margin: 0 }}>Components run on this node. Forms come from the driver descriptions the node reports, so new drivers need no UI changes.</p>
+        {draft ? (
+          <div className="note">
+            <b>Started from “{draft.title}”</b>, made for another chip: its components, names and settings are here. Choose the GPIO each one is wired
+            to on this {chip} (marked below), then send it to the node.
+          </div>
+        ) : (
+          <p style={{ margin: 0 }}>Components run on this node. Forms come from the driver descriptions the node reports, so new drivers need no UI changes.</p>
+        )}
         <div className="field">
           <label className="label" htmlFor="node-name">
             Name
@@ -755,24 +826,55 @@ function AddressField({ label, value, problem, onChange }: { label: string; valu
 }
 
 // ---------------------------------------------------------------- adopt / add
+/** After adopting with a template made for another chip: Configure opens with its components
+    and no pins, to choose them (the node itself starts empty). */
+function openDraft(deviceId: string, name: string, draft: { title: string; components: ConfigComponent[] }, onDone: () => void): void {
+  const node = useLive.getState().nodes.find((x) => x.device_id === deviceId);
+  if (!node) return;
+  const n: NodeSummary = { ...node, name, adopted: true, components: [] };
+  openOverlay((c) => <ConfigDialog close={c} n={n} draft={draft} onDone={onDone} />);
+}
+
 function AdoptForm({ deviceId, info, onAdopted }: { deviceId: string; info: NodesResponse | null; onAdopted: (name: string) => void }) {
-  // Only the templates whose pins exist on this node's chip (the tunnel's are for classic ESP32 boards).
-  // From the live list: a node flashed just now was not there when this dialog opened.
+  // Every template: one made for another chip brings its components and settings, and the pins
+  // are chosen in Configure right after. From the live list: a node flashed just now was not
+  // there when this dialog opened.
   const chip = useLive((s) => s.nodes.find((x) => x.device_id === deviceId)?.chip);
-  const tpls = Object.entries(info?.templates ?? {}).filter(([, t]) => !t.chips || !chip || t.chips.includes(chip));
+  const [removed, setRemoved] = useState<string[]>([]);
+  const tpls = Object.entries(info?.templates ?? {}).filter(([k]) => !removed.includes(k));
+  const otherChip = (t: { chips?: string[] | null }) => !!(t.chips && chip && !t.chips.includes(chip));
   const [name, setName] = useState('');
-  const [tpl, setTpl] = useState(tpls.find(([k]) => k === 'empty')?.[0] ?? tpls[0]?.[0] ?? 'empty');
+  const [tpl, setTpl] = useState('empty');
   const [busy, setBusy] = useState(false);
+  const sel = info?.templates[tpl];
   const adopt = () =>
     adminAction(async () => {
       setBusy(true);
       try {
-        await api.post('/api/nodes/{device_id}/adopt', { path: { device_id: deviceId }, body: { name: name.trim(), template: tpl } });
+        const r = await api.post('/api/nodes/{device_id}/adopt', { path: { device_id: deviceId }, body: { name: name.trim(), template: tpl } });
         onAdopted(name.trim());
+        if (r.draft) openDraft(deviceId, name.trim(), { title: sel?.title ?? tpl, components: r.draft }, () => undefined);
       } finally {
         setBusy(false);
       }
     }, 'Adopting a node needs the admin PIN.');
+  const remove = () =>
+    confirmDialog(`Delete “${sel?.title}”`, 'The template is deleted. Nodes adopted from it keep their configuration.', 'Delete', () =>
+      adminAction(async () => {
+        await api.delete('/api/node-templates/{key}', { path: { key: tpl } });
+        setRemoved((r) => [...r, tpl]);
+        setTpl('empty');
+        toast('Template deleted');
+      }),
+    'danger');
+  const option = ([k, t]: [string, { title: string; chips?: string[] | null }]) => (
+    <option key={k} value={k}>
+      {t.title}
+      {otherChip(t) ? ` · pins to set (made for ${(t.chips ?? []).map(chipName).join(', ')})` : ''}
+    </option>
+  );
+  const builtIn = tpls.filter(([, t]) => !t.user);
+  const saved = tpls.filter(([, t]) => t.user);
   return (
     <>
       <div className="field">
@@ -786,16 +888,33 @@ function AdoptForm({ deviceId, info, onAdopted }: { deviceId: string; info: Node
           Start from template
         </label>
         <select id="nt" value={tpl} onChange={(e) => setTpl(e.target.value)}>
-          {tpls.map(([k, t]) => (
-            <option key={k} value={k}>
-              {t.title}
-            </option>
-          ))}
+          {saved.length ? (
+            <>
+              <optgroup label="Built in">{builtIn.map(option)}</optgroup>
+              <optgroup label="Saved from a node">{saved.map(option)}</optgroup>
+            </>
+          ) : (
+            builtIn.map(option)
+          )}
         </select>
+        {sel && otherChip(sel) ? (
+          <span className="hint muted">
+            Made for the {(sel.chips ?? []).map(chipName).join(', ')}: its components, names and settings are taken, and you choose the pins for this{' '}
+            {chip ? chipName(chip) : 'board'} right after adopting.
+          </span>
+        ) : null}
       </div>
-      <button className="btn pri" disabled={!name.trim() || busy} onClick={adopt}>
-        {busy ? 'Adopting…' : 'Adopt node'}
-      </button>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button className="btn pri" style={{ flex: 1 }} disabled={!name.trim() || busy} onClick={adopt}>
+          {busy ? 'Adopting…' : 'Adopt node'}
+        </button>
+        {sel?.user ? (
+          <button className="btn" onClick={remove}>
+            <Icon name="trash" />
+            Delete template
+          </button>
+        ) : null}
+      </div>
     </>
   );
 }
@@ -1187,7 +1306,8 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
         {phase === 3 && newNode ? (
           <>
             <p style={{ margin: 0 }}>
-              <b>4. Adopt</b> node <span className="mono">{newNode.device_id}</span>: it is online. You can unplug it from the Pi now.
+              <b>4. Adopt</b> node <span className="mono">{newNode.device_id}</span>: it is online. You can unplug it from{' '}
+              {where === 'pi' ? 'the Pi' : 'this computer'} now.
             </p>
             <AdoptForm
               deviceId={newNode.device_id}

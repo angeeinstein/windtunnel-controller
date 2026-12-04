@@ -667,9 +667,50 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Adopt */
+        /**
+         * Adopt
+         * @description draft: the template's components without pins when it was made for another chip (the
+         *     node starts empty; the Configure dialog opens with them to set the pins).
+         */
         post: operations["adopt_api_nodes__device_id__adopt_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/node-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Template
+         * @description A node's configuration as a template for further nodes (Configure → Save as template).
+         */
+        post: operations["save_template_api_node_templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/node-templates/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Template */
+        delete: operations["delete_template_api_node_templates__key__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1746,6 +1787,22 @@ export interface components {
             airspeed?: number | null;
             /** Fan */
             fan?: number | null;
+        };
+        /** TemplateBody */
+        TemplateBody: {
+            /** Device Id */
+            device_id: string;
+            /** Title */
+            title: string;
+            /** Components */
+            components: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Replace
+             * @default false
+             */
+            replace?: boolean;
         };
         /**
          * TestLoad
@@ -3266,6 +3323,74 @@ export interface operations {
                 "application/json": components["schemas"]["AdoptBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_template_api_node_templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_template_api_node_templates__key__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

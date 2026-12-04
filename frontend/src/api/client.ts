@@ -68,6 +68,10 @@ interface ResponseMap {
   'post /api/nodes/flash': M.Job;
   'post /api/nodes/flash-images': M.BrowserFlashImages;
   'post /api/nodes/console': M.Job;
+  /** draft: the template's components without pins when it was made for another chip */
+  'post /api/nodes/{device_id}/adopt': { alias: string; draft: M.ConfigComponent[] | null };
+  'post /api/node-templates': { key: string };
+  'delete /api/node-templates/{key}': { deleted: string };
   'post /api/nodes/console/stop': { stopped: boolean };
   'get /api/system': M.SystemInfo;
   'post /api/system/update/check': M.UpdateInfo;

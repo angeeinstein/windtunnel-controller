@@ -102,8 +102,13 @@ are not attached to a node use backend source adapters instead.
 ### Config templates for the existing hardware
 
 These ship with the backend and are applied at adoption. Pins are taken from
-the legacy firmware; they are ESP32 pins, so these templates are for ESP32
-nodes (on another chip the same GPIO numbers may be flash or USB pins).
+the legacy firmware; they are ESP32 pins. On another chip (where the same GPIO
+numbers may be flash or USB pins) a template brings its components, names and
+settings without pins: the node starts empty, keeps the template's alias (so its
+channels are named as the airspeed and balance expect), and Configure opens with
+the components to choose the pins (kept as a draft until a configuration is
+sent). A node's configuration can also be saved as a template (Configure → Save
+as template) for further nodes; it is for the chip it was saved from in the same way (D56).
 
 * **Pitot node:**
   * `i2c_bus` (SDA 16, SCL 5, 100 kHz: the ESP32's internal pull-ups are weak and the SDP811 has none, so faster edges are marginal on a cable);
@@ -138,7 +143,7 @@ over plain HTTP is allowed (`CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP`, local AP only).
 2. **Flash.** It writes the bootloader, partition table, app image and a **provisioning NVS image**. The backend generates that image with `esp-idf-nvs-partition-gen`; it holds the AP credentials, server host and node token.
    The node is plugged into the Pi: the backend lists the serial ports, detects the chip (esptool prints e.g. `Connected to ESP32-S3`; the chip key is that name in lower case without the dash, `esp32s3`) and flashes that chip's images from the release with `esptool`, at the offsets its `manifest.json` gives for that chip (first clearing the node's settings area, at a lower speed if the fast one fails). This works from any browser, including the touchscreen. **From a laptop** (D54): with the UI opened over `https://` in Chrome or Edge, the browser flashes a node plugged into the laptop itself (Web Serial, Espressif's esptool-js): it detects the chip the same way, then fetches that chip's images, the settings area cleared (0xFF) and a fresh provisioning image from `POST /api/nodes/flash-images` (admin PIN: the image holds the network passphrase and the node token).
 3. The node boots, joins the AP, connects and sends `hello`. It appears as a **new node**.
-4. The admin adopts it: they give it a name and choose a template (pitot, force balance, empty), or build a config in the generic form editor that is generated from the catalogue.
+4. The admin adopts it: they give it a name and choose a template (pitot, force balance, AoA servo, empty, or one saved from a node), or build a config in the generic form editor that is generated from the catalogue. A template made for another chip comes without pins, which are chosen right after.
 5. From now on, firmware updates and config changes go over the air.
 
 **Recovery.** A node that cannot join the network keeps retrying. To

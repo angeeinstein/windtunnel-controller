@@ -35,8 +35,9 @@ CLOCK_SLACK_OFF_US = 100_000  # once shifting, until the offset is below this (n
 log = logging.getLogger("windtunnel.nodes")
 
 TEMPLATES: dict[str, dict[str, Any]] = {
-    # The tunnel's nodes are classic ESP32 boards (WROOM-32): their pins exist only there. Other
-    # chips start from "empty" and get their pins in Configure.
+    # The tunnel's nodes are classic ESP32 boards (WROOM-32): their pins are for that chip. On
+    # another chip a template brings its components and settings, and the pins are set in
+    # Configure (NodeHub.adopt). Templates saved from a node are in the setting "node_templates".
     "pitot": {
         "title": "Pitot node", "alias": "pitot", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [
@@ -280,10 +281,11 @@ class NodeHub:
 
     def summary(self) -> list[dict]:
         rows = self.node_rows()
+        drafts = self.db.get_setting("node_drafts", {}) or {}
         out = []
         for did, r in rows.items():
             s = self.sessions.get(did)
-            out.append(self._summ(did, r, s))
+            out.append(self._summ(did, r, s, drafts.get(did)))
         for did, p in self.pending_nodes.items():
             if did not in rows:
                 out.append({"device_id": did, "name": "New node", "alias": None, "adopted": False,
@@ -292,7 +294,7 @@ class NodeHub:
                             "simulated": bool(p.get("simulated")), "components": [], "state": {}})
         return out
 
-    def _summ(self, did: str, r: dict, s: Session | None) -> dict:
+    def _summ(self, did: str, r: dict, s: Session | None, draft: dict | None = None) -> dict:
         comps = []
         cat = {d["driver"]: d for d in self.catalog_cache.get(r.get("catalog_hash") or "", [])}
         for c in (r.get("config") or {}).get("components", []):
@@ -319,6 +321,8 @@ class NodeHub:
             "drops": s.drops if s else 0,
             # how far this node's sample times are shifted to the Pi's clock (0: in sync)
             "clock_shift_ms": round(s.shift_us / 1000) if s else 0,
+            # a template's components waiting for their pins ({title, components}), or None
+            "draft": draft,
         }
 
     # --- websocket endpoint ------------------------------------------------------------
@@ -597,19 +601,75 @@ class NodeHub:
             alias, i = f"{base}{i}", i + 1
         return alias
 
+    # --- templates ---------------------------------------------------------------------
+    def templates(self) -> dict[str, dict]:
+        """The built-in templates and the ones saved from a node ("my-…", user: True)."""
+        saved = self.db.get_setting("node_templates", {}) or {}
+        return {**TEMPLATES, **{k: {**v, "user": True} for k, v in saved.items()}}
+
+    def save_template(self, device_id: str, title: str, components: list, replace: bool) -> str:
+        """A node's components (as the Configure dialog holds them) as a template for further
+        nodes: with the node's alias without its number (so a second pitot node's channels are
+        found like the first's) and its chip, whose pins it uses."""
+        row = self.node_rows().get(device_id)
+        if not row:
+            raise NodeError("invalid_args", "Unknown node")
+        cfg = {"schema": 1, "batch_ms": (row.get("config") or {}).get("batch_ms", 100), "components": components}
+        errs = check_config(cfg, self.catalog_cache.get(row.get("catalog_hash") or ""))
+        if errs:
+            raise NodeError("invalid_config", "; ".join(errs[:3]))
+        key = "my-" + (re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "template")
+        saved = self.db.get_setting("node_templates", {}) or {}
+        if key in saved and not replace:
+            raise NodeError("exists", f"There is a template called “{saved[key]['title']}” already.")
+        s = self.sessions.get(device_id)
+        chip = _clean_hw(((s.hello if s else row.get("info")) or {}).get("hw"))["chip"]
+        saved[key] = {"title": title, "alias": re.sub(r"\d+$", "", row["alias"]) or "node",
+                      "chips": [chip] if chip else None, "config": cfg}
+        self.db.set_setting("node_templates", saved)
+        self.db.event("node.template_saved", {"key": key, "from": device_id})
+        return key
+
+    def delete_template(self, key: str) -> None:
+        saved = self.db.get_setting("node_templates", {}) or {}
+        if key not in saved:
+            raise NodeError("invalid_args", "Only templates saved from a node can be deleted" if key in TEMPLATES
+                            else f"Unknown template '{key}'")
+        del saved[key]
+        self.db.set_setting("node_templates", saved)
+        self.db.event("node.template_deleted", {"key": key})
+
+    def _set_draft(self, device_id: str, draft: dict | None) -> None:
+        """A template's components waiting for their pins (setting "node_drafts"): kept until a
+        configuration is sent, so closing Configure does not lose them."""
+        drafts = self.db.get_setting("node_drafts", {}) or {}
+        if draft:
+            drafts[device_id] = draft
+        elif device_id not in drafts:
+            return
+        else:
+            del drafts[device_id]
+        self.db.set_setting("node_drafts", drafts)
+
     async def adopt(self, device_id: str, name: str, template: str) -> dict:
-        if template not in TEMPLATES:
+        """Adopt a node with a template's configuration. A template made for another chip brings
+        its components, names and settings without pins (they mean other pins there): the node
+        starts empty and `draft` returns them for the Configure dialog, where the pins are set.
+        The node keeps the template's alias either way, so its channels are named as expected."""
+        tpls = self.templates()
+        if template not in tpls:
             raise NodeError("invalid_args", f"Unknown template '{template}'")
         if self.node_rows().get(device_id):
             raise NodeError("invalid_args", "This node is already adopted")
-        tpl = TEMPLATES[template]
+        tpl = tpls[template]
         cfg = {**tpl["config"], "name": name}
         s = self.sessions.get(device_id)
         hello = s.hello if s else {"fw": {}}
         chip = (hello.get("hw") or {}).get("chip")
+        draft = None
         if tpl.get("chips") and chip and chip not in tpl["chips"]:  # unknown while offline: the node checks the pins
-            raise NodeError("invalid_args", f"The {tpl['title']} template uses the pins of a classic ESP32 board, and this node "
-                                            f"is an {chip_name(chip)}. Start from Empty and set its pins in Configure.")
+            draft = {"title": tpl["title"], "components": [{**comp, "pins": {}} for comp in tpl["config"]["components"]]}
+            cfg = {**tpl["config"], "components": [], "name": name}
         if s:  # the node takes the config first: if it refuses, the node stays unadopted
             await self.command(device_id, "config.set", {"config": cfg})
             if self.node_rows().get(device_id):
@@ -622,12 +682,13 @@ class NodeHub:
                         (device_id, name, alias, template, now_us(), json.dumps(cfg), config_hash(cfg),
                          hello.get("catalog_hash"), now_us(), hello["fw"].get("version"), json.dumps({"hw": hello.get("hw") or {}})))
         self.pending_nodes.pop(device_id, None)
+        self._set_draft(device_id, draft)
         self.db.event("node.adopted", {"device_id": device_id, "name": name, "template": template})
         current = self.sessions.get(device_id)  # the node may have reconnected while it answered
         if current:
             current.adopted = True
         self._define_channels(device_id)
-        return {"alias": alias}
+        return {"alias": alias, "draft": draft["components"] if draft else None}
 
     async def set_config(self, device_id: str, cfg: dict) -> bool:
         """Store a node's config. True if the node is online and accepted it now; False if it is
@@ -644,6 +705,7 @@ class NodeHub:
             await self.command(device_id, "config.set", {"config": cfg})
         self.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id=?",
                         (json.dumps(cfg), config_hash(cfg), device_id))
+        self._set_draft(device_id, None)  # sent: the configuration replaces the template's draft
         self.db.event("node.config", {"device_id": device_id})
         self._define_channels(device_id)
         return online
@@ -664,6 +726,7 @@ class NodeHub:
         """Remove a node and its live channels (its stored data stays). A connected node is
         disconnected, so it reconnects at once and appears as a new node to adopt."""
         self.db.execute("DELETE FROM nodes WHERE device_id=?", (device_id,))
+        self._set_draft(device_id, None)
         self.db.event("node.forgotten", {"device_id": device_id})
         for key, ch in list(self.store.channels.items()):
             if ch.origin.get("node") == device_id:
