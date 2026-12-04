@@ -1571,8 +1571,17 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
     assert client.patch("/api/constants", json={"aoa": 7.5}).json()["aoa"] == 7.5
     assert c.outputs.values["aoa.aoa.angle"] == 7.5
     assert {"t": "set", "v": {"aoa.angle": 7.5, "light.state": 1.0}} in sent
+    # The servo set directly (its node card): the recorded AoA follows it.
+    assert client.put("/api/outputs/aoa.aoa.angle", json={"value": 12}).status_code == 200
+    assert client.get("/api/state").json()["constants"]["aoa"] == 12
+    # Repeated within the node's lease: a third of a 300 ms failsafe timeout.
+    assert c.outputs._repeat_s("wt-out") == 0.5
+    cfg = json.loads(c.db.query("SELECT config FROM nodes WHERE device_id='wt-out'")[0]["config"])
+    cfg["components"][0]["failsafe"] = {"timeout_ms": 300, "action": "hold"}
+    c.db.execute("UPDATE nodes SET config=? WHERE device_id='wt-out'", (json.dumps(cfg),))
+    assert abs(c.outputs._repeat_s("wt-out") - 0.1) < 1e-9
     # Shown on the Tunnel screen: chosen with the PIN, kept on the server.
     assert client.put("/api/outputs/aoa.light.state/dashboard", json={"on": True}).json()["dashboard"] is True
     assert {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}["aoa.light.state"]["dashboard"] is True
-    assert c.db.get_setting("outputs") == {"aoa.light.state": 1.0, "aoa.aoa.angle": 7.5}
+    assert c.db.get_setting("outputs") == {"aoa.light.state": 1.0, "aoa.aoa.angle": 12.0}
     del c.hub.sessions["wt-out"]

@@ -19,6 +19,7 @@ from .nodes import NodeError, NodeHub
 log = logging.getLogger(__name__)
 
 REPEAT_S = 0.5  # well inside the nodes' default lease of 1 s
+MIN_REPEAT_S = 0.05  # the shortest lease the firmware allows is 50 ms
 ROLES = ("aoa",)  # what an output can be used as; "aoa": the model's angle of attack
 
 
@@ -149,11 +150,26 @@ class Outputs:
             with contextlib.suppress(NodeError, OSError, RuntimeError):
                 await self.hub.set_outputs(device_id, v)
 
+    def _repeat_s(self, device_id: str) -> float:
+        """How often a node's values are repeated: every 0.5 s (half the default lease of 1 s),
+        or a third of a shorter lease configured on one of its outputs (failsafe.timeout_ms)."""
+        row = self.hub.node_rows().get(device_id) or {}
+        leases = [c["failsafe"]["timeout_ms"] / 1000 for c in (row.get("config") or {}).get("components", [])
+                  if isinstance(c, dict) and isinstance(c.get("failsafe"), dict)
+                  and isinstance(c["failsafe"].get("timeout_ms"), (int, float)) and c["failsafe"]["timeout_ms"] > 0]
+        return max(MIN_REPEAT_S, min([REPEAT_S, *(t / 3 for t in leases)]))
+
     async def run(self) -> None:
+        due: dict[str, float] = {}
+        loop = asyncio.get_running_loop()
         while True:
+            now = loop.time()
             for did in list(self.hub.sessions):
+                if now < due.get(did, 0.0):
+                    continue
+                due[did] = now + self._repeat_s(did)
                 try:
                     await self._send(did)
                 except Exception:  # noqa: BLE001 - one node must not stop the others
                     log.exception("sending outputs to %s", did)
-            await asyncio.sleep(REPEAT_S)
+            await asyncio.sleep(MIN_REPEAT_S)

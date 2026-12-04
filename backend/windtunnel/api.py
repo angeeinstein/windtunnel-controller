@@ -846,13 +846,24 @@ class OutputBody(Body):
     value: float
 
 
+def _aoa_follows(c: Core, value: float) -> None:
+    """The servo that moves the model was set directly (its node card or card on the Tunnel
+    screen): the recorded AoA, and what the coefficients use, is where it was sent."""
+    c.deriver.set_constants({"aoa": value})
+    c.sync_plant()
+    c.ui.event("constants.changed", c.deriver.constants_dict())
+
+
 # Without the PIN, like the fan: whoever runs the tunnel switches its lights and moves the model.
 @router.put("/outputs/{key}")
 async def set_output(key: str, body: OutputBody, c: Core = Depends(core)) -> dict:
     try:
-        return await c.outputs.set(key, body.value)
+        res = await c.outputs.set(key, body.value)
     except OutputError as e:
         raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e
+    if c.outputs.roles.get("aoa") == key:
+        _aoa_follows(c, res["value"])
+    return res
 
 
 class DashboardBody(Body):
@@ -876,6 +887,9 @@ def set_output_role(role: str, body: RoleBody, c: Core = Depends(core)) -> dict:
         c.outputs.set_role(role, body.key)
     except OutputError as e:
         raise fail(400, e.code, e.message) from e
+    chosen = c.outputs.role("aoa") if role == "aoa" else None
+    if chosen and chosen["value"] is not None:  # the model is where the servo was sent: not moved now
+        _aoa_follows(c, chosen["value"])
     return {"roles": dict(c.outputs.roles)}
 
 

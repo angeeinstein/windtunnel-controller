@@ -7,7 +7,11 @@ import { useLive } from '../store/live';
 /** The outputs of all adopted nodes, loaded again whenever one changes (outputs.changed). */
 export function useOutputs(): { outputs: OutputInfo[] | null; roles: Record<string, string> } {
   const version = useLive((s) => s.outputsVersion);
-  const nodesOnline = useLive((s) => s.nodes.filter((n) => n.online).map((n) => n.device_id).join(','));
+  // Loaded again when a node comes or goes, is adopted, renamed or reconfigured: its outputs,
+  // their names and limits come from its configuration.
+  const nodesOnline = useLive((s) =>
+    s.nodes.map((n) => `${n.device_id}:${n.online}:${n.adopted}:${n.alias}:${n.name}:${JSON.stringify(n.config?.components ?? [])}`).join('|'),
+  );
   const [data, setData] = useState<{ outputs: OutputInfo[] | null; roles: Record<string, string> }>({ outputs: null, roles: {} });
   useEffect(() => {
     let live = true;
