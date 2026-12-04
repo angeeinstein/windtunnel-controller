@@ -31,6 +31,7 @@ class Bme280 : public Driver {
     I2cBus* bus = i2c_bus_of(cfg, ctx);
     if (!bus) return Status::Error(err::kHwError, "I2C bus is not available");
     bus_ = bus->handle();
+    bus_hz_ = bus->freq_hz();
     address_ = uint16_t(cfg.params.integer("address"));
     int rate = cfg.params.integer("rate_hz");
     period_us_ = 1000000 / rate;
@@ -86,7 +87,7 @@ class Bme280 : public Driver {
     // The chip keeps the data of one measurement together during a burst read.
     uint8_t reg = bme280::kRegStatus;
     uint8_t d[12] = {};
-    if (i2c_master_transmit_receive(dev_, &reg, 1, d, bmp_ ? 10 : 12, kI2cXferTimeoutMs) != ESP_OK) {
+    if (i2c_master_transmit_receive(dev_, &reg, 1, d, bmp_ ? 10 : 12, i2c_timeout_ms(bus_hz_, (bmp_ ? 10 : 12) + 3)) != ESP_OK) {
       failed(now_us, mono, i2c_failure(bus_, address_, name()));
       return;
     }
@@ -142,11 +143,11 @@ class Bme280 : public Driver {
   }
 
   bool read(uint8_t reg, uint8_t* d, size_t n) {
-    return i2c_master_transmit_receive(dev_, &reg, 1, d, n, kI2cXferTimeoutMs) == ESP_OK;
+    return i2c_master_transmit_receive(dev_, &reg, 1, d, n, i2c_timeout_ms(bus_hz_, n + 3)) == ESP_OK;
   }
   bool write(uint8_t reg, uint8_t v) {
     const uint8_t b[2] = {reg, v};
-    return i2c_master_transmit(dev_, b, 2, kI2cXferTimeoutMs) == ESP_OK;
+    return i2c_master_transmit(dev_, b, 2, i2c_timeout_ms(bus_hz_, 3)) == ESP_OK;
   }
 
   // Reads the chip ID and the calibration and starts the measurements.
@@ -195,6 +196,7 @@ class Bme280 : public Driver {
   }
 
   i2c_master_bus_handle_t bus_ = nullptr;
+  uint32_t bus_hz_ = 400000;  // its clock: transfer timeouts (i2c_timeout_ms)
   i2c_master_dev_handle_t dev_ = nullptr;
   uint16_t address_ = 0x76;
   int64_t period_us_ = 100000;

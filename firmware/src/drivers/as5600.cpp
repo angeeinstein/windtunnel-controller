@@ -25,6 +25,7 @@ class As5600 : public Driver {
     I2cBus* bus = i2c_bus_of(cfg, ctx);
     if (!bus) return Status::Error(err::kHwError, "I2C bus is not available");
     bus_ = bus->handle();
+    bus_hz_ = bus->freq_hz();
     address_ = uint16_t(cfg.params.integer("address"));
     int rate = cfg.params.integer("rate_hz");
     period_us_ = 1000000 / rate;
@@ -108,7 +109,7 @@ class As5600 : public Driver {
 
  private:
   bool read(uint8_t reg, uint8_t* d, size_t n) {
-    return i2c_master_transmit_receive(dev_, &reg, 1, d, n, kI2cXferTimeoutMs) == ESP_OK;
+    return i2c_master_transmit_receive(dev_, &reg, 1, d, n, i2c_timeout_ms(bus_hz_, n + 3)) == ESP_OK;
   }
 
   void failed(int64_t now_us, int64_t mono) {
@@ -123,6 +124,7 @@ class As5600 : public Driver {
   }
 
   i2c_master_bus_handle_t bus_ = nullptr;
+  uint32_t bus_hz_ = 400000;  // its clock: transfer timeouts (i2c_timeout_ms)
   i2c_master_dev_handle_t dev_ = nullptr;
   uint16_t address_ = 0x36;
   int64_t period_us_ = 20000;

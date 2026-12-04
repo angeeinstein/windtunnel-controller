@@ -785,7 +785,9 @@ Driver behaviour:
   chip together need more than 90 % of the chip's time (each conversion
   counted with its wait, 10 % for a slow chip clock, and its three transfers
   at the bus clock). At 400 kHz that is four inputs at 100 Hz, or eight at
-  10 Hz. `mv` = the mean of `avg` conversions × `range_v` / 32768, signed for
+  10 Hz. All devices on one bus together may keep it busy at most 60 % of
+  the time (counted in clock cycles: 9 a byte); long reads get a timeout
+  that grows with their length and the bus clock. `mv` = the mean of `avg` conversions × `range_v` / 32768, signed for
   a difference, stamped at the middle of the conversions; the ends of the
   scale (±32767 counts) are sent with `st` 5.
 * **bme280**: normal mode: the chip measures on its own and a read takes its

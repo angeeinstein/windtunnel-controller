@@ -32,8 +32,15 @@ class I2cBus : public Driver {
   uint32_t freq_hz_ = 400000;
 };
 
-// Timeout of one transfer to a device.
+// Timeout of one short transfer to a device (a probe, a command).
 constexpr int kI2cXferTimeoutMs = 10;
+// Timeout of one transaction of `bytes` bytes (address and register bytes
+// included) at the bus clock: its transfer time (9 clocks a byte) on top of
+// kI2cXferTimeoutMs, so that long reads on a slow bus (the BME280's 26-byte
+// calibration at 10 kHz takes 26 ms) are not cut off.
+inline int i2c_timeout_ms(uint32_t freq_hz, size_t bytes) {
+  return kI2cXferTimeoutMs + int((uint64_t(bytes) * 9 * 1000 + freq_hz - 1) / freq_hz);
+}
 
 // The bus a component refers to with "uses": {"bus": …}, or null when it is
 // not running.

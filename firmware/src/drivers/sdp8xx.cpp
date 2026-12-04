@@ -27,6 +27,7 @@ class Sdp8xx : public Driver {
     I2cBus* bus = i2c_bus_of(cfg, ctx);
     if (!bus) return Status::Error(err::kHwError, "I2C bus is not available");
     bus_ = bus->handle();
+    bus_hz_ = bus->freq_hz();
     averaging_ = cfg.params.flag("averaging");
     period_us_ = 1000000 / cfg.params.integer("rate_hz");
     address_ = static_cast<uint16_t>(cfg.params.integer("address"));
@@ -76,7 +77,7 @@ class Sdp8xx : public Driver {
     // latest measurement (under 1 ms old), stamped at the read.
     int64_t ts = averaging_ ? now_us - (mono - window_start_) / 2 : now_us;
     uint8_t f[9];
-    esp_err_t e = i2c_master_receive(dev_, f, sizeof f, kI2cXferTimeoutMs);
+    esp_err_t e = i2c_master_receive(dev_, f, sizeof f, i2c_timeout_ms(bus_hz_, sizeof f + 1));
     if (e == ESP_OK) window_start_ = mono;  // read out (also with a CRC error): a new window starts
     float dp = NAN, t = NAN;
     if (e == ESP_OK && sdp_decode(f, &dp, &t) == SdpDecode::Ok) {
@@ -115,6 +116,7 @@ class Sdp8xx : public Driver {
   }
 
   i2c_master_bus_handle_t bus_ = nullptr;
+  uint32_t bus_hz_ = 400000;  // its clock: transfer timeouts (i2c_timeout_ms)
   i2c_master_dev_handle_t dev_ = nullptr;
   SampleRing* dp_ = nullptr;
   SampleRing* temp_ = nullptr;

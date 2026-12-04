@@ -72,7 +72,8 @@ inline int64_t wait_us(int dr) { return ready_after_us(dr) + kWakeUs; }
 // Time of the three transfers of a conversion (write the config word, read it
 // back, read the result: 14 bytes, about 140 clock cycles) at the bus clock,
 // plus 50 us of driver work each.
-inline int64_t transfers_us(uint32_t bus_hz) { return int64_t(140) * 1000000 / int64_t(bus_hz) + 150; }
+constexpr int kTransferClocks = 140;
+inline int64_t transfers_us(uint32_t bus_hz) { return int64_t(kTransferClocks) * 1000000 / int64_t(bus_hz) + 150; }
 // One conversion in all.
 inline int64_t conversion_us(int dr, uint32_t bus_hz) { return wait_us(dr) + transfers_us(bus_hz); }
 

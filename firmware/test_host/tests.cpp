@@ -783,6 +783,18 @@ static void test_config_i2c() {
   CHECK(on(ads("p", "a0", 250)).ok());
   CHECK(has_issue(on(ads("p", "a0", 250, 72, 4)).errors, "p", "params.rate_hz", "cannot convert that fast"));
 
+  // All devices on a bus together: four chips with three inputs at 100 Hz each
+  // fit at 400 kHz, not at 120 kHz (each chip alone would)
+  std::string twelve;
+  for (int chip = 0; chip < 4; ++chip)
+    for (const char* in : {"a0", "a1", "a2"})
+      twelve += std::string(twelve.empty() ? "" : ",") +
+                ads((std::string("c") + std::to_string(chip) + in).c_str(), in, 100, 72 + chip);
+  CHECK(on(twelve).ok());
+  ValidationResult slow_bus = on(twelve, 120000);
+  CHECK(has_issue(slow_bus.errors, "c3a2", "params.rate_hz", "the devices on bus 'b' together"));
+  CHECK(!has_issue(slow_bus.errors, "c0a2", "params.rate_hz", "cannot convert that fast"));
+
   // Other devices need addresses of their own
   CHECK(has_issue(on(R"({"id":"x","driver":"bme280","uses":{"bus":"b"}},{"id":"y","driver":"bme280","uses":{"bus":"b"}})").errors,
                   "y", "params.address", "same address (x)"));

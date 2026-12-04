@@ -16,7 +16,8 @@ constexpr uint8_t kRegRawAngle = 0x0C;  // 2 bytes, 12 bit
 // for the others (an SDP8xx at 100 Hz measures the airspeed there).
 // One read: the address and register written, the address and two bytes read
 // (about 40 clock cycles), plus 60 us of driver work.
-inline int64_t read_us(uint32_t bus_hz) { return int64_t(40) * 1000000 / int64_t(bus_hz) + 60; }
+constexpr int kReadClocks = 40;
+inline int64_t read_us(uint32_t bus_hz) { return int64_t(kReadClocks) * 1000000 / int64_t(bus_hz) + 60; }
 // One sample in all.
 inline int64_t sample_us(int avg, uint32_t bus_hz) { return (avg + 1) * read_us(bus_hz); }
 // The longest one sample may take: a 100 Hz sensor on the same task waits at
