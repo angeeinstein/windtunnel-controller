@@ -107,9 +107,10 @@ class Outputs:
         if lo is not None and hi is not None and not lo <= value <= hi:
             unit = e["unit"]
             raise OutputError("out_of_range", f"{e['component']} on {e['node_name']} goes from {lo:g}{unit} to {hi:g}{unit}.")
+        # Not in the event log (a slider sends several a second): the node records what it
+        # drives in the `<key>_cmd` channel.
         self.values[key] = value
         self.db.set_setting("outputs", self.values)
-        self.db.event("output.set", {"key": key, "value": value})
         await self._send(e["node"])
         self.events("outputs.changed", {"key": key, "value": value})
         return {**e, "value": value}
@@ -138,14 +139,29 @@ class Outputs:
         self.db.event("output.role", {"role": role, "key": key})
         self.events("outputs.changed", {"role": role, "key": key})
 
+    def prune(self) -> None:
+        """Forget values, roles and Tunnel-screen choices of outputs that are no longer there (a
+        component removed or renamed, a node forgotten): a later output of the same name, or a
+        node that gets the freed alias, must start from its own initial state, not an old value."""
+        keys = {e["key"] for e in self.entries()}
+        values = {k: v for k, v in self.values.items() if k in keys}
+        roles = {r: k for r, k in self.roles.items() if k in keys}
+        dashboard = self.dashboard & keys
+        if (values, roles, dashboard) != (self.values, self.roles, self.dashboard):
+            self.values, self.roles, self.dashboard = values, roles, dashboard
+            self.db.set_setting("outputs", self.values)
+            self.db.set_setting("output_roles", self.roles)
+            self.db.set_setting("output_dashboard", sorted(self.dashboard))
+            self.events("outputs.changed", {})
+
     # --- to the nodes -------------------------------------------------------------------------
     async def _send(self, device_id: str) -> None:
-        """Every value set here for one node, in one `set` message (the node's lease starts over)."""
-        row = self.hub.node_rows().get(device_id)
-        if not row or device_id not in self.hub.sessions:
+        """Every value set here for one node's outputs as it is configured now, in one `set`
+        message (the node's lease starts over)."""
+        if device_id not in self.hub.sessions:
             return
-        prefix = f"{row['alias']}."
-        v = {k[len(prefix):]: val for k, val in self.values.items() if k.startswith(prefix)}
+        mine = {e["key"]: f"{e['component']}.{e['channel']}" for e in self.entries() if e["node"] == device_id}
+        v = {name: self.values[key] for key, name in mine.items() if key in self.values}
         if v:
             with contextlib.suppress(NodeError, OSError, RuntimeError):
                 await self.hub.set_outputs(device_id, v)

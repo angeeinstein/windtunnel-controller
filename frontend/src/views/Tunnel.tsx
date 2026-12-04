@@ -387,8 +387,9 @@ function NowPanel() {
                   title: aoaOut ? 'Angle of attack' : 'Angle of attack (set by hand)',
                   unit: '°',
                   value: constants?.aoa ?? 0,
-                  min: aoaOut?.min ?? -15,
-                  max: aoaOut?.max ?? 25,
+                  // the servo's range, within what an AoA can be (the server takes ±90°)
+                  min: Math.max(-90, aoaOut?.min ?? -15),
+                  max: Math.min(90, aoaOut?.max ?? 25),
                   dig: 1,
                   hint: aoaOut
                     ? `The servo ${aoaOut.component} on ${aoaOut.node_name} moves the model to this angle. It is stored with the data and used for the coefficients.`

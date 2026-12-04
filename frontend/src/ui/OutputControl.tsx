@@ -76,16 +76,29 @@ export function OutputControl({ o }: { o: OutputInfo }) {
   );
 }
 
-/** A slider for a dimmable output: it sends while it is dragged (at most every 150 ms) and on release. */
+/** A slider for a dimmable output: it sends while it is dragged (at most every 150 ms, the last
+    position always) and shows the dragged position until the server's value catches up. */
 function LevelControl({ o, now }: { o: OutputInfo; now: number | null }) {
-  const [drag, setDrag] = useState<number | null>(null);
-  const timer = useRef<number | null>(null);
-  const shown = drag ?? o.value ?? now ?? 0;
-  const push = (v: number, at_once: boolean) => {
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = null;
-    if (at_once) void send(o, v);
-    else timer.current = window.setTimeout(() => void send(o, v), 150);
+  const [local, setLocal] = useState<number | null>(null);
+  const lastSent = useRef(0);
+  const trailing = useRef<number | null>(null);
+  // the server's value arrived: show it again
+  const [seen, setSeen] = useState(o.value);
+  if (seen !== o.value) {
+    setSeen(o.value);
+    if (local !== null && o.value === local) setLocal(null);
+  }
+  const shown = local ?? o.value ?? now ?? 0;
+  const push = (v: number) => {
+    if (trailing.current) window.clearTimeout(trailing.current);
+    const wait = 150 - (performance.now() - lastSent.current);
+    const go = () => {
+      lastSent.current = performance.now();
+      trailing.current = null;
+      void send(o, v);
+    };
+    if (wait <= 0) go();
+    else trailing.current = window.setTimeout(go, wait);
   };
   return (
     <div className="outctl level" onClick={(e) => e.stopPropagation()}>
@@ -99,16 +112,8 @@ function LevelControl({ o, now }: { o: OutputInfo; now: number | null }) {
         aria-label={`${o.component} level`}
         onChange={(e) => {
           const v = Number(e.target.value);
-          setDrag(v);
-          push(v, false);
-        }}
-        onPointerUp={() => {
-          if (drag !== null) push(drag, true);
-          setDrag(null);
-        }}
-        onKeyUp={() => {
-          if (drag !== null) push(drag, true);
-          setDrag(null);
+          setLocal(v);
+          push(v);
         }}
       />
       <span className="num">{fmt(shown, 0)} %</span>

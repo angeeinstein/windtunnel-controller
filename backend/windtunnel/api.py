@@ -373,12 +373,6 @@ def _swapped(old: dict, new: dict) -> bool:
 @router.patch("/constants")
 async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
     values = body.model_dump(exclude_none=True)
-    aoa_out = c.outputs.role("aoa") if "aoa" in values else None
-    if aoa_out:  # the AoA has a servo (D57): it moves there first; a refused angle is not stored
-        try:
-            await c.outputs.set(aoa_out["key"], float(values["aoa"]))
-        except OutputError as e:
-            raise fail(400, e.code, e.message) from e
     if values.get("model_tag"):
         row = c.library.by_tag(values["model_tag"])
         if row is None:
@@ -404,6 +398,12 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
             if m["area"] <= 0:
                 raise fail(400, "invalid_model", "Another model needs a reference area more than 0.")
             values.update({"span": 0.0, "pivot": 0.0, "shape": {}})  # an airfoil's dimensions do not apply
+    aoa_out = c.outputs.role("aoa") if "aoa" in values else None
+    if aoa_out:  # the AoA has a servo (D57): once all else is checked it moves there; a refused angle is not stored
+        try:
+            await c.outputs.set(aoa_out["key"], float(values["aoa"]))
+        except OutputError as e:
+            raise fail(400, e.code, e.message) from e
     before = dict(c.deriver.constants)
     c.deriver.set_constants(values)
     if _swapped(before, c.deriver.constants):
@@ -925,6 +925,7 @@ class ConfigBody(Body):
 @router.put("/nodes/{device_id}/config", dependencies=ADMIN)
 async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) -> dict:
     applied = await _node(c.hub.set_config(device_id, body.config))
+    c.outputs.prune()  # outputs removed or renamed keep no old value, role or card
     return {"ok": True, "applied": applied}
 
 
@@ -941,6 +942,7 @@ async def rename_node(device_id: str, body: RenameBody, c: Core = Depends(core))
 @router.delete("/nodes/{device_id}", dependencies=ADMIN)
 async def forget_node(device_id: str, c: Core = Depends(core)) -> dict:
     await c.hub.forget(device_id)
+    c.outputs.prune()
     c.ui.event("channels.changed", {"key": None})
     return {"ok": True}
 
