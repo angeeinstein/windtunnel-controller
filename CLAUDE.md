@@ -46,3 +46,11 @@ The Pi can be rebuilt from this repository at any time (reflash, run the install
 Change `firmware/VERSION`, merge that, then create the release `fw-v<version>` on `main`,
 on GitHub's Releases page or with `gh release create`. CI builds it and attaches the files;
 the Pi downloads it at its next apply. Details: [docs/spec/deployment.md](docs/spec/deployment.md).
+
+After the merge, give the owner the release as one ready command they can paste anywhere
+(it names the repository, so it works outside a clone), with the version and a one-line
+note filled in:
+
+```bash
+gh release create fw-v<version> --repo angeeinstein/windtunnel-controller --target main --title "Node firmware <version>" --notes "<what changed, in one line>"
+```
