@@ -1,18 +1,5 @@
 /* WebSocket messages of /api/ui/ws (backend ui_hub.py, spec backend §10). Hand-written. */
-import type {
-  ChannelMeta,
-  Constants,
-  ControllerSettings,
-  ControlState,
-  Display,
-  Job,
-  LiveValue,
-  NodeSummary,
-  PinInfo,
-  Run,
-  SequenceStatus,
-  SystemFlags,
-} from './models';
+import type { ChannelMeta, ChannelSetup, Constants, ControlState, ControllerSettings, Display, Job, LiveValue, NodeSummary, PinInfo, Run, SequenceStatus, SystemFlags } from './models';
 
 export interface SnapshotMsg {
   t: 'snapshot';
@@ -27,6 +14,7 @@ export interface SnapshotMsg {
   run: Run | null;
   sequence: SequenceStatus | null;
   constants: Constants;
+  setup: ChannelSetup;
   admin_remaining: number;
   pin: PinInfo;
   display: Display;

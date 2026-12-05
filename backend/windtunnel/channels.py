@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 
 from .clock import US, now_us
+from .units import factor, show_units
 
 
 class St(IntEnum):
@@ -41,22 +42,30 @@ PALETTE = tuple(f"--c{i}" for i in range(1, 6))
 
 @dataclass
 class Channel:
+    """`key` identifies the channel for good (its recordings, roles and formulas refer to it); the
+    person sees `label` and uses `name` in formulas, and can change both at any time (D60).
+    `name` defaults to the key."""
+
     key: str
     label: str
     unit: str = ""
     digits: int = 2
-    kind: str = "node"  # node | source | derived | formula | system
+    kind: str = "node"  # node | source | derived | scaled | formula | system
     group: str = "Raw"
     origin: dict = field(default_factory=dict)
     max_age_ms: int = 500
     color: str = ""
     description: str = ""
+    name: str = ""
+    show_unit: str = ""  # shown in this unit (same quantity); "" = its own unit
 
     def meta(self) -> dict:
         return {
-            "key": self.key, "label": self.label, "unit": self.unit, "digits": self.digits,
+            "key": self.key, "name": self.name or self.key, "label": self.label, "unit": self.unit, "digits": self.digits,
             "kind": self.kind, "group": self.group, "origin": self.origin, "color": self.color,
             "description": self.description, "max_age_ms": self.max_age_ms,
+            "show_unit": self.show_unit or self.unit, "show_units": show_units(self.unit),
+            "show_factor": factor(self.unit, self.show_unit) if self.show_unit else 1.0,
         }
 
 
@@ -218,9 +227,18 @@ class ChannelStore:
         self._subs: list[Subscriber] = []
         self._cap = buffer_seconds * max_rate_hz
         self._channel_listeners: list[Callable[[Channel], None]] = []
+        # What people changed of a channel's appearance (D60), by key: label, name, digits, color,
+        # show_unit. Applied whenever the channel is defined, e.g. each time its node connects.
+        self.looks: dict[str, dict] = {}
 
     # --- channel registry -------------------------------------------------
     def define(self, ch: Channel, capacity_s: int | None = None, rate_hz: int | None = None) -> Channel:
+        look = self.looks.get(ch.key) or {}
+        for k in ("label", "name", "digits", "color", "show_unit"):
+            if k in look:
+                setattr(ch, k, look[k])
+        if ch.show_unit and ch.show_unit not in show_units(ch.unit):
+            ch.show_unit = ""  # its unit changed (e.g. a formula's) and the old choice no longer fits
         existing = self.channels.get(ch.key)
         if ch.color == "auto":  # a colour from PALETTE: the one it has, or the least used
             if existing and existing.color in PALETTE:
@@ -233,6 +251,7 @@ class ChannelStore:
             existing.label, existing.unit, existing.digits = ch.label, ch.unit, ch.digits
             existing.kind, existing.group, existing.origin = ch.kind, ch.group, ch.origin
             existing.max_age_ms, existing.color, existing.description = ch.max_age_ms, ch.color, ch.description
+            existing.name, existing.show_unit = ch.name, ch.show_unit
             if existing.meta() != before:  # e.g. a formula's unit was edited: the stored metadata follows
                 for fn in self._channel_listeners:
                     fn(existing)
@@ -255,6 +274,13 @@ class ChannelStore:
         self.channels.pop(key, None)
         self.latest.pop(key, None)
         self.rings.pop(key, None)
+
+    def by_name(self, name: str) -> Channel | None:
+        """The channel a formula means by `name`."""
+        for c in self.channels.values():
+            if (c.name or c.key) == name:
+                return c
+        return None
 
     def on_channel(self, fn: Callable[[Channel], None]) -> None:
         self._channel_listeners.append(fn)

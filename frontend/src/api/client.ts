@@ -45,7 +45,8 @@ interface ResponseMap {
   'patch /api/constants': M.Constants;
   'get /api/formulas': M.FormulasResponse;
   'post /api/formulas/test': M.FormulaTestResult;
-  'put /api/formulas/{key}': M.FormulasResponse;
+  'post /api/formulas': M.FormulasResponse & { key: string };
+  'put /api/formulas/{key}': M.FormulasResponse & { key: string };
   'delete /api/formulas/{key}': M.FormulasResponse;
   'get /api/calibrations': M.CalibrationsResponse;
   'post /api/calibrations': { coeffs: number[]; residuals: number[] };
@@ -73,7 +74,14 @@ interface ResponseMap {
   'post /api/node-templates': { key: string };
   'get /api/outputs': { outputs: M.OutputInfo[]; roles: Record<string, string> };
   'put /api/outputs': { outputs: M.OutputInfo[] };
-  'put /api/measured-by/{what}': M.Constants;
+  'get /api/setup': M.ChannelSetup;
+  'put /api/setup/sources/{what}': M.ChannelSetup;
+  'put /api/setup/roles/{role}': M.ChannelSetup;
+  'post /api/setup/scaled': M.ChannelSetup & { key: string };
+  'put /api/setup/scaled/{key}': M.ChannelSetup & { key: string };
+  'delete /api/setup/scaled/{key}': M.ChannelSetup;
+  'post /api/setup/scaled/{key}/zero': { x0: number };
+  'put /api/channels/{key}/look': M.ChannelMeta;
   'put /api/outputs/{key}/dashboard': { key: string; dashboard: boolean };
   'put /api/output-roles/{role}': { roles: Record<string, string> };
   'delete /api/node-templates/{key}': { deleted: string };

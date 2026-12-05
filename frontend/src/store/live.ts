@@ -1,20 +1,7 @@
 /* The single live-state store, fed by the UI WebSocket (connection.ts). On (re)connect the
    snapshot replaces everything; `state` frames update it at 10 Hz. */
 import { create } from 'zustand';
-import type {
-  ChannelMeta,
-  Constants,
-  ControllerSettings,
-  ControlState,
-  Display,
-  Job,
-  LiveValue,
-  NodeSummary,
-  PinInfo,
-  Run,
-  SequenceStatus,
-  SystemFlags,
-} from '../api/models';
+import type { ChannelMeta, ChannelSetup, Constants, ControlState, ControllerSettings, Display, Job, LiveValue, NodeSummary, PinInfo, Run, SequenceStatus, SystemFlags } from '../api/models';
 
 export type ConnState = 'connecting' | 'open' | 'closed';
 
@@ -37,6 +24,8 @@ export interface LiveState {
   run: Run | null;
   sequence: SequenceStatus | null;
   constants: Constants | null;
+  /** which channels feed the built-in values, what the tunnel uses, the scaled sensors (D60) */
+  setup: ChannelSetup | null;
   display: Display;
   system: SystemFlags | null;
   /** Browser time (ms) until which the admin unlock is valid. */
@@ -67,6 +56,7 @@ export const useLive = create<LiveState>()(() => ({
   run: null,
   sequence: null,
   constants: null,
+  setup: null,
   display: DEFAULT_DISPLAY,
   system: null,
   adminUntil: 0,

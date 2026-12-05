@@ -92,9 +92,9 @@ def test_formulas_use_dependencies_from_the_same_frame(tmp_path: Path):
 
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
-    d.save_formula("first", "First", "", "q", 1)
-    d.save_formula("later", "Later", "", "q * 2", 1)
-    d.save_formula("first", "First", "", "later + 1", 1)
+    d.save_formula("first", "first", "First", "", "q", 1)
+    d.save_formula("later", "later", "Later", "", "q * 2", 1)
+    d.save_formula("first", "first", "First", "", "later + 1", 1)
     for v in (100.0, 200.0):
         store.add("q", [(now_us(), v, 0)])
         d.frame()
@@ -104,9 +104,9 @@ def test_formulas_use_dependencies_from_the_same_frame(tmp_path: Path):
     d.frame()
     assert store.latest["first"][1] is None and store.latest["later"][1] is None
     # Longer cycles are refused too: later -> third -> first -> later.
-    d.save_formula("third", "Third", "", "first * 3", 1)
+    d.save_formula("third", "third", "Third", "", "first * 3", 1)
     with pytest.raises(FormulaError, match="Circular"):
-        d.save_formula("later", "Later", "", "third + q", 1)
+        d.save_formula("later", "later", "Later", "", "third + q", 1)
 
 
 def test_backward_clock_step_does_not_freeze_live_values(tmp_path: Path, monkeypatch):
@@ -145,10 +145,10 @@ def test_formula_keys_cannot_hide_constants_functions_or_channels(tmp_path: Path
 
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
-    for key in ("area", "aoa", "p_amb", "pi", "sqrt", "airspeed", "lift", "1abc", "a.b"):
+    for key in ("area", "aoa", "p_amb", "pi", "sqrt", "airspeed", "lift", "1abc", "a b"):
         with pytest.raises(FormulaError):
-            d.save_formula(key, "X", "", "1", 1)
-    d.save_formula("my_cl", "My C_L", "", "lift / (q * area)", 3)  # an ordinary key still works
+            d.save_formula(key, key, "X", "", "1", 1)
+    d.save_formula("my_cl", "my_cl", "My C_L", "", "lift / (q * area)", 3)  # an ordinary key still works
 
 
 def test_live_samples_continue_after_a_clock_step(tmp_path: Path, monkeypatch):
@@ -186,7 +186,7 @@ def test_uncalibrated_balance_does_not_stop_formulas(tmp_path: Path):
         store.define(Channel(key, key))
         store.add(key, [(now, 1000.0, 0)])
     store.add("q", [(now, 100.0, 0)])
-    d.save_formula("double_q", "2q", "Pa", "2 * q", 1)
+    d.save_formula("double_q", "double_q", "2q", "Pa", "2 * q", 1)
     d.frame()
     assert store.latest["lift"][2] == St.NOT_COMPUTABLE
     assert store.value("double_q") == 200
@@ -198,8 +198,8 @@ def test_edited_formula_unit_reaches_the_export_header(tmp_path: Path):
     from windtunnel.config import Settings
 
     core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    core.deriver.save_formula("custom", "Force", "N", "2", 1)
-    core.deriver.save_formula("custom", "Force", "mN", "2000", 1)
+    core.deriver.save_formula("custom", "custom", "Force", "N", "2 * lift", 1)
+    core.deriver.save_formula("custom", "custom", "Force", "mN", "2000 * lift", 1)
     row = core.db.query("SELECT label, unit FROM channels WHERE key='custom'")[0]
     assert (row["label"], row["unit"]) == ("Force", "mN")
 
@@ -278,7 +278,7 @@ def test_input_errors_keep_their_status(tmp_path: Path):
     first = next(iter(d.sources["cells"].values()))
     store.add(first, [(now, 8388607.0, int(St.SATURATED))])
     store.add("q", [(now, 100.0, 0)])
-    d.save_formula("lift_x2", "2L", "N", "2 * lift", 1)
+    d.save_formula("lift_x2", "lift_x2", "2L", "N", "2 * lift", 1)
     d.frame()
     assert store.latest["lift"][2] == St.SATURATED
     assert store.latest["lift_x2"][2] == St.SATURATED
@@ -412,13 +412,13 @@ def test_unit_of_a_recorded_formula_cannot_change(tmp_path: Path):
     from windtunnel.formula import FormulaError
 
     core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    core.deriver.save_formula("force", "Force", "N", "1", 1)
-    core.deriver.save_formula("force", "Force", "mN", "1000", 1)  # nothing recorded yet: allowed
+    core.deriver.save_formula("force", "force", "Force", "N", "1 * lift", 1)
+    core.deriver.save_formula("force", "force", "Force", "mN", "1000 * lift", 1)  # nothing recorded yet: allowed
     cid = core.db.channel_id("force")
     core.db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,1000,0)", (cid, 5))
-    with pytest.raises(FormulaError, match="new formula"):
-        core.deriver.save_formula("force", "Force", "N", "1", 1)
-    core.deriver.save_formula("force", "Force (balance)", "mN", "1000", 1)  # same unit: fine
+    with pytest.raises(FormulaError, match="make a new channel"):
+        core.deriver.save_formula("force", "force", "Force", "N", "1 * lift", 1)
+    core.deriver.save_formula("force", "force", "Force (balance)", "mN", "1000 * lift", 1)  # same unit: fine
 
 
 def test_the_file_system_of_a_mountpoint_itself_is_found(monkeypatch, tmp_path):

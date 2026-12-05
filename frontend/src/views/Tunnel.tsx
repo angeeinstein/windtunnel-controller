@@ -15,7 +15,7 @@ import { confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
 import { OutputCards } from '../ui/OutputControl';
-import { useMeasured } from '../lib/measured';
+import { useMeasuredAoa } from '../lib/measured';
 import { useOutputs } from '../lib/outputs';
 import { modelTitle } from '../lib/model';
 
@@ -343,7 +343,7 @@ function NowPanel() {
   const { outputs, roles } = useOutputs();
   const servos = (outputs ?? []).filter((o) => o.kind === 'angle');
   const aoaOut = servos.find((o) => o.key === roles.aoa) ?? null;
-  const aoaNow = useMeasured('aoa');
+  const aoaNow = useMeasuredAoa();
   const chooseServo = (key: string) =>
     requireAdmin(
       () =>

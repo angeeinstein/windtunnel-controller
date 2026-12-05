@@ -2,12 +2,19 @@
    requests; the backend returns plain dicts, so the responses are written down here from
    backend/windtunnel/*.py. Times are Unix microseconds, values SI. */
 
-export type ChannelKind = 'node' | 'source' | 'derived' | 'formula' | 'system';
+export type ChannelKind = 'node' | 'source' | 'derived' | 'scaled' | 'formula' | 'system';
 
 export interface ChannelMeta {
+  /** identifies it for good (recordings, uses, formulas refer to it) */
   key: string;
+  /** what formulas call it; can change (D60) */
+  name: string;
   label: string;
   unit: string;
+  /** shown in this unit (same quantity), with this factor; show_units: the choices */
+  show_unit: string;
+  show_factor: number;
+  show_units: string[];
   digits: number;
   kind: ChannelKind;
   group: string;
@@ -213,13 +220,19 @@ export interface Constants extends Omit<ModelDims, 'name'> {
   p_amb: number;
   /** a different model was mounted since the balance was last zeroed: tare (D51) */
   tare_needed?: boolean;
-  /** the sensor channel that measures each of these, or null (D59) */
-  measured_by?: Record<Measurable, string | null>;
 }
 
-/** What a sensor can measure (backend derive.py MEASURABLE): the ambient pressure (hPa) and
-    humidity (%) for the air density, and the model's real angle (°). */
-export type Measurable = 'p_amb' | 'humidity' | 'aoa';
+/** Channel setup (D60; backend derive.py): which channels feed the built-in values, what the
+    tunnel uses, and the scaled sensors. */
+export interface ChannelSetup {
+  /** dp: pitot pressure; temp: air temperature; pressure, humidity: ambient air (null: typed-in
+      pressure, dry air); cells: the balance's load cells by place */
+  sources: { dp: string | null; temp: string | null; pressure: string | null; humidity: string | null; cells: Record<string, string> };
+  /** airspeed: what the fan controller holds; aoa: the measured model angle */
+  roles: { airspeed: string | null; aoa: string | null };
+  /** key → (input − x0) · k, in unit */
+  scaled: Record<string, { input: string; x0: number; k: number; unit: string }>;
+}
 
 /** A model in the library (backend library.py): `tag` is the number written on it. */
 export interface LibModel extends ModelDims {
@@ -525,12 +538,18 @@ export interface HistoryResponse {
   series: Record<string, Bucket[]>;
 }
 
+/** A formula (D60): stored by channel keys, shown and written with channel names. Its label,
+    digits and colour are the channel's (ChannelMeta). */
 export interface FormulaRow {
   key: string;
-  label: string;
+  /** what other formulas call it */
+  name: string;
+  /** the unit its values are in: the worked-out one, or one of the same quantity */
   unit: string;
   expression: string;
-  digits: number;
+  /** the SI unit worked out from its inputs; null with unit_error when they do not fit */
+  unit_found: string | null;
+  unit_error: string | null;
 }
 
 export interface FormulasResponse {
@@ -538,7 +557,7 @@ export interface FormulasResponse {
   names: string[];
 }
 
-export type FormulaTestResult = { ok: true; value: number | null; names: string[] } | { ok: false; error: string };
+export type FormulaTestResult = { ok: true; value: number | null; unit: string; show_units: string[] } | { ok: false; error: string };
 
 /** What the PIN dialog may know about the admin PIN (D46). */
 export interface PinInfo {

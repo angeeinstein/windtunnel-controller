@@ -372,7 +372,8 @@ export interface paths {
         /** Formulas */
         get: operations["formulas_api_formulas_get"];
         put?: never;
-        post?: never;
+        /** Create Formula */
+        post: operations["create_formula_api_formulas_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -388,7 +389,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Formula */
+        /**
+         * Test Formula
+         * @description The value the formula (written with channel names) gives now, and the unit it gives (D60).
+         */
         post: operations["test_formula_api_formulas_test_post"];
         delete?: never;
         options?: never;
@@ -679,7 +683,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/measured-by/{what}": {
+    "/api/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Setup
+         * @description Which channels feed the built-in values (sources), what the tunnel uses (roles), and the
+         *     scaled sensors.
+         */
+        get: operations["get_setup_api_setup_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/sources/{what}": {
         parameters: {
             query?: never;
             header?: never;
@@ -688,13 +713,110 @@ export interface paths {
         };
         get?: never;
         /**
-         * Set Measured By
-         * @description Which sensor channel measures `what`: "p_amb" (hPa) and "humidity" (%) go into the air
-         *     density instead of the typed-in pressure and dry air; "aoa" (°) is shown beside the angle that
-         *     was set. null: none.
+         * Set Source
+         * @description dp (pitot pressure), temp (air temperature), pressure and humidity (ambient air; null:
+         *     typed-in pressure, dry air), cells ({lift_front, lift_rear, drag}).
          */
-        put: operations["set_measured_by_api_measured_by__what__put"];
+        put: operations["set_source_api_setup_sources__what__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/roles/{role}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Setup Role
+         * @description airspeed: what the fan controller holds; aoa: the measured model angle (null: none).
+         */
+        put: operations["set_setup_role_api_setup_roles__role__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/channels/{key}/look": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Look
+         * @description A channel's name, key for formulas, digits, colour and the unit it is shown in (D60).
+         */
+        put: operations["set_look_api_channels__key__look_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/scaled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Scaled
+         * @description A scaled sensor: a node channel to a physical unit, (input − x0) · k.
+         */
+        post: operations["create_scaled_api_setup_scaled_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/scaled/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change Scaled */
+        put: operations["change_scaled_api_setup_scaled__key__put"];
+        post?: never;
+        /** Delete Scaled */
+        delete: operations["delete_scaled_api_setup_scaled__key__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/scaled/{key}/zero": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Zero Scaled
+         * @description Takes the scaled sensor's zero from its input's last 2 s (no PIN, like zeroing the airspeed).
+         */
+        post: operations["zero_scaled_api_setup_scaled__key__zero_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1679,6 +1801,8 @@ export interface components {
         };
         /** FormulaBody */
         FormulaBody: {
+            /** Name */
+            name: string;
             /** Label */
             label: string;
             /**
@@ -1696,11 +1820,8 @@ export interface components {
         };
         /** FormulaTest */
         FormulaTest: {
-            /**
-             * Key
-             * @default test
-             */
-            key?: string;
+            /** Key */
+            key?: string | null;
             /** Expression */
             expression: string;
         };
@@ -1725,10 +1846,18 @@ export interface components {
                 number
             ][] | null;
         };
-        /** MeasuredByBody */
-        MeasuredByBody: {
-            /** Key */
-            key?: string | null;
+        /** LookBody */
+        LookBody: {
+            /** Label */
+            label?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Digits */
+            digits?: number | null;
+            /** Color */
+            color?: string | null;
+            /** Show Unit */
+            show_unit?: string | null;
         };
         /** ModeBody */
         ModeBody: {
@@ -1841,6 +1970,32 @@ export interface components {
             /** Keep */
             keep?: boolean | null;
         };
+        /** ScaledBody */
+        ScaledBody: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /**
+             * Digits
+             * @default 3
+             */
+            digits?: number;
+            /** Input */
+            input: string;
+            /**
+             * X0
+             * @default 0
+             */
+            x0?: number;
+            /**
+             * K
+             * @default 1
+             */
+            k?: number;
+            /** Unit */
+            unit: string;
+        };
         /** SequenceBody */
         SequenceBody: {
             /** Name */
@@ -1855,6 +2010,11 @@ export interface components {
             steps: {
                 [key: string]: unknown;
             }[];
+        };
+        /** SetupRoleBody */
+        SetupRoleBody: {
+            /** Key */
+            key?: string | null;
         };
         /**
          * ShapeBody
@@ -1875,6 +2035,13 @@ export interface components {
                 number,
                 number
             ][] | null;
+        };
+        /** SourceBody */
+        SourceBody: {
+            /** Key */
+            key?: string | {
+                [key: string]: string;
+            } | null;
         };
         /** StartBody */
         StartBody: {
@@ -2790,6 +2957,41 @@ export interface operations {
             };
         };
     };
+    create_formula_api_formulas_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FormulaBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     test_formula_api_formulas_test_post: {
         parameters: {
             query?: never;
@@ -3449,7 +3651,29 @@ export interface operations {
             };
         };
     };
-    set_measured_by_api_measured_by__what__put: {
+    get_setup_api_setup_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    set_source_api_setup_sources__what__put: {
         parameters: {
             query?: never;
             header?: never;
@@ -3460,9 +3684,221 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MeasuredByBody"];
+                "application/json": components["schemas"]["SourceBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_setup_role_api_setup_roles__role__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupRoleBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_look_api_channels__key__look_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LookBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_scaled_api_setup_scaled_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScaledBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_scaled_api_setup_scaled__key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScaledBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_scaled_api_setup_scaled__key__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    zero_scaled_api_setup_scaled__key__zero_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

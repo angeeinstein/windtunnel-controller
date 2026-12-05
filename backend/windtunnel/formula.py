@@ -183,3 +183,23 @@ class Formula:
             return float(FUNCTIONS[str(n.value)](*vals))
         a, b = vals
         return BINARY[op](a, b)
+
+
+def substitute(src: str, mapping: Mapping[str, str]) -> str:
+    """`src` with the names in `mapping` replaced (function names and everything else kept as
+    written): formulas are stored with channel keys and shown with channel names (D60)."""
+    out = []
+    pos = 0
+    while pos < len(src):
+        m = _TOKEN.match(src, pos)
+        if not m or m.end() == pos:
+            out.append(src[pos:])
+            break
+        name = m.group(2)
+        start = m.start(2) if name else m.end()
+        out.append(src[pos:start])
+        if name:
+            follows = src[m.end():].lstrip()[:1]
+            out.append(mapping.get(name, name) if follows != "(" else name)
+        pos = m.end()
+    return "".join(out)

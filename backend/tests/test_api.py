@@ -582,8 +582,11 @@ def test_model_library_sets_the_model(client):
     # Another model: reference area, length and point as entered; the formulas use them.
     c = client.patch("/api/constants", json={"model_tag": "12"}).json()
     assert (c["kind"], c["area"], c["chord"], c["ref_offset"]) == ("other", 0.045, 0.08, 0.015)
-    f = client.post("/api/formulas/test", json={"expression": "area * 1000 + ref_offset"}).json()
-    assert f["ok"] and abs(f["value"] - 45.015) < 1e-9
+    f = client.post("/api/formulas/test", json={"expression": "area / chord * 1000 + ref_offset"}).json()
+    assert f["ok"] and abs(f["value"] - 562.515) < 1e-9 and f["unit"] == "m"
+    # An area and a length do not add up (D60).
+    f = client.post("/api/formulas/test", json={"expression": "area + ref_offset"}).json()
+    assert not f["ok"] and f["error"] == "cannot add m² and m"
     # A number with a character str.isdigit takes for a digit ("²") must not break the library.
     assert client.post("/api/models", json={**new, "tag": "²"}).status_code == 200
     assert client.get("/api/models").status_code == 200
@@ -665,7 +668,8 @@ def test_formula_changes_reach_other_screens(client):
     client.post("/api/auth/unlock", json={"pin": "1234"})
     with client.websocket_connect("/api/ui/ws") as ws:
         assert json.loads(ws.receive_text())["t"] == "snapshot"
-        client.put("/api/formulas/custom", json={"label": "Force", "unit": "mN", "expression": "2", "digits": 1})
+        r = client.post("/api/formulas", json={"name": "custom", "label": "Force", "unit": "mN", "expression": "2 * lift", "digits": 1})
+        assert r.status_code == 200 and r.json()["key"] == "custom", r.json()
         client.delete("/api/formulas/custom")
         keys = []
         for _ in range(300):
@@ -1531,52 +1535,103 @@ def test_https_that_cannot_start_leaves_http_running(tmp_path: Path):
             asyncio.run(main())
 
 
-def test_sensors_measure_the_ambient_pressure_humidity_and_aoa(client):
-    """Measured by a sensor (D59): a pressure channel in hPa and a humidity channel in % replace
-    the typed-in pressure and dry air in the air density while they report; the wrong unit is
-    refused; without the PIN nothing can be chosen."""
+def test_the_air_density_takes_its_inputs_from_chosen_channels(client):
+    """Channel setup (D60): a pressure channel (any pressure unit) and a humidity channel in %
+    replace the typed-in pressure and dry air while they report plausible values; wrong units,
+    output echoes and computed channels are refused; without the PIN nothing can be chosen."""
     from windtunnel.channels import Channel, now_us
     from windtunnel.physics import air_density
 
     c = client.app.state.core
-    for key, unit in (("room.env.pressure", "hPa"), ("room.env.humidity", "%"), ("room.env.temp", "°C"), ("model.rod.angle", "°"),
-                      ("light.strip.duty_cmd", "%")):
-        drv, _, ch = key.split(".", 1)[1].partition(".")
-        origin = {"driver": {"env": "bme280", "rod": "as5600", "strip": "pwm_out"}[drv], "channel": ch}
-        c.store.define(Channel(key, key, unit, kind="node", max_age_ms=5000, origin=origin))
+    for key, unit in (("room.env.pressure", "hPa"), ("room.env.humidity", "%"), ("room.env.temp", "°C"),
+                      ("model.rod.angle", "°"), ("light.strip.duty_cmd", "%")):
+        c.store.define(Channel(key, key, unit, kind="node", max_age_ms=5000))
     t = now_us()
     c.store.add("room.env.pressure", [(t, 1003.0, 0)])
     c.store.add("room.env.humidity", [(t, 60.0, 0)])
-    assert client.put("/api/measured-by/p_amb", json={"key": "room.env.pressure"}).status_code == 403
+    put = lambda what, key: client.put(f"/api/setup/sources/{what}", json={"key": key})  # noqa: E731
+    assert put("pressure", "room.env.pressure").status_code == 403
     client.post("/api/auth/unlock", json={"pin": "1234"})
     assert c.deriver.ambient() == (975.0, None)  # typed in, dry air
-    r = client.put("/api/measured-by/p_amb", json={"key": "room.env.pressure"})
-    assert r.status_code == 200 and r.json()["measured_by"]["p_amb"] == "room.env.pressure"
-    client.put("/api/measured-by/humidity", json={"key": "room.env.humidity"})
+    r = put("pressure", "room.env.pressure")
+    assert r.status_code == 200 and r.json()["sources"]["pressure"] == "room.env.pressure"
+    put("humidity", "room.env.humidity")
     assert c.deriver.ambient() == (1003.0, 60.0)
     assert c.deriver.constant_env()["p_amb"] == 1003.0  # formulas use the measured pressure too
     assert air_density(*c.deriver.ambient()[:1], 20, c.deriver.ambient()[1]) < air_density(1003.0, 20)
-    bad = client.put("/api/measured-by/p_amb", json={"key": "room.env.temp"})
-    assert bad.status_code == 400 and "bme280.pressure" in bad.json()["error"]["message"]
-    # A dimmer's echo is in % too, but it is not a humidity.
-    assert client.put("/api/measured-by/humidity", json={"key": "light.strip.duty_cmd"}).status_code == 400
+    bad = put("pressure", "room.env.temp")
+    assert bad.status_code == 400 and "needs a channel in hPa" in bad.json()["error"]["message"]
+    assert put("pressure", "airspeed").status_code == 400  # computed, not a sensor
+    assert put("wind", None).status_code == 400
     # A run keeps the air the density used, beside the typed-in pressure.
     assert c.deriver.run_constants()["air"] == {"p_amb": 1003.0, "humidity": 60.0}
     assert c.deriver.run_constants()["p_amb"] == 975.0
     # A garbled reading is not used: the typed-in pressure instead (it would make the density 0).
     c.store.add("room.env.pressure", [(t + 1, 0.0, 0)])
     assert c.deriver.ambient()[0] == 975.0
-    c.store.add("room.env.pressure", [(t + 2, 1003.0, 0)])
-    assert client.put("/api/measured-by/p_amb", json={"key": "airspeed"}).status_code == 400  # not a sensor
-    assert client.put("/api/measured-by/wind", json={"key": None}).status_code == 400
-    assert client.put("/api/measured-by/aoa", json={"key": "model.rod.angle"}).status_code == 200
+    # The measured model angle is a use of the tunnel; an output's echo cannot be it.
+    role = lambda r, key: client.put(f"/api/setup/roles/{r}", json={"key": key})  # noqa: E731
+    assert role("aoa", "model.rod.angle").status_code == 200
+    assert role("aoa", "light.strip.duty_cmd").status_code == 400
+    assert role("airspeed", None).status_code == 400  # the controller always has one
     # A sensor that stops reporting: the typed-in pressure and dry air again.
     c.store.latest["room.env.pressure"] = (t - 60_000_000, 1003.0, 0)
     c.store.latest["room.env.humidity"] = (t - 60_000_000, 60.0, 0)
     assert c.deriver.ambient() == (975.0, None)
-    assert client.get("/api/state").json()["constants"]["measured_by"] == {
-        "p_amb": "room.env.pressure", "humidity": "room.env.humidity", "aoa": "model.rod.angle"}
-    assert c.db.get_setting("measured_by")["aoa"] == "model.rod.angle"
+    setup = client.get("/api/state").json()["setup"]
+    assert setup["sources"]["pressure"] == "room.env.pressure" and setup["roles"]["aoa"] == "model.rod.angle"
+    assert c.db.get_setting("roles")["aoa"] == "model.rod.angle"
+
+
+def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_role(client):
+    """D60: a voltage scaled to Pa ((U − U0) · k) becomes the pitot pressure; the airspeed follows;
+    the fan controller holds the channel chosen as its airspeed."""
+    from windtunnel.channels import Channel, now_us
+
+    c = client.app.state.core
+    c.store.define(Channel("tap.ads.mv", "tap", "mV", kind="node", max_age_ms=5000))
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    body = {"name": "tap_p", "label": "Pressure tap", "input": "tap.ads.mv", "x0": 500.0, "k": 0.75, "unit": "Pa"}
+    r = client.post("/api/setup/scaled", json=body)
+    assert r.status_code == 200, r.json()
+    key = r.json()["key"]
+    c.store.add("tap.ads.mv", [(now_us(), 633.33, 0)])
+    assert abs(c.store.value(key) - 100.0) < 0.01  # (633.33 − 500) · 0.75 Pa
+    assert client.put("/api/setup/sources/dp", json={"key": key}).status_code == 200
+    c.store.add("tap.ads.mv", [(now_us(), 633.33, 0)])
+    q = c.deriver.air_cal.dp(99.9975)  # the pitot calibration applies to whichever sensor it is
+    assert abs(c.store.value("q") - q) < 1e-6 and abs(c.store.value("airspeed") - (2 * q / c.store.value("rho")) ** 0.5) < 1e-6
+    # In use: it cannot be deleted; a zero is taken from its last readings.
+    assert client.delete(f"/api/setup/scaled/{key}").status_code == 400
+    assert abs(client.post(f"/api/setup/scaled/{key}/zero").json()["x0"] - 633.33) < 1e-6
+    # A formula in m/s can be the airspeed the controller holds.
+    r = client.post("/api/formulas", json={"name": "v_alt", "label": "Airspeed 2", "unit": "", "expression": "sqrt(2 * q / rho)", "digits": 2})
+    assert r.status_code == 200 and r.json()["key"] == "v_alt"
+    assert [f for f in r.json()["formulas"] if f["key"] == "v_alt"][0]["unit"] == "m/s"  # worked out
+    assert client.put("/api/setup/roles/airspeed", json={"key": "v_alt"}).status_code == 200
+    assert c.control.airspeed_key() == "v_alt"
+    assert client.put("/api/setup/roles/airspeed", json={"key": "q"}).status_code == 400  # Pa is not a speed
+    assert client.delete("/api/formulas/v_alt").status_code == 400  # the controller uses it
+
+
+def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):
+    """D60: the key formulas use can change; formulas follow, the channel's identity stays."""
+    c = client.app.state.core
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    r = client.put("/api/channels/lift/look", json={"name": "L", "label": "Auftrieb", "show_unit": "mN", "color": "--c2"})
+    assert r.status_code == 200 and (r.json()["name"], r.json()["label"], r.json()["show_unit"]) == ("L", "Auftrieb", "mN")
+    rows = {f["key"]: f for f in client.get("/api/formulas").json()["formulas"]}
+    assert rows["cl"]["expression"] == "L / (q * area)" and rows["cl"]["unit_found"] == ""
+    assert c.deriver.formulas["cl"].src == "lift / (q * area)"  # stored by key
+    assert client.post("/api/formulas/test", json={"expression": "L * 2"}).json()["unit"] == "N"
+    assert not client.post("/api/formulas/test", json={"expression": "lift * 2"}).json()["ok"]  # the old name is gone
+    assert client.put("/api/channels/drag/look", json={"name": "L"}).status_code == 400  # taken
+    assert client.put("/api/channels/drag/look", json={"show_unit": "m/s"}).status_code == 400  # not a force
+    assert client.put("/api/channels/drag/look", json={"name": "area"}).status_code == 400  # a constant
+    assert c.db.get_setting("channel_looks")["lift"]["name"] == "L"
+    # A formula's unit must be the quantity it gives.
+    bad = client.post("/api/formulas", json={"name": "x", "label": "X", "unit": "m/s", "expression": "L * 2", "digits": 1})
+    assert bad.status_code == 400 and "gives N" in bad.json()["error"]["message"]
 
 
 def test_rgb_leds_are_one_light_set_in_one_message(client):

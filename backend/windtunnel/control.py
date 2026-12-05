@@ -8,6 +8,7 @@ import math
 import os
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -278,11 +279,13 @@ class ControlService:
 
     PERIOD = 0.05
 
-    def __init__(self, store: ChannelStore, db: Database, fan: FanOutput, events: Any) -> None:
+    def __init__(self, store: ChannelStore, db: Database, fan: FanOutput, events: Any,
+                 airspeed_key: Callable[[], str] = lambda: "airspeed") -> None:
         self.store = store
         self.db = db
         self.fan = fan
         self.events = events
+        self.airspeed_key = airspeed_key  # the channel chosen as the airspeed it holds (D60)
         saved = db.get_setting("controller", {})
         cfg = ControllerSettings()
         for k, v in saved.items():
@@ -393,7 +396,7 @@ class ControlService:
         self.db.event("control.settings", values)
 
     def airspeed_now(self) -> float | None:
-        v = self.store.value("airspeed")
+        v = self.store.value(self.airspeed_key())
         return v if v is not None and math.isfinite(v) else None  # never control on NaN/inf
 
     def start(self, mode: str) -> None:
@@ -403,7 +406,7 @@ class ControlService:
             raise ValueError(f"{self.hold} is in progress. The fan can start when it is done.")
         if mode == "airspeed" and self.airspeed_now() is None:
             raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
-        if mode == "airspeed" and (self.store.stats("airspeed", 2.0).mean or 0.0) < REVERSED_MS:
+        if mode == "airspeed" and (self.store.stats(self.airspeed_key(), 2.0).mean or 0.0) < REVERSED_MS:
             raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
         if not self.fan.ok:
             self.fan.set(0.0)  # try to set the output up again now

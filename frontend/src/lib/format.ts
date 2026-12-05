@@ -20,9 +20,11 @@ export const vunit = (): string => disp().vunit;
 export const vconv = (v: number): number => (disp().vunit === 'km/h' ? v * 3.6 : v);
 export const vback = (v: number): number => (disp().vunit === 'km/h' ? v / 3.6 : v);
 
-/** Display factor and unit of a channel (m/s channels follow the airspeed unit setting). */
-export function chanUnit(c: Pick<ChannelMeta, 'unit'> | undefined): { unit: string; factor: number } {
+/** Display factor and unit of a channel: the unit chosen for it on the Channels screen (D60);
+    m/s channels follow the airspeed unit setting. */
+export function chanUnit(c: Partial<Pick<ChannelMeta, 'unit' | 'show_unit' | 'show_factor'>> | undefined): { unit: string; factor: number } {
   if (c?.unit === 'm/s' && disp().vunit === 'km/h') return { unit: 'km/h', factor: 3.6 };
+  if (c?.show_unit && c.show_unit !== c.unit) return { unit: c.show_unit, factor: c.show_factor ?? 1 };
   return { unit: c?.unit ?? '', factor: 1 };
 }
 
