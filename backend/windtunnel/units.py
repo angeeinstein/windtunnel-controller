@@ -169,7 +169,7 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
             return None
         try:
             v = float(fn(*vals))
-        except (ArithmeticError, ValueError):
+        except (ArithmeticError, ValueError, TypeError):  # TypeError: a complex result, (-1) ^ 0.5
             return None
         return v if math.isfinite(v) else None
 

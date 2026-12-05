@@ -1649,6 +1649,8 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     # A plain number as a bound is in the value's unit (Codex P2); different quantities still are not.
     assert t("sqrt(2 * max(q, 0) / rho)")["unit"] == "m/s" and t("min(airspeed, 30)")["unit"] == "m/s"
     assert t("max(1, 2)")["unit"] == "" and not t("max(q, airspeed)")["ok"]
+    r = client.post("/api/formulas/test", json={"expression": "q * (-1) ^ 0.5"})  # no real value: no crash (Codex P2)
+    assert r.status_code == 200 and r.json()["unit"] == "Pa"
     # A speed in km/h is not taken as the controller's m/s (Codex P1): refused, and converted anyway.
     r = client.post("/api/formulas", json={"name": "v_kmh", "label": "km/h", "unit": "km/h", "expression": "v_alt * 3.6", "digits": 1})
     assert r.status_code == 200, r.json()
