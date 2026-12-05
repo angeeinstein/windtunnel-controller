@@ -73,6 +73,9 @@ export function ScaledSetup({ close, k, input: preset }: { close: Close; k: stri
   const look = L.looks[key];
   // An existing sensor zeroes on the Pi from its saved input, not one only chosen here.
   const inputMoved = !!k && input !== start.input;
+  // The pitot pressure's zero is the airspeed's zero (Tunnel screen): a zero here would shift the
+  // readings under the airspeed calibration.
+  const isPitot = !!k && setup?.sources.dp === k;
 
   // Once created, a retry (the PIN ran out before the colour was saved) changes that channel
   // rather than making a second one.
@@ -161,10 +164,11 @@ export function ScaledSetup({ close, k, input: preset }: { close: Close; k: stri
               <small className="hint faint">From the datasheet below, or a check at two known values; 2.3e-6 works too</small>
             </div>
             <div className="cs-btnfield">
-              <button className="btn sm" disabled={!input || (isNew && ro) || inputMoved || zeroing} onClick={zero}>
+              <button className="btn sm" disabled={!input || (isNew && ro) || inputMoved || isPitot || zeroing} onClick={zero}>
                 {zeroing ? 'Zeroing… keep the air still' : 'Zero now'}
               </button>
-              {k && !inputMoved ? <small className="hint faint cs-why">{zeroing ? 'Takes 2 s.' : 'With the fan stopped and still air; takes 2 s.'}</small> : null}
+              {isPitot ? <small className="hint faint cs-why">It gives the pitot pressure: zero it with Zero airspeed on the Tunnel screen.</small> : null}
+              {k && !inputMoved && !isPitot ? <small className="hint faint cs-why">{zeroing ? 'Takes 2 s.' : 'With the fan stopped and still air; takes 2 s.'}</small> : null}
               {inputMoved ? <small className="hint faint cs-why">Save the new channel first: zeroing uses the saved one.</small> : null}
             </div>
           </div>

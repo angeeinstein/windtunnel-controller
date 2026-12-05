@@ -1587,6 +1587,7 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     """D60: a voltage scaled to Pa ((U − U0) · k) becomes the pitot pressure; the airspeed follows;
     the fan controller holds the channel chosen as its airspeed."""
     from windtunnel.channels import Channel, now_us
+    from windtunnel.formula import FormulaError
 
     c = client.app.state.core
     c.store.define(Channel("tap.ads.mv", "tap", "mV", kind="node", max_age_ms=5000))
@@ -1603,7 +1604,10 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert abs(c.store.value("q") - q) < 1e-6 and abs(c.store.value("airspeed") - (2 * q / c.store.value("rho")) ** 0.5) < 1e-6
     # In use: it cannot be deleted; a zero is taken from its last readings.
     assert client.delete(f"/api/setup/scaled/{key}").status_code == 400
-    assert abs(c.deriver.zero_scaled(key) - 633.33) < 1e-6  # the endpoint waits 2 s of still air first
+    # Its zero is the airspeed's zero while it gives the pitot pressure (Codex P2).
+    assert client.post(f"/api/setup/scaled/{key}/zero").json()["error"]["code"] == "pitot_zero"
+    with pytest.raises(FormulaError, match="Zero airspeed"):
+        c.deriver.zero_scaled(key)
     # While the controller holds an airspeed made from it, it cannot change (review finding).
     c.control.mode = "airspeed"
     try:
@@ -1647,15 +1651,31 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     finally:
         c.control.mode = "stopped"
     assert client.put("/api/setup/sources/pressure", json={"key": "room.env.pressure"}).status_code == 200
-    # A calibration remembers the scaled sensor's input and slope: another input asks to calibrate
-    # again, a new zero does not (Codex P2).
+    # A calibration remembers the scaled sensor's input and scaling: another zero or input asks to
+    # calibrate again (Codex P2).
     c.deriver.save_calibration("airspeed", {"calibrated": "test"})
     assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is False
-    assert abs(c.deriver.zero_scaled(key) - 633.33) < 1e-6
-    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is False
+    assert client.put(f"/api/setup/scaled/{key}", json={**body, "x0": 510.0}).status_code == 200
+    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True
+    c.deriver.save_calibration("airspeed", {"calibrated": "test"})
     c.store.define(Channel("tap2.ads.mv", "tap 2", "mV", kind="node", max_age_ms=5000))
     assert client.put(f"/api/setup/scaled/{key}", json={**body, "input": "tap2.ads.mv"}).status_code == 200
     assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True
+    # Holding an airspeed made from the lift, the balance cells cannot change (Codex P1).
+    r = client.post("/api/formulas", json={"name": "v_lift", "label": "From lift", "unit": "m/s",
+                                           "expression": "sqrt(abs(lift) / (rho * area))", "digits": 2})
+    assert r.status_code == 200, r.json()
+    assert client.put("/api/setup/roles/airspeed", json={"key": "v_lift"}).status_code == 200
+    cells = dict(c.deriver.sources["cells"])
+    for k in cells.values():
+        c.store.define(Channel(k, k, "", kind="node", max_age_ms=5000))
+    swapped = {"lift_front": cells["lift_rear"], "lift_rear": cells["lift_front"], "drag": cells["drag"]}
+    c.control.mode = "airspeed"
+    try:
+        assert client.put("/api/setup/sources/cells", json={"key": swapped}).status_code == 400
+    finally:
+        c.control.mode = "stopped"
+    assert client.put("/api/setup/sources/cells", json={"key": swapped}).status_code == 200
 
 
 def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):

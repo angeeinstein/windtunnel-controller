@@ -372,6 +372,10 @@ class Deriver:
         sc = self.scaled.get(key)
         if sc is None:
             raise FormulaError(f"There is no scaled sensor {key}.")
+        if key == self.sources["dp"]:
+            # Its zero would shift the readings under the airspeed calibration's own zero.
+            raise FormulaError(f"{self._label(key)} gives the pitot pressure: its zero is the airspeed's zero. "
+                               "Use Zero airspeed on the Tunnel screen.")
         self._not_while_holding(key)
         st = self.store.stats(sc["input"], seconds)
         if not st.n or st.mean is None:
@@ -413,10 +417,10 @@ class Deriver:
 
     def _sensor(self, key: str) -> str:
         """What a calibration remembers of a channel: its key, and for a scaled sensor also its
-        input and scale (another input or slope needs a calibration of its own; a new zero does not,
-        the airspeed calibration takes its own)."""
+        input and scaling (the calibration's points are its readings: another input, zero or
+        slope needs a calibration of its own)."""
         sc = self.scaled.get(key)
-        return f"{key} = ({sc['input']} - x0) * {sc['k']:g} {sc['unit']}" if sc else key
+        return f"{key} = ({sc['input']} - {sc['x0']:.9g}) * {sc['k']:.9g} {sc['unit']}" if sc else key
 
     def setup_dict(self) -> dict[str, Any]:
         return {"sources": self.sources, "roles": self.roles, "scaled": self.scaled, "recalibrate": self.recalibrate()}
@@ -442,7 +446,7 @@ class Deriver:
 
     # The built-in values each source feeds (p_amb: the constant formulas can use).
     SOURCE_FEEDS = {"dp": {"airspeed", "q"}, "temp": {"rho", "tair"}, "pressure": {"rho", "p_amb"},
-                    "humidity": {"rho"}}
+                    "humidity": {"rho"}, "cells": {"lift", "drag", "moment"}}
 
     def _not_while_holding(self, *keys: str | None, what: str = "") -> None:
         """Refuses to change what the held airspeed is made from while the controller holds it."""

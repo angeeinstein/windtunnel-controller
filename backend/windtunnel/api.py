@@ -982,6 +982,9 @@ async def zero_scaled(key: str, c: Core = Depends(core)) -> dict:
     zeroed in flow, a pressure sensor would read the flow away (and the controller chase it)."""
     if key not in c.deriver.scaled:
         raise fail(404, "not_found", f"There is no scaled sensor {key}.")
+    if key == c.deriver.sources["dp"]:
+        raise fail(409, "pitot_zero", "This sensor gives the pitot pressure: its zero is the airspeed's zero. "
+                   "Use Zero airspeed on the Tunnel screen.")
     await _still_air_window(c, f"Zeroing {c.store.channels[key].label if key in c.store.channels else key}")
     try:
         x0 = c.deriver.zero_scaled(key)
