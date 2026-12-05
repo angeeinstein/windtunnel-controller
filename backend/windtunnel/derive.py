@@ -680,6 +680,9 @@ class Deriver:
         missing: dict[str, int] = {}  # why an input has no value: its own error status, or stale
         for key in self.formula_cyclic:
             self.store.add(key, [(now, None, int(St.NOT_COMPUTABLE))])
+        # The airspeed the fan controller holds, and what it is made from, is computed at any flow:
+        # the controller needs it from rest and at low speeds.
+        held = self._made_from(self.roles["airspeed"] or "airspeed")
         # Dependencies first, so a formula using another one sees its value from this frame.
         for key in self.formula_order:
             f = self.formulas[key]
@@ -698,7 +701,7 @@ class Deriver:
                 missing[key] = missing.get(absent[0], int(St.STALE))
                 self.store.add(key, [(now, None, missing[key])])
                 continue
-            if FLOW_NAMES & set(f.names):
+            if FLOW_NAMES & set(f.names) and key not in held:
                 qs = self.store.current("q", now)
                 q = qs[1] if qs else None
             else:

@@ -86,6 +86,22 @@ def test_node_channel_freshness_follows_reported_rates(tmp_path: Path):
     assert store.channels["balance.lift_front.raw"].max_age_ms > 4800
 
 
+def test_the_held_airspeed_is_computed_also_without_flow(tmp_path: Path):
+    """Formulas of the flow have no value below 3 Pa, except the airspeed the fan controller holds
+    and what it is made from: it needs one from rest (Codex P2)."""
+    store, db = ChannelStore(), Database(tmp_path / "wt.db")
+    d = Deriver(store, db)
+    d.save_formula("v_half", "v_half", "Half", "m/s", "airspeed * 0.5", 2)
+    d.save_formula("v_held", "v_held", "Held", "m/s", "v_half * 2", 2)
+    store.add("airspeed", [(now_us(), 1.2, 0)])
+    store.add("q", [(now_us(), 1.0, 0)])  # below 3 Pa
+    d.frame()
+    assert store.latest["v_held"][1] is None and store.latest["v_held"][2] == St.NOT_COMPUTABLE
+    d.roles["airspeed"] = "v_held"
+    d.frame()
+    assert store.value("v_held") == pytest.approx(1.2) and store.value("v_half") == pytest.approx(0.6)
+
+
 def test_formulas_use_dependencies_from_the_same_frame(tmp_path: Path):
     """first = later + 1 after `later` was created: evaluated in dependency order (Codex P2)."""
     import pytest
