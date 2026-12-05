@@ -1667,6 +1667,9 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert r.status_code == 200, r.json()
     assert [f for f in r.json()["formulas"] if f["key"] == "qroot"][0]["unit"] == "kg^1/3·m^-1/3·s^-2/3"
     assert t("qroot ^ 3")["unit"] == "Pa"
+    for e in ("p_amb ^ 200", "q ^ 1e999"):  # an answer, not a crash (Codex P2)
+        r = client.post("/api/formulas/test", json={"expression": e})
+        assert r.status_code == 200 and r.json()["ok"] is False, r.json()
     # A long worked-out unit can be saved as it is sent by the editor (Codex P2).
     long_unit = t("q * rho * tap.ads.mv")["unit"]
     assert len(long_unit) > 20

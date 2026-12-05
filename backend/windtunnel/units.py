@@ -130,7 +130,13 @@ def _mul(a: Unit, b: Unit, sign: int = 1) -> Unit:
 
 
 def _pow(a: Unit, e: float) -> Unit:
-    return Unit.of(a.scale**e, **{k: v * e for k, v in a.d().items()})
+    try:
+        scale = a.scale**e if math.isfinite(e) else math.inf
+    except OverflowError:  # p_amb ^ 200: 100^200 is beyond a float
+        scale = math.inf
+    if not math.isfinite(scale) or scale == 0:
+        raise UnitError(f"the power {e:g} makes the unit too large or too small to work with")
+    return Unit.of(scale, **{k: v * e for k, v in a.d().items()})
 
 
 NONE = Unit.of(1)
