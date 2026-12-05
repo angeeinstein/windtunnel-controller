@@ -1637,6 +1637,25 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert abs(c.control.airspeed_now() - 10.0) < 1e-9
     c.deriver.roles["airspeed"] = "v_alt"
     assert client.delete("/api/formulas/v_alt").status_code == 400  # the controller uses it
+    # Holding v_alt (sqrt(2 q / rho)): no pressure sensor can be chosen for the density, also
+    # where there was none before (Codex P1).
+    c.store.define(Channel("room.env.pressure", "Room pressure", "hPa", kind="node", max_age_ms=5000))
+    assert c.deriver.sources["pressure"] is None
+    c.control.mode = "airspeed"
+    try:
+        assert client.put("/api/setup/sources/pressure", json={"key": "room.env.pressure"}).status_code == 400
+    finally:
+        c.control.mode = "stopped"
+    assert client.put("/api/setup/sources/pressure", json={"key": "room.env.pressure"}).status_code == 200
+    # A calibration remembers the scaled sensor's input and slope: another input asks to calibrate
+    # again, a new zero does not (Codex P2).
+    c.deriver.save_calibration("airspeed", {"calibrated": "test"})
+    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is False
+    assert abs(c.deriver.zero_scaled(key) - 633.33) < 1e-6
+    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is False
+    c.store.define(Channel("tap2.ads.mv", "tap 2", "mV", kind="node", max_age_ms=5000))
+    assert client.put(f"/api/setup/scaled/{key}", json={**body, "input": "tap2.ads.mv"}).status_code == 200
+    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True
 
 
 def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):

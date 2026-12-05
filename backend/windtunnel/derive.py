@@ -140,7 +140,7 @@ class Deriver:
 
     def save_calibration(self, kind: str, data: dict) -> None:
         # Which sensors it was made with: another one needs a calibration of its own (D60).
-        data = {**data, "made_with": self.sources["dp"] if kind == "airspeed" else dict(self.sources["cells"])}
+        data = {**data, "made_with": self._sensor(self.sources["dp"]) if kind == "airspeed" else dict(self.sources["cells"])}
         # One transaction: a power cut in between must not leave no active calibration.
         self.db.atomic([("UPDATE calibrations SET active=0 WHERE kind=?", (kind,)),
                         ("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))])
@@ -408,7 +408,15 @@ class Deriver:
         """Whether a calibration was made with other sensors than the ones chosen now."""
         air = self.air_cal.made_with or SOURCES["dp"]
         bal = (self.bal_cal.made_with or SOURCES["cells"]) if self.bal_cal else None
-        return {"airspeed": air != self.sources["dp"], "balance": bal is not None and bal != self.sources["cells"]}
+        return {"airspeed": air != self._sensor(self.sources["dp"]),
+                "balance": bal is not None and bal != self.sources["cells"]}
+
+    def _sensor(self, key: str) -> str:
+        """What a calibration remembers of a channel: its key, and for a scaled sensor also its
+        input and scale (another input or slope needs a calibration of its own; a new zero does not,
+        the airspeed calibration takes its own)."""
+        sc = self.scaled.get(key)
+        return f"{key} = ({sc['input']} - x0) * {sc['k']:g} {sc['unit']}" if sc else key
 
     def setup_dict(self) -> dict[str, Any]:
         return {"sources": self.sources, "roles": self.roles, "scaled": self.scaled, "recalibrate": self.recalibrate()}
@@ -431,6 +439,10 @@ class Deriver:
             if k:
                 self._made_from(k, seen)
         return seen
+
+    # The built-in values each source feeds (p_amb: the constant formulas can use).
+    SOURCE_FEEDS = {"dp": {"airspeed", "q"}, "temp": {"rho", "tair"}, "pressure": {"rho", "p_amb"},
+                    "humidity": {"rho"}}
 
     def _not_while_holding(self, *keys: str | None, what: str = "") -> None:
         """Refuses to change what the held airspeed is made from while the controller holds it."""
@@ -497,9 +509,11 @@ class Deriver:
 
     def set_source(self, what: str, key: Any) -> None:
         """Which channel feeds a built-in value (SOURCES)."""
-        if what in ("dp", "temp", "pressure", "humidity"):
-            self._not_while_holding(self.sources.get(what), what=what if "airspeed" in self._made_from(
-                self.roles["airspeed"] or "airspeed") else "")
+        if what in self.SOURCE_FEEDS:
+            # Refused when the held airspeed uses a value this source feeds, also when it has no
+            # source yet (pressure and humidity: the typed-in p_amb and dry air until then).
+            held = self._made_from(self.roles["airspeed"] or "airspeed")
+            self._not_while_holding(what=what if self.SOURCE_FEEDS[what] & held else "")
         if what == "cells":
             if not isinstance(key, dict) or set(key) != set(SOURCES["cells"]):
                 raise FormulaError("The balance takes the cells lift_front, lift_rear and drag.")

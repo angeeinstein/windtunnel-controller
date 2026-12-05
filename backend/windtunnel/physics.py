@@ -25,7 +25,7 @@ class AirspeedCalibration:
     tubing: str = "Legacy setup"
     note: str = "Imported from the legacy calibration spreadsheet"
     calibrated: str = "Legacy spreadsheet (date unknown)"
-    made_with: str = ""  # the pitot pressure channel it was made with (D60); "" = before D60: pitot.sdp.dp
+    made_with: str = ""  # the pitot pressure sensor it was made with (Deriver._sensor, D60); "" = before D60: pitot.sdp.dp
 
     def _poly(self, x: float) -> float:
         return sum(c * x**i for i, c in enumerate(self.coeffs))
