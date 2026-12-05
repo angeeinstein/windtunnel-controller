@@ -103,9 +103,8 @@ def test_formula_test_and_constants(client):
 
 def test_node_handshake_and_adoption(client):
     token = client.app.state.core.node_token
-    # Before its WebSocket, a node asks for the same path with a plain GET and goes on unless the
-    # answer is a redirect (a router's login page): the server must not redirect it.
-    assert not client.get("/api/nodes/ws", follow_redirects=False).is_redirect
+    # A node first asks whether this is a wind tunnel server (no PIN, no redirect).
+    assert client.get("/api/nodes/probe", follow_redirects=False).json() == {"service": "windtunnel", "proto": 1}
     with client.websocket_connect("/api/nodes/ws") as ws:
         ws.send_text(json.dumps({"t": "hello", "proto": 1, "device_id": "wt-0123456789ab", "token": token,
                                  "fw": {"version": "1.0.0"}, "catalog_hash": "sha256:x", "config_hash": ""}))

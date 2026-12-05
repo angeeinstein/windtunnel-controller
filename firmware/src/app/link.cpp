@@ -304,18 +304,17 @@ void close_connection(const char* why) {
   }
 }
 
-enum class Probe { Answers, NoAnswer, Redirects, NoSockets };
+enum class Probe { Server, NotServer, NoSockets };
 
-// Asks for the WebSocket's path with one plain request that follows no redirect,
-// before the WebSocket client is let near host:port. The client follows
-// redirects without closing the connection it leaves: a router whose port 80
-// redirects to its login page (the gateway is a candidate) took one socket per
-// redirect, until the node had none left and could not reach the server any
-// more (1.0.8). A wind tunnel server never redirects; any other answer (also an
-// older server's) lets the WebSocket try.
+// Asks host:port with one plain request that follows no redirect whether it is a
+// wind tunnel server, before the WebSocket client is let near it. The client
+// follows redirects without closing the connection it leaves: a router whose
+// port 80 redirects to its login page (the gateway is a candidate) took one
+// socket per redirect, until the node had none left and could not reach the
+// server any more (1.0.8).
 Probe probe(const Server& srv) {
   char url[128];
-  std::snprintf(url, sizeof url, "http://%s:%d/api/nodes/ws", srv.host.c_str(), srv.port);
+  std::snprintf(url, sizeof url, "http://%s:%d/api/nodes/probe", srv.host.c_str(), srv.port);
   esp_http_client_config_t cfg = {};
   cfg.url = url;
   cfg.timeout_ms = 3000;
@@ -324,12 +323,14 @@ Probe probe(const Server& srv) {
   cfg.buffer_size = 512;
   cfg.user_agent = "wt-node";
   esp_http_client_handle_t h = esp_http_client_init(&cfg);
-  if (!h) return Probe::NoAnswer;
-  Probe r = Probe::NoAnswer;
+  if (!h) return Probe::NotServer;
+  Probe r = Probe::NotServer;
   if (esp_http_client_open(h, 0) == ESP_OK) {
-    if (esp_http_client_fetch_headers(h) >= 0) {
-      int code = esp_http_client_get_status_code(h);
-      r = code >= 300 && code < 400 ? Probe::Redirects : code > 0 ? Probe::Answers : Probe::NoAnswer;
+    esp_http_client_fetch_headers(h);
+    if (esp_http_client_get_status_code(h) == 200) {
+      char body[96] = {};
+      int n = esp_http_client_read_response(h, body, sizeof body - 1);
+      if (n > 0 && std::strstr(body, "\"service\":\"windtunnel\"")) r = Probe::Server;
     }
   } else if (esp_http_client_get_errno(h) == ENFILE) {
     r = Probe::NoSockets;
@@ -345,17 +346,13 @@ bool run_connection(const Server& srv) {
   std::snprintf(uri, sizeof uri, "ws://%s:%d/api/nodes/ws", srv.host.c_str(), srv.port);
   ESP_LOGI(TAG, "connecting to %s", uri);
   switch (probe(srv)) {
-    case Probe::Answers:
+    case Probe::Server:
       break;
     case Probe::NoSockets:
       g_out_of_sockets = true;
       return false;
-    case Probe::NoAnswer:
-      ESP_LOGW(TAG, "cannot connect to %s:%d", srv.host.c_str(), srv.port);
-      return false;
-    case Probe::Redirects:
-      ESP_LOGW(TAG, "cannot connect to %s:%d: it redirects, so it is not a wind tunnel server", srv.host.c_str(),
-               srv.port);
+    case Probe::NotServer:
+      ESP_LOGW(TAG, "cannot connect to %s:%d: no wind tunnel server answers there", srv.host.c_str(), srv.port);
       return false;
   }
   g_link_watch->feed();
