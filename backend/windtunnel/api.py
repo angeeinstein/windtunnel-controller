@@ -511,7 +511,7 @@ async def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
 class FormulaBody(Body):
     name: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=60)
-    unit: str = Field("", max_length=20)  # "" = the unit worked out from the formula
+    unit: str | None = Field(None, max_length=20)  # None: the unit worked out from the formula; "": no unit
     expression: str = Field(min_length=1, max_length=500)
     digits: int = Field(3, ge=0, le=8)
 

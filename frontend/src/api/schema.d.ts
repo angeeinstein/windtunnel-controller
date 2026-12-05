@@ -814,7 +814,8 @@ export interface paths {
         put?: never;
         /**
          * Zero Scaled
-         * @description Takes the scaled sensor's zero from its input's last 2 s (no PIN, like zeroing the airspeed).
+         * @description Takes the scaled sensor's zero from its input's last 2 s, in still air with the fan off:
+         *     zeroed in flow, a pressure sensor would read the flow away (and the controller chase it).
          */
         post: operations["zero_scaled_api_setup_scaled__key__zero_post"];
         delete?: never;
@@ -1805,11 +1806,8 @@ export interface components {
             name: string;
             /** Label */
             label: string;
-            /**
-             * Unit
-             * @default
-             */
-            unit?: string;
+            /** Unit */
+            unit?: string | null;
             /** Expression */
             expression: string;
             /**

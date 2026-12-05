@@ -291,15 +291,17 @@ class Deriver:
             raise FormulaError(f"{self.store.channels[key].label if key in self.store.channels else key} already has "
                                f"recorded values in {known[0]['unit'] or 'no unit'}. For another unit, make a new channel.")
 
-    def save_formula(self, key: str | None, name: str, label: str, unit: str, expression: str, digits: int) -> str:
+    def save_formula(self, key: str | None, name: str, label: str, unit: str | None, expression: str,
+                     digits: int) -> str:
         """Creates (key None, or a key without a formula) or changes a formula; returns its key.
-        `unit` empty: the unit worked out from its inputs; else one of the same quantity."""
+        `unit` None: the unit worked out from its inputs; else one of the same quantity ("" is no
+        unit: a ratio, also from inputs in %)."""
         if key is None or key not in self.formulas and not self.db.query("SELECT 1 FROM formulas WHERE key=?", (key,)):
             key = self._free_key(name)
         self.check_name(name, key)
         self._not_while_holding(key)
         f, found = self.check_formula(key, expression)
-        if not unit:
+        if unit is None:
             if found.unit is None:
                 raise UnitError(f"Choose the unit: its inputs are in units of different scale ({found.quantity}).")
             unit = found.unit

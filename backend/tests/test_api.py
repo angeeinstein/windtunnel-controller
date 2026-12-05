@@ -1558,6 +1558,13 @@ def test_the_air_density_takes_its_inputs_from_chosen_channels(client):
     put("humidity", "room.env.humidity")
     assert c.deriver.ambient() == (1003.0, 60.0)
     assert c.deriver.constant_env()["p_amb"] == 1003.0  # formulas use the measured pressure too
+    # A ratio from a value in %: "no unit" chosen stays no unit; not given, the unit is worked out (Codex P2).
+    f = lambda name, unit: client.post("/api/formulas", json={  # noqa: E731
+        "name": name, "label": name, "unit": unit, "expression": "room.env.humidity / 100", "digits": 3})
+    rows = {r["key"]: r for r in f("rh_ratio", "").json()["formulas"]}
+    assert rows["rh_ratio"]["unit"] == ""
+    rows = {r["key"]: r for r in f("rh_auto", None).json()["formulas"]}
+    assert rows["rh_auto"]["unit"] == "%"
     assert air_density(*c.deriver.ambient()[:1], 20, c.deriver.ambient()[1]) < air_density(1003.0, 20)
     bad = put("pressure", "room.env.temp")
     assert bad.status_code == 400 and "needs a channel in hPa" in bad.json()["error"]["message"]
@@ -1622,14 +1629,14 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     # A calibration made with another pitot sensor asks to calibrate again.
     assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True
     # A formula in m/s can be the airspeed the controller holds.
-    r = client.post("/api/formulas", json={"name": "v_alt", "label": "Airspeed 2", "unit": "", "expression": "sqrt(2 * q / rho)", "digits": 2})
+    r = client.post("/api/formulas", json={"name": "v_alt", "label": "Airspeed 2", "unit": None, "expression": "sqrt(2 * q / rho)", "digits": 2})
     assert r.status_code == 200 and r.json()["key"] == "v_alt"
     assert [f for f in r.json()["formulas"] if f["key"] == "v_alt"][0]["unit"] == "m/s"  # worked out
     assert client.put("/api/setup/roles/airspeed", json={"key": "v_alt"}).status_code == 200
     assert c.control.airspeed_key() == "v_alt"
     assert client.put("/api/setup/roles/airspeed", json={"key": "q"}).status_code == 400  # Pa is not a speed
     # A formula's composed unit means the same to the formulas that use it (Codex P2).
-    r = client.post("/api/formulas", json={"name": "v2", "label": "v²", "unit": "", "expression": "q / (0.5 * rho)", "digits": 1})
+    r = client.post("/api/formulas", json={"name": "v2", "label": "v²", "unit": None, "expression": "q / (0.5 * rho)", "digits": 1})
     assert [f for f in r.json()["formulas"] if f["key"] == "v2"][0]["unit"] == "m^2·s^-2"
     assert client.post("/api/formulas/test", json={"expression": "sqrt(v2)"}).json()["unit"] == "m/s"
     # Parts of plain numbers count as the number they give (Codex P2).
@@ -1726,7 +1733,7 @@ def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):
     assert client.post("/api/formulas/test", json={"expression": "p_amb * 2"}).json()["unit"] == "hPa"
     mixed = client.post("/api/formulas/test", json={"expression": "q / 100 + p_amb"}).json()
     assert mixed["unit"] is None and "hPa" in mixed["show_units"]  # the person chooses
-    assert client.post("/api/formulas", json={"name": "pm", "label": "P", "unit": "", "expression": "q / 100 + p_amb", "digits": 1}).status_code == 400
+    assert client.post("/api/formulas", json={"name": "pm", "label": "P", "unit": None, "expression": "q / 100 + p_amb", "digits": 1}).status_code == 400
     assert client.post("/api/formulas", json={"name": "pm", "label": "P", "unit": "hPa", "expression": "q / 100 + p_amb", "digits": 1}).status_code == 200
     # The pitot pressure and the temperature cannot be none; a dict is no channel.
     assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 400

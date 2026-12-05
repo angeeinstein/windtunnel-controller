@@ -94,9 +94,9 @@ def test_formulas_use_dependencies_from_the_same_frame(tmp_path: Path):
 
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
-    d.save_formula("first", "first", "First", "", "q", 1)
-    d.save_formula("later", "later", "Later", "", "q * 2", 1)
-    d.save_formula("first", "first", "First", "", "later + 1", 1)
+    d.save_formula("first", "first", "First", None, "q", 1)
+    d.save_formula("later", "later", "Later", None, "q * 2", 1)
+    d.save_formula("first", "first", "First", None, "later + 1", 1)
     for v in (100.0, 200.0):
         store.add("q", [(now_us(), v, 0)])
         d.frame()
@@ -106,9 +106,9 @@ def test_formulas_use_dependencies_from_the_same_frame(tmp_path: Path):
     d.frame()
     assert store.latest["first"][1] is None and store.latest["later"][1] is None
     # Longer cycles are refused too: later -> third -> first -> later.
-    d.save_formula("third", "third", "Third", "", "first * 3", 1)
+    d.save_formula("third", "third", "Third", None, "first * 3", 1)
     with pytest.raises(FormulaError, match="Circular"):
-        d.save_formula("later", "later", "Later", "", "third + q", 1)
+        d.save_formula("later", "later", "Later", None, "third + q", 1)
 
 
 def test_backward_clock_step_does_not_freeze_live_values(tmp_path: Path, monkeypatch):
@@ -149,8 +149,8 @@ def test_formula_keys_cannot_hide_constants_functions_or_channels(tmp_path: Path
     d = Deriver(store, db)
     for key in ("area", "aoa", "p_amb", "pi", "sqrt", "airspeed", "lift", "1abc", "a b"):
         with pytest.raises(FormulaError):
-            d.save_formula(key, key, "X", "", "1", 1)
-    d.save_formula("my_cl", "my_cl", "My C_L", "", "lift / (q * area)", 3)  # an ordinary key still works
+            d.save_formula(key, key, "X", None, "1", 1)
+    d.save_formula("my_cl", "my_cl", "My C_L", None, "lift / (q * area)", 3)  # an ordinary key still works
 
 
 def test_live_samples_continue_after_a_clock_step(tmp_path: Path, monkeypatch):

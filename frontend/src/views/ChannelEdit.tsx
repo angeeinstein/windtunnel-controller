@@ -324,7 +324,7 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
   const created = useRef<string | null>(null);
   const save = () =>
     adminAction(async () => {
-      const body = { name: look.name, label: look.label.trim(), unit: unit ?? '', expression: expr.trim(), digits: look.digits };
+      const body = { name: look.name, label: look.label.trim(), unit, expression: expr.trim(), digits: look.digits };
       const target = k ?? created.current;
       const r = target ? await api.put('/api/formulas/{key}', { path: { key: target }, body }) : await api.post('/api/formulas', { body });
       created.current = r.key;
