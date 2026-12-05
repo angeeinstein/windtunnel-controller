@@ -70,7 +70,7 @@ export function CalibrationView() {
   }
   const A = cal.airspeed;
   const airspeedDate = () => {
-    if ((A as { calibrated?: string }).calibrated) return (A as { calibrated?: string }).calibrated;
+    if (A.calibrated) return A.calibrated;
     const h = cal.history.find((x) => x.kind === 'airspeed' && x.active);
     return h ? dateTime(h.created / 1e6) : '—';
   };

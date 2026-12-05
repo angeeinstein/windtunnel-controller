@@ -1,377 +1,290 @@
-/* Channels screen (mockup WT.views.channels): all channels with live values, model constants
-   (open to everyone), formula channels (admin PIN) with a live test of the formula. */
-import { useEffect, useState } from 'react';
+/* Channels screen (D60): what the tunnel uses, every channel with its live value, what it is built
+   from and what uses it, and the model constants. Tapping a channel opens its setup. */
+import { useEffect, type ReactNode } from 'react';
 import { api, errorMessage } from '../api/client';
-import type { ChannelKind, Constants, FormulaRow, FormulaTestResult } from '../api/models';
-import { openPlot } from '../chart/PlotDialog';
+import type { ChannelMeta, ChannelSetup, Constants, NodeSummary } from '../api/models';
 import { chanUnit, fmt } from '../lib/format';
-import { useLoad, useNow } from '../lib/hooks';
+import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { setChannels, setLive, useLive } from '../store/live';
-import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
-import { Modal } from '../ui/Modal';
-import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { modelTitle } from '../lib/model';
-import { useMeasured } from '../lib/measured';
-import { SensorChoice } from '../ui/SensorChoice';
+import { onEvent, setLive, useLive } from '../store/live';
+import { adminAction, keypad, requireAdmin } from '../ui/dialogs';
+import { toast } from '../ui/overlay-store';
+import { ChannelSelect } from './ChannelParts';
+import { openChannel, openNewChannel } from './channelOpen';
+import { CONSTANT_UNITS, putRole, roleOptions, sensorText, shown, usesOf, type Role } from './channelSetup';
 
-const fail = (e: unknown) => toast(errorMessage(e), 'err');
-const KIND: Record<ChannelKind, [string, string]> = {
-  node: ['Node', 'acc'],
-  source: ['Source', 'acc'],
-  derived: ['Built-in', 'ok'],
-  formula: ['Formula', 'warn'],
-  system: ['System', ''],
-};
+const GROUPS: [title: string, sub: string, kinds: string[]][] = [
+  ['Measured and computed', 'what the screens, the fan controller and the recordings use', ['derived', 'scaled', 'formula']],
+  ['Fan controller', 'set by the controller', ['system']],
+  ['From the nodes', 'as the sensors send them; set up on the Nodes screen', ['node']],
+];
 
-function refreshChannels(): void {
-  void api.get('/api/channels').then(setChannels, () => undefined);
-}
+const ROLE_WHY = 'Choosing what the tunnel uses needs the admin PIN.';
 
 export function ChannelsView() {
   const channels = useLive((s) => s.channels);
   const order = useLive((s) => s.channelOrder);
+  const setup = useLive((s) => s.setup);
   const nodes = useLive((s) => s.nodes);
   const [formulas, reloadFormulas] = useLoad(() => api.get('/api/formulas'));
+  useEffect(() => onEvent('channels.changed', reloadFormulas), [reloadFormulas]);
   useNow(500);
   const values = useLive.getState().values;
-
-  const editFormula = (f: FormulaRow | null) =>
-    requireAdmin(
-      () => openOverlay((close) => <FormulaDialog close={close} row={f} names={formulas?.names ?? []} onSaved={() => (reloadFormulas(), refreshChannels())} />),
-      f ? 'Changing formula channels needs the admin PIN.' : 'Adding formula channels needs the admin PIN.',
-    );
-
-  const source = (k: string) => {
-    const c = channels[k];
-    if (c.kind === 'formula') return <span className="mono">{c.description}</span>;
-    if (c.kind === 'node' && c.origin.node) {
-      const n = nodes.find((x) => x.device_id === c.origin.node);
-      return `${n?.name ?? c.origin.node} node · ${c.origin.component}.${c.origin.channel} (${c.origin.driver})`;
-    }
-    return c.description;
-  };
+  const uses = usesOf(channels, setup);
+  const unitError = new Set((formulas?.formulas ?? []).filter((f) => f.unit_error).map((f) => f.key));
 
   return (
     <div className="page">
       <div className="page-h">
         <div>
           <h1>Channels</h1>
-          <p>Every measured, computed or commanded value. Nodes deliver raw values; calibration and physics are applied here on the Pi.</p>
+          <p>Every value: what the nodes measure, how it is turned into a physical value, and what the tunnel uses. Tap a channel to see and change how it is built.</p>
         </div>
         <span className="sp" />
-        <button className="btn" onClick={() => editFormula(null)}>
+        <button className="btn pri" onClick={openNewChannel}>
           <Icon name="plus" />
-          Formula channel
+          New channel
         </button>
       </div>
-      <div className="cols">
-        <section className="panel">
-          <div className="ph">
-            <h2>All channels</h2>
-          </div>
-          <div className="tw">
-            <table className="t">
-              <thead>
-                <tr>
-                  <th>Channel</th>
-                  <th className="r">Now</th>
-                  <th>Unit</th>
-                  <th>Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                {order.map((k) => {
-                  const c = channels[k];
-                  const v = values[k];
-                  const { unit, factor } = chanUnit(c);
-                  return (
-                    <tr key={k} style={{ cursor: 'pointer' }} onClick={() => openPlot([k], null, 120)}>
-                      <td>
-                        <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: '50%', background: `var(${c.color || '--muted'})`, marginRight: 8 }} />
-                        <b>{c.label}</b>{' '}
-                        <span className={`pill ${KIND[c.kind]?.[1] ?? ''}`} style={{ fontSize: 11, padding: '1px 7px' }}>
-                          {KIND[c.kind]?.[0] ?? c.kind}
-                        </span>
-                        <div className="mono faint">{k}</div>
-                      </td>
-                      <td className="r num">{v?.fresh && v.v !== null ? fmt(v.v * factor, c.digits) : '—'}</td>
-                      <td className="muted">{unit || '–'}</td>
-                      <td className="muted" style={{ fontSize: 14 }}>
-                        {source(k)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <ConstantsPanel />
-          <section className="panel">
-            <div className="ph">
-              <h2>Formula channels</h2>
-            </div>
-            <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {(formulas?.formulas ?? []).map((f) => (
-                <div key={f.key} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <b style={{ minWidth: 52 }}>{f.label}</b>
-                  <span className="code" style={{ flex: 1, padding: '4px 8px' }}>
-                    {f.expression}
-                  </span>
-                  <button className="btn sm" aria-label={`Edit ${f.label}`} onClick={() => editFormula(f)}>
-                    <Icon name="edit" />
-                  </button>
-                </div>
-              ))}
-              <p className="muted" style={{ fontSize: 13, margin: 0 }}>
-                Editing formulas needs the admin PIN. Values below 3 Pa dynamic pressure are not computed.
-              </p>
-            </div>
-          </section>
+      <UsesPanel />
+      <section className="panel">
+        <div className="ph">
+          <h2>All channels</h2>
+          <span className="sp" />
+          <span className="faint cs-hint">From the bottom up: what the nodes send, scaled to a unit, worked out from it.</span>
         </div>
-      </div>
+        <div className="tw">
+          <table className="t cs-list">
+            <thead>
+              <tr>
+                <th>Channel</th>
+                <th className="r">Now</th>
+                <th>Unit</th>
+                <th className="wide-only">Built from</th>
+                <th className="wide-only">Used by</th>
+              </tr>
+            </thead>
+            {GROUPS.map(([title, sub, kinds]) => {
+              const keys = order.filter((k) => channels[k] && kinds.includes(channels[k].kind));
+              if (!keys.length) return null;
+              return (
+                <tbody key={title}>
+                  <tr className="cs-grp">
+                    <td colSpan={5}>
+                      {title}
+                      <span>{sub}</span>
+                    </td>
+                  </tr>
+                  {keys.map((k) => {
+                    const c = channels[k];
+                    return (
+                      <tr
+                        key={k}
+                        className="cs-click"
+                        tabIndex={0}
+                        onClick={() => openChannel(k)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openChannel(k);
+                          }
+                        }}
+                      >
+                        <td>
+                          <div className="cs-nm">
+                            <span className="cs-dot" style={{ background: `var(${c.color || '--faint'})` }} />
+                            {c.label}
+                            {unitError.has(k) ? <span className="pill crit">not computed</span> : null}
+                          </div>
+                          <div className="cs-key">{c.name}</div>
+                        </td>
+                        <td className="r num cs-now">{shown(c, values[k])}</td>
+                        <td className="muted">{chanUnit(c).unit || '–'}</td>
+                        <td className="wide-only cs-chain">{builtFrom(c, setup, channels, nodes)}</td>
+                        <td className="wide-only">
+                          {uses[k]?.length ? uses[k].map((u) => <span key={u} className="cs-chip">{u}</span>) : <span className="faint">—</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              );
+            })}
+          </table>
+        </div>
+      </section>
+      <ConstantsPanel />
     </div>
   );
 }
 
-type ConstKey = 'aoa' | 'p_amb';
+/** What a channel is made from, in a few words; the channels it uses in bold. */
+function builtFrom(c: ChannelMeta, setup: ChannelSetup | null, channels: Record<string, ChannelMeta>, nodes: NodeSummary[]): ReactNode {
+  const ch = (k: string | null | undefined, none: string) => (k ? <b>{channels[k]?.name ?? k}</b> : <span>{none}</span>);
+  const src = setup?.sources;
+  switch (c.key) {
+    case 'airspeed':
+      return <>{ch(src?.dp, 'no pressure chosen')} → zero → pitot curve → √(2q/ρ)</>;
+    case 'q':
+      return <>{ch(src?.dp, 'no pressure chosen')} → zero → pitot curve</>;
+    case 'rho':
+      return (
+        <>
+          {ch(src?.pressure, 'typed-in pressure')}, {ch(src?.temp, 'no temperature chosen')}
+          {src?.humidity ? <>, {ch(src.humidity, '')} → moist air</> : ' → dry air'}
+        </>
+      );
+    case 'tair':
+      return ch(src?.temp, 'no temperature chosen');
+    case 'lift':
+    case 'drag':
+      return '3 load cells → tare → calibration matrix';
+    case 'moment':
+      return '3 load cells → matrix → moved to the reference point';
+  }
+  if (c.kind === 'scaled') {
+    const sc = setup?.scaled[c.key];
+    return <>{ch(sc?.input, '?')} → (x − x₀) · k</>;
+  }
+  if (c.kind === 'formula') return <span className="mono">{c.description}</span>;
+  if (c.kind === 'node') return sensorText(nodes, c);
+  return c.description;
+}
 
-/** Units of the model constants as formulas see them (backend derive.py constant_env). */
-const CONST_UNITS: Record<string, string> = { aoa: '°', area: 'm²', chord: 'm', span: 'm', pivot: 'm', ref_offset: 'm', p_amb: 'hPa' };
+// ---------------------------------------------------------------- what the tunnel uses
+function UsesPanel() {
+  const admin = useAdmin();
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>What the tunnel uses</h2>
+        <span className="sp" />
+        {admin ? (
+          <span className="faint cs-hint">Each use is a channel you choose.</span>
+        ) : (
+          <button className="btn sm" onClick={() => requireAdmin(() => undefined, ROLE_WHY)}>
+            <Icon name="lock" />
+            Unlock to change
+          </button>
+        )}
+      </div>
+      <div className="cs-uses">
+        <RoleRow role="airspeed" what="Airspeed the fan controller holds" admin={admin} />
+        <RoleRow role="aoa" what="Model angle, measured" none="Not measured" admin={admin} />
+      </div>
+      <p className="cs-also">
+        Lift, drag, pitching moment and the dynamic pressure q come from the{' '}
+        <button className="cs-link" onClick={() => openChannel('lift')}>
+          Force balance
+        </button>{' '}
+        and{' '}
+        <button className="cs-link" onClick={() => openChannel('airspeed')}>
+          Airspeed
+        </button>{' '}
+        channels: tap them to choose their inputs.
+      </p>
+    </section>
+  );
+}
+
+function RoleRow({ role, what, none, admin }: { role: Role; what: string; none?: string; admin: boolean }) {
+  const channels = useLive((s) => s.channels);
+  const order = useLive((s) => s.channelOrder);
+  const value = useLive((s) => s.setup?.roles[role] ?? null);
+  const v = useLive.getState().values;
+  const c = value ? channels[value] : undefined;
+  const set = (k: string | null) => adminAction(() => putRole(role, k).then(() => toast('Saved')), ROLE_WHY);
+  return (
+    <div className={`cs-use ${value || role === 'aoa' ? '' : 'missing'}`}>
+      <label className="cs-what" htmlFor={`role-${role}`}>
+        {what}
+      </label>
+      <div className="cs-userow">
+        <ChannelSelect id={`role-${role}`} value={value} options={roleOptions(channels, order, role)} none={none} disabled={!admin} onChange={set} />
+        <span className="cs-val num">
+          {shown(c, value ? v[value] : undefined)}
+          {c ? <small>{chanUnit(c).unit}</small> : null}
+        </span>
+      </div>
+      {role === 'aoa' ? (
+        <small className="faint">{value ? 'Shown beside the angle typed in, on the Tunnel screen.' : 'The angle typed in (Constants) is used; nothing measures it.'}</small>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- constants
+type ConstKey = 'aoa' | 'p_amb';
 
 function ConstantsPanel() {
   const M = useLive((s) => s.constants);
-  const pNow = useMeasured('p_amb');
-  const rhNow = useMeasured('humidity');
+  const pressureSensor = useLive((s) => s.setup?.sources.pressure ?? null);
   if (!M) return null;
-  const pBy = M.measured_by?.p_amb;
-  const rhBy = M.measured_by?.humidity;
-  const patch = (body: Partial<Pick<Constants, 'aoa' | 'p_amb'>>) =>
-    void api.patch('/api/constants', { body }).then((c) => {
-      setLive({ constants: c });
-      toast('Saved');
-    }, fail);
-  const rows: [string, string, [ConstKey, string, number, number, number] | null][] = [
-    ['Model (Model screen)', modelTitle(M), null],
-    ['Angle of attack (by hand)', `${fmt(M.aoa, 1)} °`, ['aoa', '°', -20, 25, 1]],
-    [M.kind === 'airfoil' ? 'Reference area A = c · b' : 'Reference area A', `${fmt(M.area ?? 0, 4)} m²`, null],
-    [M.kind === 'airfoil' ? 'Chord c (reference length)' : 'Reference length c', `${fmt(M.chord, 3)} m`, null],
-    ...(M.kind === 'airfoil'
-      ? ([
-          ['Span b', `${fmt(M.span, 3)} m`, null],
-          ['Rod from the leading edge', `${fmt(M.pivot, 4)} m`, null],
-        ] as [string, string, null][])
-      : []),
-    [`Moment reference point behind the ${M.kind === 'airfoil' ? 'rod' : 'mount'}`, `${fmt(M.ref_offset, 4)} m`, null],
+  const patch = (body: Partial<Pick<Constants, ConstKey>>) =>
+    void api.patch('/api/constants', { body }).then(
+      (c) => {
+        setLive({ constants: c });
+        toast('Saved');
+      },
+      (e: unknown) => toast(errorMessage(e), 'err'),
+    );
+  const airfoil = M.kind === 'airfoil';
+  const tiles: [what: string, value: string, edit?: [ConstKey, string, number, number, number]][] = [
+    ['Model (Model screen)', modelTitle(M)],
+    ['Angle of attack (typed in)', `${fmt(M.aoa, 1)} °`, ['aoa', '°', -20, 25, 1]],
     [
-      pBy ? 'Ambient pressure (typed in, used while its sensor does not report)' : 'Ambient pressure (typed in)',
+      pressureSensor ? 'Ambient pressure (typed in, used while its sensor does not report)' : 'Ambient pressure (typed in)',
       `${fmt(M.p_amb, 1)} hPa`,
       ['p_amb', 'hPa', 800, 1100, 1],
     ],
+    [airfoil ? 'Reference area A = c · b' : 'Reference area A', `${fmt(M.area ?? 0, 4)} m²`],
+    [airfoil ? 'Chord c (reference length)' : 'Reference length c', `${fmt(M.chord, 3)} m`],
+    ...(airfoil
+      ? ([
+          ['Span b', `${fmt(M.span, 3)} m`],
+          ['Rod from the leading edge', `${fmt(M.pivot, 4)} m`],
+        ] as [string, string][])
+      : []),
+    [`Moment reference point behind the ${airfoil ? 'rod' : 'mount'}`, `${fmt(M.ref_offset, 4)} m`],
   ];
   return (
     <section className="panel">
       <div className="ph">
         <h2>Constants</h2>
         <span className="sp" />
-        <span className="muted" style={{ fontSize: 13 }}>
-          anyone can change
-        </span>
+        <span className="faint cs-hint">The angle and the pressure can be changed by anyone; the model on the Model screen.</span>
       </div>
-      <div className="pb">
-        <table className="t">
-          <tbody>
-            {rows.map(([n, v, e]) => (
-              <tr key={n}>
-                <td>{n}</td>
-                <td className="r num">{v}</td>
-                <td className="r">
-                  {e ? (
-                    <button
-                      className="btn sm"
-                      aria-label={`Change ${n}`}
-                      onClick={() => keypad({ title: n, unit: e[1], value: M[e[0]], min: e[2], max: e[3], dig: e[4], onOk: (x) => patch({ [e[0]]: x }) })}
-                    >
-                      <Icon name="edit" />
-                    </button>
-                  ) : null}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <h3 style={{ margin: '14px 0 6px', fontSize: 15 }}>Measured by a sensor</h3>
-        <div className="sensors">
-          <span>Ambient pressure</span>
-          <div className="pick">
-            <SensorChoice what="p_amb" label="Ambient pressure" none="Typed in (above)" />
-            <span className="num">{pBy ? (pNow !== null ? `${fmt(pNow, 1)} hPa` : 'not reporting: typed-in value used') : ''}</span>
-          </div>
-          <span>Humidity</span>
-          <div className="pick">
-            <SensorChoice what="humidity" label="Humidity" none="Not measured (dry air)" />
-            <span className="num">{rhBy ? (rhNow !== null ? `${fmt(rhNow, 0)} %` : 'not reporting: dry air used') : ''}</span>
-          </div>
-          <span>Model angle</span>
-          <div className="pick">
-            <SensorChoice what="aoa" label="Model angle" none="Not measured" />
-            <span className="muted">{M.measured_by?.aoa ? 'shown beside the AoA on the Tunnel screen' : ''}</span>
-          </div>
-        </div>
-        <p className="muted" style={{ fontSize: 13, margin: '8px 0 0' }}>
-          The air density uses the measured pressure and humidity while their sensors report (a BME280, for example).
-          Constants are saved with every run and can be used in formulas as{' '}
-          {Object.entries(CONST_UNITS).map(([k, u], i, all) => (
-            <span key={k}>
-              <span className="mono">{k}</span> ({u}){i < all.length - 2 ? ', ' : i === all.length - 2 ? ' and ' : '.'}
-            </span>
-          ))}
-        </p>
-      </div>
-    </section>
-  );
-}
-
-const NEW_FORMULA: FormulaRow = { key: '', label: 'q / (0.5 · ρ)', unit: 'm²/s²', expression: 'q / (0.5 * rho)', digits: 3 };
-
-function FormulaDialog({ close, row, names, onSaved }: { close: Close; row: FormulaRow | null; names: string[]; onSaved: () => void }) {
-  const isNew = !row;
-  const start = row ?? NEW_FORMULA;
-  const [key, setKey] = useState(start.key);
-  const [label, setLabel] = useState(start.label);
-  const [unit, setUnit] = useState(start.unit);
-  const [expr, setExpr] = useState(start.expression);
-  const [digits, setDigits] = useState(start.digits);
-  const dismiss = useDismiss(close);
-  const changed = key !== start.key || label !== start.label || unit !== start.unit || expr !== start.expression || digits !== start.digits;
-  const [res, setRes] = useState<FormulaTestResult | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    const run = () =>
-      api
-        .post('/api/formulas/test', { body: { key: key || 'test', expression: expr } })
-        .then((r) => alive && setRes(r))
-        .catch((e: unknown) => alive && setRes({ ok: false, error: errorMessage(e) }));
-    const tm = window.setTimeout(run, 250);
-    const iv = window.setInterval(run, 2000);
-    return () => {
-      alive = false;
-      window.clearTimeout(tm);
-      window.clearInterval(iv);
-    };
-  }, [expr, key]);
-
-  const save = () =>
-    adminAction(async () => {
-      const k = key.trim();
-      await api.put('/api/formulas/{key}', { path: { key: k }, body: { label, unit, expression: expr, digits } });
-      close();
-      onSaved();
-      toast('Formula saved');
-    }, 'Changing formula channels needs the admin PIN.');
-
-  const del = () =>
-    confirmDialog(`Delete ${row?.label}`, 'The channel is no longer computed. Recorded values stay in the history.', 'Delete', () =>
-      adminAction(async () => {
-        await api.delete('/api/formulas/{key}', { path: { key: row!.key } });
-        close();
-        onSaved();
-        toast('Formula channel deleted');
-      }),
-    'danger');
-
-  const channels = useLive((s) => s.channels);
-  const shown = names.filter((n) => !n.includes('.') || n.startsWith('pitot') || n.startsWith('balance'));
-  // formulas compute in the stored units (SI, p_amb in hPa), whatever the display settings
-  const unitOf = (n: string) => CONST_UNITS[n] ?? channels[n]?.unit ?? '';
-  return (
-    <Modal
-      title={isNew ? 'New formula channel' : `Edit ${row.label}`}
-      close={close}
-      unsaved={changed ? (isNew ? 'Discard the new formula channel?' : `Discard your changes to ${row.label}?`) : null}
-      footer={
-        <>
-          {!isNew ? (
-            <button className="btn danger" onClick={del}>
-              Delete
-            </button>
-          ) : null}
-          <button className="btn" onClick={dismiss}>
-            Cancel
-          </button>
-          <button className="btn pri" onClick={save} disabled={!key.trim() || !label.trim() || !expr.trim()}>
-            Save
-          </button>
-        </>
-      }
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="grid2">
-          <div className="field">
-            <label className="label" htmlFor="f-name">
-              Name
-            </label>
-            <input id="f-name" value={label} onChange={(e) => setLabel(e.target.value)} />
-          </div>
-          <div className="field">
-            <label className="label" htmlFor="f-unit">
-              Unit
-            </label>
-            <input id="f-unit" value={unit} onChange={(e) => setUnit(e.target.value)} />
-          </div>
-          {isNew ? (
-            <div className="field">
-              <label className="label" htmlFor="f-key">
-                Key (used in formulas and the CSV)
-              </label>
-              <input id="f-key" className="mono" value={key} placeholder="e.g. q_ratio" onChange={(e) => setKey(e.target.value.replace(/[^A-Za-z0-9_]/g, ''))} />
+      <div className="cs-uses">
+        {tiles.map(([what, value, e]) => (
+          <div key={what} className="cs-use">
+            <span className="cs-what">{what}</span>
+            <div className="cs-userow">
+              <span className="cs-val num" style={{ flex: 1 }}>
+                {value}
+              </span>
+              {e ? (
+                <button
+                  className="btn sm"
+                  aria-label={`Change ${what}`}
+                  onClick={() => keypad({ title: what, unit: e[1], value: M[e[0]], min: e[2], max: e[3], dig: e[4], onOk: (x) => patch({ [e[0]]: x }) })}
+                >
+                  <Icon name="edit" />
+                  Change
+                </button>
+              ) : null}
             </div>
-          ) : null}
-          <div className="field">
-            <label className="label" htmlFor="f-dig">
-              Decimals shown
-            </label>
-            <select id="f-dig" value={digits} onChange={(e) => setDigits(Number(e.target.value))}>
-              {[0, 1, 2, 3, 4, 5, 6].map((d) => (
-                <option key={d}>{d}</option>
-              ))}
-            </select>
           </div>
-        </div>
-        <div className="field">
-          <label className="label" htmlFor="f-expr">
-            Formula
-          </label>
-          <input id="f-expr" className="mono" value={expr} onChange={(e) => setExpr(e.target.value)} spellCheck={false} data-keyboard="formula" />
-        </div>
-        <div className="muted" style={{ fontSize: 14 }}>
-          Names you can use, with their units:{' '}
-          {shown.map((x, i) => (
-            <span key={x}>
-              <span className="mono">{x}</span>
-              {unitOf(x) ? ` (${unitOf(x)})` : ''}
-              {i < shown.length - 1 ? ', ' : ''}
-            </span>
-          ))}
-          . Functions: sqrt, abs, min, max, sin, cos, tan, exp, log, atan2, radians, degrees, and the constant pi. The functions sin, cos and tan take radians:
-          write <span className="mono">sin(radians(aoa))</span>.
-        </div>
-        <div className="note" role="status">
-          {!res ? (
-            'Testing…'
-          ) : res.ok ? (
-            <>
-              Current value: <b className="num">{fmt(res.value, digits + 1)}</b> {unit}
-              {res.value === null ? <span className="muted"> (no current data for an input, or no flow)</span> : null}
-            </>
-          ) : (
-            <span className="err-text">{res.error}</span>
-          )}
-        </div>
+        ))}
       </div>
-    </Modal>
+      <p className="cs-also">
+        Constants are saved with every run and can be used in formulas as{' '}
+        {Object.entries(CONSTANT_UNITS).map(([k, u], i, all) => (
+          <span key={k}>
+            <span className="mono">{k}</span> ({u}){i < all.length - 2 ? ', ' : i === all.length - 2 ? ' and ' : '.'}
+          </span>
+        ))}
+      </p>
+    </section>
   );
 }

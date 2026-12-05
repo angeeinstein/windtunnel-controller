@@ -25,6 +25,7 @@ from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
 from .control import measure_fan
+from .derive import FLOW_NAMES, Q_MIN_PA
 from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, make_writer, preview, write_csv
 from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
@@ -497,6 +498,11 @@ async def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
     env = dict(c.deriver.constant_env())
     for n in f.names:
         env.setdefault(n, c.store.value(n))  # type: ignore[arg-type]
+    # Like the saved formulas: values of the flow or the forces are given only with flow.
+    q = c.store.value("q")
+    if FLOW_NAMES & set(f.names) and q is not None and q < Q_MIN_PA:
+        return {"ok": True, "value": None, "unit": unit, "show_units": show_units(unit),
+                "note": f"No value without flow: it is given once q is above {Q_MIN_PA:g} Pa."}
     return {"ok": True, "value": f.evaluate(env), "unit": unit, "show_units": show_units(unit)}
 
 

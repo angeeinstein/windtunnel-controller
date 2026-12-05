@@ -50,7 +50,7 @@ class Channel:
     label: str
     unit: str = ""
     digits: int = 2
-    kind: str = "node"  # node | source | derived | scaled | formula | system
+    kind: str = "node"  # node | derived | scaled | formula | system
     group: str = "Raw"
     origin: dict = field(default_factory=dict)
     max_age_ms: int = 500

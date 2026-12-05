@@ -2,7 +2,7 @@
    requests; the backend returns plain dicts, so the responses are written down here from
    backend/windtunnel/*.py. Times are Unix microseconds, values SI. */
 
-export type ChannelKind = 'node' | 'source' | 'derived' | 'scaled' | 'formula' | 'system';
+export type ChannelKind = 'node' | 'derived' | 'scaled' | 'formula' | 'system';
 
 export interface ChannelMeta {
   /** identifies it for good (recordings, uses, formulas refer to it) */
@@ -431,6 +431,8 @@ export interface NodesResponse {
 
 export interface AirspeedCalibration {
   coeffs: number[];
+  /** when and how it was calibrated, in words */
+  calibrated: string;
   zero_offset: number;
   points: [number, number][];
   reference: string;
