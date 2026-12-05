@@ -15,6 +15,8 @@ FUNCTIONS: dict[str, Callable[..., float]] = {
     "tan": math.tan, "exp": math.exp, "log": math.log, "atan2": math.atan2, "radians": math.radians,
     "degrees": math.degrees,
 }
+# How many values each function takes: (fewest, most).
+ARITY = {name: (1, 1) for name in FUNCTIONS} | {"atan2": (2, 2), "min": (2, 16), "max": (2, 16)}
 CONSTANTS = {"pi": math.pi}
 # Only the requested operation is evaluated, so "x * 0" or "x + 0" never trips over "x / 0".
 BINARY: dict[str, Callable[[float, float], float]] = {
@@ -124,6 +126,10 @@ class _Parser:
                         self.take()
                         args.append(self.expr())
                 self.take(")")
+                lo, hi = ARITY[val]
+                if not lo <= len(args) <= hi:
+                    want = str(lo) if lo == hi else f"{lo} or more"
+                    raise FormulaError(f"{val}() takes {want} value{'s' if hi > 1 else ''}, not {len(args)}")
                 return Node("call", tuple(args), val)
             return Node("name", value=val)
         if (kind, val) == ("sym", "("):
@@ -183,3 +189,23 @@ class Formula:
             return float(FUNCTIONS[str(n.value)](*vals))
         a, b = vals
         return BINARY[op](a, b)
+
+
+def substitute(src: str, mapping: Mapping[str, str]) -> str:
+    """`src` with the names in `mapping` replaced (function names and everything else kept as
+    written): formulas are stored with channel keys and shown with channel names (D60)."""
+    out = []
+    pos = 0
+    while pos < len(src):
+        m = _TOKEN.match(src, pos)
+        if not m or m.end() == pos:
+            out.append(src[pos:])
+            break
+        name = m.group(2)
+        start = m.start(2) if name else m.end()
+        out.append(src[pos:start])
+        if name:
+            follows = src[m.end():].lstrip()[:1]
+            out.append(mapping.get(name, name) if follows != "(" else name)
+        pos = m.end()
+    return "".join(out)

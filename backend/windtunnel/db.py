@@ -78,6 +78,24 @@ SCHEMA = [
         WHERE key = 'constants' AND json_valid(value) AND json_type(value) = 'object' AND json_type(value, '$.shape') IS NULL
           AND upper(json_extract(value, '$.model')) GLOB 'NACA*' AND ltrim(substr(json_extract(value, '$.model'), 5)) GLOB '[0-9][0-9][0-9][0-9]*' AND NOT ltrim(substr(json_extract(value, '$.model'), 5)) GLOB '[0-9][0-9][0-9][0-9][0-9]*' AND substr(ltrim(substr(json_extract(value, '$.model'), 5)), 3, 2) <> '00';
     """,
+    # version 5: channel setup (D60). Every channel has a look (name, key for formulas, digits,
+    # colour): the formulas' labels and digits move there. The sensors chosen to measure the
+    # ambient pressure and humidity (D59) become inputs of the air density, the measured model
+    # angle a use of the tunnel. Calibrations and recorded values are not touched.
+    """
+    INSERT INTO settings(key, value) SELECT 'channel_looks', json_group_object(key, json_object('label', label, 'digits', digits))
+        FROM formulas WHERE true HAVING count(*) > 0 ON CONFLICT(key) DO NOTHING;
+    ALTER TABLE formulas DROP COLUMN label;
+    ALTER TABLE formulas DROP COLUMN digits;
+    INSERT INTO settings(key, value) SELECT 'sources', json_object('pressure', json_extract(value, '$.p_amb'), 'humidity', json_extract(value, '$.humidity'))
+        FROM settings WHERE key = 'measured_by' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'sources');
+    UPDATE settings SET value = json_set(value, '$.pressure', (SELECT json_extract(value, '$.p_amb') FROM settings WHERE key = 'measured_by'),
+                                         '$.humidity', (SELECT json_extract(value, '$.humidity') FROM settings WHERE key = 'measured_by'))
+        WHERE key = 'sources' AND EXISTS (SELECT 1 FROM settings WHERE key = 'measured_by');
+    INSERT INTO settings(key, value) SELECT 'roles', json_object('aoa', json_extract(value, '$.aoa'))
+        FROM settings WHERE key = 'measured_by' ON CONFLICT(key) DO NOTHING;
+    DELETE FROM settings WHERE key = 'measured_by';
+    """,
 ]
 
 

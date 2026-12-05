@@ -142,6 +142,7 @@ class Connection {
           run: msg.run,
           sequence: msg.sequence,
           constants: msg.constants,
+          setup: msg.setup,
           display: msg.display,
           system: msg.system,
           adminUntil: msg.admin_remaining > 0 ? Date.now() + msg.admin_remaining * 1000 : 0,
@@ -196,6 +197,8 @@ class Connection {
       setLive({ pin: data as never });
     } else if (kind === 'constants.changed') {
       setLive({ constants: data as never });
+    } else if (kind === 'setup.changed') {
+      setLive({ setup: data as never });
     } else if (kind === 'controller.changed') {
       setLive({ controller: data as never });
     } else if (kind === 'outputs.changed') {

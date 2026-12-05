@@ -486,10 +486,98 @@ td.kind.other,span.kind.other{color:var(--moment)}
 .wheel{position:relative;width:min(260px,70vw);aspect-ratio:1;border-radius:50%;touch-action:none;cursor:crosshair;border:1px solid var(--line)}
 .wheel.off{opacity:.45;cursor:default}
 .wheel i{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.4);pointer-events:none}
-/* sensors that measure the ambient pressure, humidity and model angle (D59) */
-.sensors{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;align-items:center;font-size:15px}
-.sensors .pick{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;min-width:0}
-.sensors .pick select{flex:1 1 180px;min-width:0}
 /* a clear "done" after a firmware update, like the steps after flashing */
 .note.bigok{display:flex;gap:12px;align-items:center;font-size:16px}
 .note.bigok svg{flex:none;width:34px;height:34px;color:var(--ok)}
+
+/* Channels screen and the channel setup dialogs (views/Channels.tsx, ChannelParts.tsx, D60) */
+.cs-hint{font-size:14px}
+.cs-uses{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1px;background:var(--line-2)}
+.cs-use{background:var(--panel);padding:12px 16px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.cs-what{font-size:14px;color:var(--muted)}
+.cs-userow{display:flex;gap:10px;align-items:center;min-width:0}
+.cs-userow select{flex:1;min-width:0}
+.cs-val{font-family:var(--f-num);font-weight:600;font-size:21px;white-space:nowrap}
+.cs-val small{font-size:14px;color:var(--muted);font-weight:500;margin-left:4px}
+.cs-use.missing select{border-color:var(--warn)}
+.cs-also{margin:0;padding:10px 16px 12px;border-top:1px solid var(--line-2);color:var(--muted);font-size:14px}
+.cs-link{background:none;border:0;padding:0;font:inherit;font-weight:600;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.cs-list tr.cs-grp td{background:var(--panel-2);font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:8px 16px}
+.cs-list tr.cs-grp td span{font-weight:500;letter-spacing:0;text-transform:none;color:var(--faint);margin-left:8px}
+.cs-list tr.cs-click{cursor:pointer}
+.cs-list tr.cs-click:hover td{background:var(--panel-2)}
+.cs-list tr.cs-click:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
+.cs-nm{display:flex;align-items:center;gap:8px;font-weight:700;flex-wrap:wrap}
+.cs-nm .pill{font-size:11px;padding:1px 7px}
+.cs-dot{width:10px;height:10px;border-radius:50%;flex:none}
+.cs-key{font-family:var(--f-mono);font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.cs-now{font-weight:600;white-space:nowrap}
+.cs-chain{font-size:14px;color:var(--muted);max-width:420px}
+.cs-chain b{color:var(--fg);font-weight:600}
+.cs-chip{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent);margin:2px 4px 2px 0;white-space:nowrap}
+/* the dialogs: a channel's chain as numbered stages on a rail */
+.modal.cs-dlg{width:min(880px,100%)}
+.cs-sub{display:block;font-size:14px;font-weight:400;color:var(--muted);margin-top:2px}
+.cs-locknote{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.cs-locknote span{flex:1;min-width:200px}
+.cs-used{font-size:14px;color:var(--muted)}
+.cs-rail{position:relative;display:flex;flex-direction:column;gap:10px;padding-left:36px}
+.cs-rail::before{content:"";position:absolute;left:13px;top:14px;bottom:14px;width:2px;background:var(--line)}
+.cs-stage{position:relative;border:1px solid var(--line);border-radius:var(--r);background:var(--panel-2);padding:12px 14px;min-width:0}
+.cs-stage::before{content:attr(data-n);position:absolute;left:-36px;top:10px;width:28px;height:28px;border-radius:50%;background:var(--panel);border:2px solid var(--accent);color:var(--accent);font:700 14px/24px var(--f-num);text-align:center}
+.cs-stage.out{border-color:var(--accent);background:var(--accent-soft)}
+.cs-stage.out::before{background:var(--accent);color:var(--accent-fg)}
+.cs-sh{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;justify-content:space-between;margin-bottom:8px}
+.cs-sh b{font-size:16px}
+.cs-layer,.cs-lab{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.cs-sg{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;align-items:start}
+.cs-btnfield{padding-top:26px}
+.cs-stage .field>label,.cs-look .field>label{font-size:13px;font-weight:600;color:var(--muted)}
+.cs-live{font-family:var(--f-num);font-weight:700;font-size:22px;white-space:nowrap}
+.cs-live small{font-size:14px;color:var(--muted);font-weight:500;margin-left:3px}
+.cs-used .cs-live{font-size:16px}
+.cs-big{font-family:var(--f-num);font-weight:600;font-size:20px}
+.cs-formula{font-family:var(--f-mono);font-size:14px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-sm);padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.cs-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin-top:8px}
+.cs-row>span:first-child{flex:1;min-width:200px}
+.cs-kv{margin-top:8px;font-size:14px}
+.cs-mx{border-collapse:collapse;font-family:var(--f-num);font-size:15px;margin-bottom:6px}
+.cs-mx td,.cs-mx th{border:1px solid var(--line);padding:5px 9px;text-align:right;white-space:nowrap}
+.cs-mx th{font-family:var(--f-ui);font-size:13px;font-weight:600;color:var(--muted)}
+.cs-cell{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr) minmax(110px,auto);gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line-2)}
+.cs-cell label{font-weight:600}
+.cs-cell .cs-live{text-align:right}
+.cs-outs{display:flex;flex-wrap:wrap;gap:6px 22px}
+.cs-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.cs-check{min-height:28px}
+.cs-details summary{cursor:pointer;margin-top:10px;min-height:32px;display:flex;align-items:center}
+.cs-ds{margin-top:6px}
+.cs-names{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.cs-name{display:inline-flex;align-items:baseline;gap:6px;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:5px 10px;cursor:pointer;min-height:34px}
+.cs-name small{color:var(--muted);font-size:12px}
+.cs-name:disabled{cursor:default;opacity:.7}
+.cs-look{border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.cs-lookrow{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1.3fr) minmax(0,1fr) minmax(0,.6fr);gap:10px;align-items:start;padding-bottom:10px;border-bottom:1px solid var(--line-2)}
+.cs-lookrow:last-of-type{border-bottom:0;padding-bottom:0}
+.cs-sw{display:flex;flex-wrap:wrap;gap:8px;align-items:center;grid-column:1/-1}
+.cs-sw button{width:30px;height:30px;border-radius:50%;border:2px solid var(--panel);cursor:pointer;padding:0;box-shadow:0 0 0 1px var(--line)}
+.cs-sw button.sel{outline:3px solid var(--fg);outline-offset:2px}
+.cs-sw button:disabled{cursor:default}
+.cs-types{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.cs-type{border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;background:var(--panel-2);cursor:pointer;text-align:left;display:flex;flex-direction:column;gap:4px;min-height:96px}
+.cs-type:hover{border-color:var(--accent)}
+.cs-type b{font-size:17px}
+.cs-type span{color:var(--muted);font-size:14px}
+@media (max-width:600px){
+  .cs-lookrow{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .cs-lookrow .field:nth-child(-n+2){grid-column:1/-1}
+  .cs-cell{grid-template-columns:minmax(0,1fr) auto}
+  .cs-cell select{grid-column:1/-1;grid-row:2}
+  .cs-rail{padding-left:0}
+  .cs-rail::before,.cs-stage::before{display:none}
+  .cs-hint{display:none}
+}
+@media (pointer:coarse){.cs-sw button{width:36px;height:36px}}
+.cs-dlg select.cs-need{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn)}
+.cs-why{display:block;margin-top:4px;max-width:200px}
+.cs-gap{margin-bottom:8px}

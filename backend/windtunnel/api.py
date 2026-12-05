@@ -25,6 +25,7 @@ from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
 from .control import measure_fan
+from .derive import FLOW_NAMES, Q_MIN_PA
 from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, make_writer, preview, write_csv
 from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
@@ -32,6 +33,7 @@ from .nodes import NodeError, chip_name
 from .outputs import OutputError
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
+from .units import factor, units_like
 
 if TYPE_CHECKING:
     from .app import Core
@@ -482,41 +484,65 @@ def formulas(c: Core = Depends(core)) -> dict:
 
 
 class FormulaTest(Body):
-    key: str = "test"
+    key: str | None = Field(None, max_length=200)  # the formula being changed: it cannot use itself
     expression: str = Field(max_length=500)
 
 
 @router.post("/formulas/test")
 async def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
+    """The value the formula (written with channel names) gives now, and the unit it gives (D60)."""
     try:
-        f = c.deriver.check_formula(body.key, body.expression)
+        f, found = c.deriver.check_formula(body.key, body.expression)
     except FormulaError as e:
         return {"ok": False, "error": str(e)}
+    # unit None: its inputs are in units of different scale, the person chooses one of `units`
+    unit, units = found.unit, units_like(found.unit if found.unit is not None else found.quantity)
     env = dict(c.deriver.constant_env())
     for n in f.names:
         env.setdefault(n, c.store.value(n))  # type: ignore[arg-type]
-    return {"ok": True, "value": f.evaluate(env), "names": f.names}
+    # Like the saved formulas: values of the flow or the forces are given only with flow.
+    q = c.store.value("q")
+    if FLOW_NAMES & set(f.names) and q is not None and q < Q_MIN_PA:
+        return {"ok": True, "value": None, "unit": unit, "quantity": found.quantity, "show_units": units,
+                "note": f"No value without flow: it is given once q is above {Q_MIN_PA:g} Pa."}
+    return {"ok": True, "value": f.evaluate(env), "unit": unit, "quantity": found.quantity, "show_units": units}
 
 
 class FormulaBody(Body):
+    name: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=60)
-    unit: str = Field("", max_length=20)
+    unit: str | None = Field(None, max_length=80)  # None: the unit worked out from the formula; "": no unit
     expression: str = Field(min_length=1, max_length=500)
     digits: int = Field(3, ge=0, le=8)
 
 
-@router.put("/formulas/{key}", dependencies=ADMIN)
-async def put_formula(key: str, body: FormulaBody, c: Core = Depends(core)) -> dict:
+def _save_formula(c: Core, key: str | None, body: FormulaBody) -> dict:
     try:
-        c.deriver.save_formula(key, body.label, body.unit, body.expression, body.digits)
+        key = c.deriver.save_formula(key, body.name, body.label, body.unit, body.expression, body.digits)
     except FormulaError as e:
         raise fail(400, "invalid_formula", str(e)) from e
-    return formulas(c)
+    c.ui.event("channels.changed", {"key": key})
+    return {"key": key, **formulas(c)}
+
+
+@router.post("/formulas", dependencies=ADMIN)
+async def create_formula(body: FormulaBody, c: Core = Depends(core)) -> dict:
+    return _save_formula(c, None, body)
+
+
+@router.put("/formulas/{key}", dependencies=ADMIN)
+async def put_formula(key: str, body: FormulaBody, c: Core = Depends(core)) -> dict:
+    if key not in c.deriver.formulas:
+        raise fail(404, "not_found", f"There is no formula {key}.")
+    return _save_formula(c, key, body)
 
 
 @router.delete("/formulas/{key}", dependencies=ADMIN)
 async def delete_formula(key: str, c: Core = Depends(core)) -> dict:
-    c.deriver.delete_formula(key)
+    try:
+        c.deriver.delete_formula(key)
+    except FormulaError as e:
+        raise fail(400, "in_use", str(e)) from e
     c.ui.event("channels.changed", {"key": key})
     return formulas(c)
 
@@ -566,16 +592,27 @@ async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
         raise fail(409, "fan_running", "The fan was started during the measurement. Nothing was saved.")
 
 
+def _pitot_stats(c: Core, seconds: float) -> tuple[float | None, float | None, int]:
+    """Mean, standard deviation and count of the pitot pressure in Pa (its channel may be a scaled
+    sensor in another pressure unit, D60)."""
+    key = c.deriver.sources["dp"]
+    if not key or key not in c.store.channels:
+        raise fail(409, "no_source", "No pitot pressure is chosen. Choose one on the Channels screen (Airspeed).")
+    st = c.store.stats(key, seconds)
+    k = factor(c.store.channels[key].unit, "Pa")
+    return (None if st.mean is None else st.mean * k), (None if st.sd is None else st.sd * k), st.n
+
+
 @router.post("/calibration/zero-airspeed")
 async def zero_airspeed(c: Core = Depends(core)) -> dict:
     await _still_air_window(c, "Zeroing the airspeed")
-    st = c.store.stats(c.deriver.sources["dp"], 2.0)
-    if not st.n:
+    mean, _, n = _pitot_stats(c, 2.0)
+    if not n:
         raise fail(409, "no_data", "No pitot data. Check the Pitot node.")
     from dataclasses import asdict
     cal = asdict(c.deriver.air_cal)
-    cal["zero_offset"] = st.mean  # raw reading at zero flow
-    c.deriver.save_calibration("airspeed", cal)
+    cal["zero_offset"] = mean  # reading at zero flow
+    c.deriver.save_calibration("airspeed", cal, fitted=False)
     c.ui.event("calibration.changed", {"kind": "airspeed"})
     return {"zero_offset": cal["zero_offset"]}
 
@@ -600,7 +637,7 @@ async def tare_balance(c: Core = Depends(core)) -> dict:
     from dataclasses import asdict
     cal = asdict(c.deriver.bal_cal)
     cal["zero"] = {cell: m["mean"] for cell, m in _cell_means(c, 2.0).items()}
-    c.deriver.save_calibration("balance", cal)
+    c.deriver.save_calibration("balance", cal, fitted=False)
     c.ui.event("calibration.changed", {"kind": "balance"})
     c.ui.event("constants.changed", c.deriver.constants_dict())  # the Model screen's tare request is done
     return {"zero": cal["zero"]}
@@ -623,10 +660,10 @@ class CaptureBody(Body):
 async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
     if body.kind == "airspeed":
         await asyncio.sleep(body.seconds)
-        st = c.store.stats(c.deriver.sources["dp"], body.seconds)
-        if not st.n:
+        mean, sd, n = _pitot_stats(c, body.seconds)
+        if not n:
             raise fail(409, "no_data", "No data from the sensor")
-        return {"mean": st.mean, "sd": st.sd, "n": st.n}
+        return {"mean": mean, "sd": sd, "n": n, "sensors": c.deriver.sensors("airspeed")}
     # The balance in still air: the fan is held off while the cells are averaged.
     what = "Calibrating the balance"
     _require_still(c)
@@ -646,7 +683,14 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
         if c.plant is not None:
             c.plant.test_load = None
     return {"raw": {k: m["mean"] for k, m in cells.items()}, "sd": {k: m["sd"] for k, m in cells.items()},
-            "n": min(int(m["n"]) for m in cells.values())}
+            "n": min(int(m["n"]) for m in cells.values()), "sensors": c.deriver.sensors("balance")}
+
+
+def _same_sensors(c: Core, kind: str, sensors: str) -> None:
+    """Refuses a fit to points captured with other sensors than the ones chosen now (D60)."""
+    if sensors != c.deriver.sensors(kind):
+        raise fail(409, "sensors_changed", "The sensors were changed after the points were captured. "
+                   "Start the calibration again.")
 
 
 class BalancePoint(Body):
@@ -661,10 +705,12 @@ class BalanceCalibrationBody(Body):
     points: list[BalancePoint] = Field(min_length=1, max_length=100)
     note: str = Field("", max_length=500)
     save: bool = False  # False: only fit, to show the result before it is saved
+    sensors: str = Field(min_length=1, max_length=1000)  # as the first capture reported them
 
 
 @router.post("/calibrations/balance", dependencies=ADMIN)
 async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depends(core)) -> dict:
+    _same_sensors(c, "balance", body.sensors)
     inputs = list(c.deriver.sources["cells"])
     points = [p.model_dump() for p in body.points]
     if set(body.zero) != set(inputs) or any(set(p["raw"]) != set(inputs) for p in points):
@@ -677,7 +723,8 @@ async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depen
     if body.save:
         c.deriver.save_calibration("balance", {
             "inputs": inputs, "zero": body.zero, "matrix": matrix, "points": points, "residuals": residuals,
-            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()})
+            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()}, fitted=True)
+        _setup_changed(c)  # the screens' warning to calibrate again goes
         c.ui.event("calibration.changed", {"kind": "balance"})
         c.ui.event("constants.changed", c.deriver.constants_dict())
     return {"inputs": inputs, "matrix": matrix, "residuals": residuals, "worst": worst}
@@ -689,12 +736,14 @@ class CalibrationBody(Body):
     reference: str = Field("", max_length=200)
     tubing: str = Field("", max_length=200)
     note: str = Field("", max_length=500)
+    sensors: str = Field(min_length=1, max_length=1000)  # as the first capture reported them
 
 
 @router.post("/calibrations", dependencies=ADMIN)
 async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> dict:
     """The airspeed calibration from captured points (the balance has its own: /calibrations/balance)."""
     from dataclasses import asdict
+    _same_sensors(c, "airspeed", body.sensors)
     pts = [(s - c.deriver.air_cal.zero_offset, p) for s, p in body.points]
     try:
         coeffs = fit_polynomial(pts, degree=2, through_origin=True)
@@ -711,7 +760,8 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
     cal.update({"coeffs": coeffs, "points": body.points, "reference": body.reference or cal["reference"],
                 "calibrated": _today(),
                 "tubing": body.tubing or cal["tubing"], "note": body.note or "Calibrated in the UI"})
-    c.deriver.save_calibration("airspeed", cal)
+    c.deriver.save_calibration("airspeed", cal, fitted=True)
+    _setup_changed(c)  # the screens' warning to calibrate again goes
     return {"coeffs": coeffs, "residuals": resid}
 
 
@@ -834,23 +884,127 @@ async def adopt(device_id: str, body: AdoptBody, c: Core = Depends(core)) -> dic
     return await _node(c.hub.adopt(device_id, body.name, body.template))
 
 
-# ---------------------------------------------------------------- measured by a sensor (D59)
-class MeasuredByBody(Body):
+# ---------------------------------------------------------------- channel setup (D60)
+def _setup_changed(c: Core) -> dict:
+    out = c.deriver.setup_dict()
+    c.ui.event("setup.changed", out)
+    return out
+
+
+@router.get("/setup")
+def get_setup(c: Core = Depends(core)) -> dict:
+    """Which channels feed the built-in values (sources), what the tunnel uses (roles), and the
+    scaled sensors."""
+    return c.deriver.setup_dict()
+
+
+class SourceBody(Body):
+    key: str | dict[str, str] | None = None
+
+
+@router.put("/setup/sources/{what}", dependencies=ADMIN)
+def set_source(what: str, body: SourceBody, c: Core = Depends(core)) -> dict:
+    """dp (pitot pressure), temp (air temperature), pressure and humidity (ambient air; null:
+    typed-in pressure, dry air), cells ({lift_front, lift_rear, drag})."""
+    try:
+        c.deriver.set_source(what, body.key)
+    except FormulaError as e:
+        raise fail(400, "invalid_source", str(e)) from e
+    c.sync_plant()
+    return _setup_changed(c)
+
+
+class SetupRoleBody(Body):
     key: str | None = Field(None, max_length=200)
 
 
-@router.put("/measured-by/{what}", dependencies=ADMIN)
-def set_measured_by(what: str, body: MeasuredByBody, c: Core = Depends(core)) -> dict:
-    """Which sensor channel measures `what`: "p_amb" (hPa) and "humidity" (%) go into the air
-    density instead of the typed-in pressure and dry air; "aoa" (°) is shown beside the angle that
-    was set. null: none."""
+@router.put("/setup/roles/{role}", dependencies=ADMIN)
+def set_setup_role(role: str, body: SetupRoleBody, c: Core = Depends(core)) -> dict:
+    """airspeed: what the fan controller holds; aoa: the measured model angle (null: none)."""
     try:
-        c.deriver.set_measured_by(what, body.key)
-    except ValueError as e:
-        raise fail(400, "invalid_sensor", str(e)) from e
-    out = c.deriver.constants_dict()
-    c.ui.event("constants.changed", out)
-    return out
+        c.deriver.set_role(role, body.key)
+    except FormulaError as e:
+        raise fail(400, "invalid_role", str(e)) from e
+    return _setup_changed(c)
+
+
+class LookBody(Body):
+    label: str | None = Field(None, min_length=1, max_length=60)
+    name: str | None = Field(None, max_length=64)
+    digits: int | None = Field(None, ge=0, le=8)
+    color: str | None = Field(None, max_length=24)
+    show_unit: str | None = Field(None, max_length=80)
+
+
+@router.put("/channels/{key}/look", dependencies=ADMIN)
+def set_look(key: str, body: LookBody, c: Core = Depends(core)) -> dict:
+    """A channel's name, key for formulas, digits, colour and the unit it is shown in (D60)."""
+    try:
+        c.deriver.set_look(key, body.model_dump(exclude_none=True))
+    except FormulaError as e:
+        raise fail(400, "invalid_look", str(e)) from e
+    c.ui.event("channels.changed", {"key": key})
+    return c.store.channels[key].meta()
+
+
+class ScaledBody(Body):
+    name: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=60)
+    digits: int = Field(3, ge=0, le=8)
+    input: str = Field(min_length=1, max_length=200)
+    x0: float = 0.0
+    k: float = 1.0
+    unit: str = Field(min_length=1, max_length=20)
+
+
+def _save_scaled(c: Core, key: str | None, body: ScaledBody) -> dict:
+    try:
+        key = c.deriver.save_scaled(key, body.name, body.label, body.digits, body.input, body.x0, body.k, body.unit)
+    except FormulaError as e:
+        raise fail(400, "invalid_scaled", str(e)) from e
+    c.ui.event("channels.changed", {"key": key})
+    return {"key": key, **_setup_changed(c)}
+
+
+@router.post("/setup/scaled", dependencies=ADMIN)
+def create_scaled(body: ScaledBody, c: Core = Depends(core)) -> dict:
+    """A scaled sensor: a node channel to a physical unit, (input − x0) · k."""
+    return _save_scaled(c, None, body)
+
+
+@router.put("/setup/scaled/{key}", dependencies=ADMIN)
+def change_scaled(key: str, body: ScaledBody, c: Core = Depends(core)) -> dict:
+    if key not in c.deriver.scaled:
+        raise fail(404, "not_found", f"There is no scaled sensor {key}.")
+    return _save_scaled(c, key, body)
+
+
+@router.delete("/setup/scaled/{key}", dependencies=ADMIN)
+def delete_scaled(key: str, c: Core = Depends(core)) -> dict:
+    try:
+        c.deriver.delete_scaled(key)
+    except FormulaError as e:
+        raise fail(400, "in_use", str(e)) from e
+    c.ui.event("channels.changed", {"key": key})
+    return _setup_changed(c)
+
+
+@router.post("/setup/scaled/{key}/zero", dependencies=ADMIN)
+async def zero_scaled(key: str, c: Core = Depends(core)) -> dict:
+    """Takes the scaled sensor's zero from its input's last 2 s, in still air with the fan off:
+    zeroed in flow, a pressure sensor would read the flow away (and the controller chase it)."""
+    if key not in c.deriver.scaled:
+        raise fail(404, "not_found", f"There is no scaled sensor {key}.")
+    if key == c.deriver.sources["dp"]:
+        raise fail(409, "pitot_zero", "This sensor gives the pitot pressure: its zero is the airspeed's zero. "
+                   "Use Zero airspeed on the Tunnel screen.")
+    await _still_air_window(c, f"Zeroing {c.store.channels[key].label if key in c.store.channels else key}")
+    try:
+        x0 = c.deriver.zero_scaled(key)
+    except FormulaError as e:
+        raise fail(409, "no_data", str(e)) from e
+    _setup_changed(c)
+    return {"x0": x0}
 
 
 # ---------------------------------------------------------------- outputs (D57)

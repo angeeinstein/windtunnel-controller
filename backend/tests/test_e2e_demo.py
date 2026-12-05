@@ -55,13 +55,16 @@ def test_demo_end_to_end(tmp_path):
         def capture(load):
             r = admin.post("/api/calibration/capture", json={"kind": "balance", "seconds": 1, "load": load})
             assert r.status_code == 200, r.text
+            sensors.add(r.json()["sensors"])
             return r.json()["raw"]
 
+        sensors: set[str] = set()
         zero = capture({"kind": "none"})
         loads = [("mass", 500, -30), ("mass", 700, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0)]
         pts = [{"raw": capture({"kind": k, "grams": g, "position_mm": x}), "kind": k, "grams": g, "position_mm": x}
                for k, g, x in loads]
-        r = admin.post("/api/calibrations/balance", json={"zero": zero, "points": pts, "save": True})
+        assert len(sensors) == 1
+        r = admin.post("/api/calibrations/balance", json={"zero": zero, "points": pts, "save": True, "sensors": sensors.pop()})
         assert r.status_code == 200, r.text
         assert r.json()["worst"]["lift"] < 0.05 and r.json()["worst"]["moment"] < 0.005
     finally:

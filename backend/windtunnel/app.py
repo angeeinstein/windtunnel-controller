@@ -102,7 +102,9 @@ class Core:
         self.sync_plant()
         fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
                                                                    settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
-        self.control = ControlService(self.store, self.db, fan, self.ui.event)
+        self.control = ControlService(self.store, self.db, fan, self.ui.event,
+                                      airspeed_key=lambda: self.deriver.roles["airspeed"] or "airspeed")
+        self.deriver.holding_airspeed = lambda: self.control.mode == "airspeed"
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).
         self.runs = RunService(self.db, self.deriver.run_constants)
         self.library = ModelLibrary(self.db)

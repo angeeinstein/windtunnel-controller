@@ -25,6 +25,7 @@ class AirspeedCalibration:
     tubing: str = "Legacy setup"
     note: str = "Imported from the legacy calibration spreadsheet"
     calibrated: str = "Legacy spreadsheet (date unknown)"
+    made_with: str = ""  # the pitot pressure sensor it was made with (Deriver._sensor, D60); "" = before D60: pitot.sdp.dp
 
     def _poly(self, x: float) -> float:
         return sum(c * x**i for i, c in enumerate(self.coeffs))
@@ -129,6 +130,7 @@ class BalanceCalibration:
     residuals: list[list[float]] = field(default_factory=list)
     method: str = ""
     calibrated: str = ""
+    made_with: dict[str, str] = field(default_factory=dict)  # the cells' channels (D60); {} = before D60
 
     @classmethod
     def from_dict(cls, d: dict) -> BalanceCalibration:
@@ -137,7 +139,7 @@ class BalanceCalibration:
             cal = cls(inputs=list(d["inputs"]), zero={k: float(v) for k, v in d["zero"].items()},
                       matrix=[[float(x) for x in row] for row in d["matrix"]], points=list(d.get("points", [])),
                       residuals=[list(r) for r in d.get("residuals", [])], method=str(d.get("method", "")),
-                      calibrated=str(d.get("calibrated", "")))
+                      calibrated=str(d.get("calibrated", "")), made_with=dict(d.get("made_with") or {}))
         except (KeyError, TypeError, AttributeError) as e:
             raise ValueError(f"not a balance calibration: {e}") from e
         n = len(cal.inputs)

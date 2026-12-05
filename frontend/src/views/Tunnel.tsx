@@ -4,7 +4,6 @@ import { api, errorMessage } from '../api/client';
 import type { ControllerStateName, SequenceStatus } from '../api/models';
 import { ChartPanel } from '../chart/ChartPanel';
 import { openPlot } from '../chart/PlotDialog';
-import { loadSources } from '../lib/channels';
 import { dur, fmt, time, vback, vconv, vunit } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -15,7 +14,7 @@ import { confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
 import { OutputCards } from '../ui/OutputControl';
-import { useMeasured } from '../lib/measured';
+import { useMeasuredAoa } from '../lib/measured';
 import { useOutputs } from '../lib/outputs';
 import { modelTitle } from '../lib/model';
 
@@ -42,7 +41,8 @@ function savedMode(): UiMode {
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 
 export function TunnelView() {
-  useEffect(loadSources, []);
+  // the airspeed the fan controller holds (D60): the built-in one unless another is chosen
+  const ctlKey = useLive((s) => s.setup?.roles.airspeed ?? 'airspeed');
   return (
     <div className="tun">
       <div className="ctrl">
@@ -51,7 +51,7 @@ export function TunnelView() {
         <Measurement />
       </div>
       <div className="plots">
-        <ChartPanel title="Airspeed" keys={['airspeed', 'control.setpoint', 'fan.output']} span={120} onExpand={openPlot} />
+        <ChartPanel title="Airspeed" keys={[ctlKey, 'control.setpoint', 'fan.output']} span={120} onExpand={openPlot} />
         <ChartPanel title="Forces" keys={['lift', 'drag']} span={120} onExpand={openPlot} />
       </div>
       <ValueCards cards={CARDS} extra={<OutputCards />} />
@@ -337,13 +337,17 @@ function ProgramStrip({ program: p }: { program: SequenceStatus }) {
 function NowPanel() {
   const control = useLive((s) => s.control)!;
   const tol = useLive((s) => s.controller?.tolerance ?? 0.2);
-  const v = useLive((s) => (s.values.airspeed?.fresh ? s.values.airspeed.v : null));
+  // the channel the fan controller holds (D60), the built-in airspeed unless another is chosen
+  const v = useLive((s) => {
+    const a = s.values[s.setup?.roles.airspeed ?? 'airspeed'];
+    return a?.fresh ? a.v : null;
+  });
   const constants = useLive((s) => s.constants);
   // The servo that moves the model (D57), chosen here; without one the AoA is set by hand.
   const { outputs, roles } = useOutputs();
   const servos = (outputs ?? []).filter((o) => o.kind === 'angle');
   const aoaOut = servos.find((o) => o.key === roles.aoa) ?? null;
-  const aoaNow = useMeasured('aoa');
+  const aoaNow = useMeasuredAoa();
   const chooseServo = (key: string) =>
     requireAdmin(
       () =>
