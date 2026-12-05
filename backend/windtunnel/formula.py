@@ -15,6 +15,8 @@ FUNCTIONS: dict[str, Callable[..., float]] = {
     "tan": math.tan, "exp": math.exp, "log": math.log, "atan2": math.atan2, "radians": math.radians,
     "degrees": math.degrees,
 }
+# How many values each function takes: (fewest, most).
+ARITY = {name: (1, 1) for name in FUNCTIONS} | {"atan2": (2, 2), "min": (2, 16), "max": (2, 16)}
 CONSTANTS = {"pi": math.pi}
 # Only the requested operation is evaluated, so "x * 0" or "x + 0" never trips over "x / 0".
 BINARY: dict[str, Callable[[float, float], float]] = {
@@ -124,6 +126,10 @@ class _Parser:
                         self.take()
                         args.append(self.expr())
                 self.take(")")
+                lo, hi = ARITY[val]
+                if not lo <= len(args) <= hi:
+                    want = str(lo) if lo == hi else f"{lo} or more"
+                    raise FormulaError(f"{val}() takes {want} value{'s' if hi > 1 else ''}, not {len(args)}")
                 return Node("call", tuple(args), val)
             return Node("name", value=val)
         if (kind, val) == ("sym", "("):

@@ -95,6 +95,8 @@ def test_formula_test_and_constants(client):
     assert client.post("/api/formulas/test", json={"expression": "lift / (q * area)"}).json()["ok"] is True
     r = client.post("/api/formulas/test", json={"expression": "import os"}).json()
     assert r["ok"] is False
+    r = client.post("/api/formulas/test", json={"expression": "sqrt()"})  # an answer, not a crash (Codex P2)
+    assert r.status_code == 200 and r.json()["ok"] is False and "sqrt() takes 1 value" in r.json()["error"]
     c = client.patch("/api/constants", json={"aoa": 6.5}).json()
     assert c["aoa"] == 6.5 and abs(c["area"] - 0.02) < 1e-9
 

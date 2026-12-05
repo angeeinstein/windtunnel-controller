@@ -141,7 +141,7 @@ def test_formula_basics():
     assert Formula("1e-3 * 2").evaluate({}) == pytest.approx(0.002)
 
 
-@pytest.mark.parametrize("bad", ["__import__('os')", "a;b", "", "1 +", "foo(1)", "x[0]", "(1", "1 2"])
+@pytest.mark.parametrize("bad", ["__import__('os')", "a;b", "", "1 +", "foo(1)", "x[0]", "(1", "1 2", "sqrt()", "atan2(q)", "sin(1, 2)", "max(q)"])
 def test_formula_rejects(bad):
     with pytest.raises(FormulaError):
         Formula(bad)
