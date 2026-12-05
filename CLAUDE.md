@@ -13,6 +13,12 @@ The Pi can be rebuilt from this repository at any time (reflash, run the install
   form alive beside the new one.
 - **Remove what is no longer needed** in the same change: old code paths, settings that
   nothing reads, documentation of the old way.
+- **No compatibility with older versions yet.** The system does not run on the real wind
+  tunnel yet, so build the best setup even when it breaks older things: a new node
+  firmware may need the new server (and the other way round), a server rollback need not
+  keep newer nodes working, and protocols and endpoints may change freely. The owner will
+  say when it runs on the tunnel; until then, do not add anything only to keep an older
+  version working.
 - **Except recorded data.** Measurements, runs, calibrations and the settings people chose
   cannot be measured or chosen again. Never delete or silently change them. If a format
   change would touch them, ask the owner first.
