@@ -612,7 +612,7 @@ async def zero_airspeed(c: Core = Depends(core)) -> dict:
     from dataclasses import asdict
     cal = asdict(c.deriver.air_cal)
     cal["zero_offset"] = mean  # reading at zero flow
-    c.deriver.save_calibration("airspeed", cal)
+    c.deriver.save_calibration("airspeed", cal, fitted=False)
     c.ui.event("calibration.changed", {"kind": "airspeed"})
     return {"zero_offset": cal["zero_offset"]}
 
@@ -637,7 +637,7 @@ async def tare_balance(c: Core = Depends(core)) -> dict:
     from dataclasses import asdict
     cal = asdict(c.deriver.bal_cal)
     cal["zero"] = {cell: m["mean"] for cell, m in _cell_means(c, 2.0).items()}
-    c.deriver.save_calibration("balance", cal)
+    c.deriver.save_calibration("balance", cal, fitted=False)
     c.ui.event("calibration.changed", {"kind": "balance"})
     c.ui.event("constants.changed", c.deriver.constants_dict())  # the Model screen's tare request is done
     return {"zero": cal["zero"]}
@@ -714,7 +714,7 @@ async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depen
     if body.save:
         c.deriver.save_calibration("balance", {
             "inputs": inputs, "zero": body.zero, "matrix": matrix, "points": points, "residuals": residuals,
-            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()})
+            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()}, fitted=True)
         c.ui.event("calibration.changed", {"kind": "balance"})
         c.ui.event("constants.changed", c.deriver.constants_dict())
     return {"inputs": inputs, "matrix": matrix, "residuals": residuals, "worst": worst}
@@ -748,7 +748,7 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
     cal.update({"coeffs": coeffs, "points": body.points, "reference": body.reference or cal["reference"],
                 "calibrated": _today(),
                 "tubing": body.tubing or cal["tubing"], "note": body.note or "Calibrated in the UI"})
-    c.deriver.save_calibration("airspeed", cal)
+    c.deriver.save_calibration("airspeed", cal, fitted=True)
     return {"coeffs": coeffs, "residuals": resid}
 
 

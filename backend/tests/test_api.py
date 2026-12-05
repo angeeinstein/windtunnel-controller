@@ -1653,11 +1653,16 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert client.put("/api/setup/sources/pressure", json={"key": "room.env.pressure"}).status_code == 200
     # A calibration remembers the scaled sensor's input and scaling: another zero or input asks to
     # calibrate again (Codex P2).
-    c.deriver.save_calibration("airspeed", {"calibrated": "test"})
+    c.deriver.save_calibration("airspeed", {"calibrated": "test"}, fitted=True)
     assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is False
     assert client.put(f"/api/setup/scaled/{key}", json={**body, "x0": 510.0}).status_code == 200
     assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True
-    c.deriver.save_calibration("airspeed", {"calibrated": "test"})
+    # A zero keeps the sensor the curve was made with, and so the warning (Codex P2).
+    from dataclasses import asdict
+
+    c.deriver.save_calibration("airspeed", {**asdict(c.deriver.air_cal), "zero_offset": 1.0}, fitted=False)
+    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True
+    c.deriver.save_calibration("airspeed", {"calibrated": "test"}, fitted=True)
     c.store.define(Channel("tap2.ads.mv", "tap 2", "mV", kind="node", max_age_ms=5000))
     assert client.put(f"/api/setup/scaled/{key}", json={**body, "input": "tap2.ads.mv"}).status_code == 200
     assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True

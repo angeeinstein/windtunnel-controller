@@ -138,9 +138,12 @@ class Deriver:
             self.tare_needed = needed
             self.db.set_setting("tare_needed", needed)
 
-    def save_calibration(self, kind: str, data: dict) -> None:
-        # Which sensors it was made with: another one needs a calibration of its own (D60).
-        data = {**data, "made_with": self._sensor(self.sources["dp"]) if kind == "airspeed" else dict(self.sources["cells"])}
+    def save_calibration(self, kind: str, data: dict, fitted: bool) -> None:
+        """Stores a new active calibration. `fitted`: a new curve or matrix, made with the sensors
+        chosen now (D60: another sensor needs a calibration of its own); a zero or tare keeps the
+        sensors its curve or matrix was made with."""
+        if fitted:
+            data = {**data, "made_with": self._sensor(self.sources["dp"]) if kind == "airspeed" else dict(self.sources["cells"])}
         # One transaction: a power cut in between must not leave no active calibration.
         self.db.atomic([("UPDATE calibrations SET active=0 WHERE kind=?", (kind,)),
                         ("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))])
