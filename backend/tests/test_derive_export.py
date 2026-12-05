@@ -36,15 +36,17 @@ def test_export_uses_stored_channels_of_offline_nodes(tmp_path: Path):
     db = Database(path)
     cid = db.define_channel("pitot.sdp.dp", "Differential pressure", "Pa", "node")
     air = db.define_channel("airspeed", "Airspeed", "m/s", "derived")
+    tap = db.define_channel("tap_p", "Pressure tap", "Pa", "scaled")
     t0 = 1_800_000_000 * US
-    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,0),(?,?,?,0)", (cid, t0 + 10, 42.0, air, t0 + 10, 8.0))
+    db.execute("INSERT INTO samples(channel_id,t,v,st) VALUES(?,?,?,0),(?,?,?,0),(?,?,?,0)",
+               (cid, t0 + 10, 42.0, air, t0 + 10, 8.0, tap, t0 + 10, 3.5))
     db = Database(path)  # "restart": no live channels at all
     cols = export_channels(db, t0, t0 + US, include_raw=True)
-    assert [c["key"] for c in cols] == ["airspeed", "pitot.sdp.dp"]
+    assert [c["key"] for c in cols] == ["airspeed", "tap_p", "pitot.sdp.dp"]  # scaled sensors too (Codex P2)
     fw = FrameWriter(db, cols, iso_time=False, decimal=".")
     assert fw.header()[-1] == "Differential pressure [Pa]"
-    assert list(fw.rows(t0, t0 + US))[0][-2:] == ["8", "42"]
-    assert [c["key"] for c in export_channels(db, t0, t0 + US, include_raw=False)] == ["airspeed"]
+    assert list(fw.rows(t0, t0 + US))[0][-3:] == ["8", "3.5", "42"]
+    assert [c["key"] for c in export_channels(db, t0, t0 + US, include_raw=False)] == ["airspeed", "tap_p"]
     assert export_channels(db, t0 + US, t0 + 2 * US, include_raw=True) == []
 
 

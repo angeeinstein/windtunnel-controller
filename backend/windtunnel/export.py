@@ -26,12 +26,15 @@ DERIVED_ORDER = ["airspeed", "control.setpoint", "fan.output", "q", "tair", "rho
 def export_channels(db: Database, t0: int, t1: int, include_raw: bool) -> list[dict]:
     """Columns for t0..t1 from the stored channel metadata, so data of nodes that are offline now
     (or formulas that were removed since) is still exported: derived values in a fixed order,
-    then formulas, then (optionally) the raw node values."""
+    then scaled sensors and formulas (D60: measured values in physical units, always), then
+    (optionally) the raw node values."""
     stored = {c["key"]: c for c in db.channels_with_data(t0, t1)}
     ordered = [stored[k] for k in DERIVED_ORDER if k in stored]
-    formulas = sorted((c for c in stored.values() if c["kind"] == "formula"), key=lambda c: c["key"])
-    raw = sorted((c for c in stored.values() if c["kind"] == "node"), key=lambda c: c["key"]) if include_raw else []
-    return ordered + formulas + raw
+
+    def of(kind: str) -> list[dict]:
+        return sorted((c for c in stored.values() if c["kind"] == kind), key=lambda c: c["key"])
+
+    return ordered + of("scaled") + of("formula") + (of("node") if include_raw else [])
 
 
 def header_for(col: dict) -> str:

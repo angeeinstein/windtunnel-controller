@@ -1681,6 +1681,20 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     finally:
         c.control.mode = "stopped"
     assert client.put("/api/setup/sources/cells", json={"key": swapped}).status_code == 200
+    # Holding an airspeed made from p_amb, the scaled sensor that measures it cannot change (Codex P1).
+    pbody = {"name": "p_room", "label": "Room pressure", "input": "room.env.pressure", "x0": 0.0, "k": 1.0, "unit": "hPa"}
+    pkey = client.post("/api/setup/scaled", json=pbody).json()["key"]
+    assert client.put("/api/setup/sources/pressure", json={"key": pkey}).status_code == 200
+    r = client.post("/api/formulas", json={"name": "v_p", "label": "Corrected", "unit": "m/s",
+                                           "expression": "v_alt * p_amb / (p_amb + 100)", "digits": 2})
+    assert r.status_code == 200, r.json()
+    assert client.put("/api/setup/roles/airspeed", json={"key": "v_p"}).status_code == 200
+    c.control.mode = "airspeed"
+    try:
+        assert client.put(f"/api/setup/scaled/{pkey}", json={**pbody, "k": 1.01}).status_code == 400
+    finally:
+        c.control.mode = "stopped"
+    assert client.put(f"/api/setup/scaled/{pkey}", json={**pbody, "k": 1.01}).status_code == 200
 
 
 def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):

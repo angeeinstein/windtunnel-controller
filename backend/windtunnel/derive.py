@@ -438,8 +438,10 @@ class Deriver:
             return seen
         seen.add(key)
         s = self.sources
+        cells = list(s["cells"].values())
         built = {"airspeed": [s["dp"], "rho"], "q": [s["dp"]], "rho": [s["temp"], s["pressure"], s["humidity"]],
-                 "tair": [s["temp"]]}.get(key, [])
+                 "tair": [s["temp"]], "p_amb": [s["pressure"]], "lift": cells, "drag": cells,
+                 "moment": cells}.get(key, [])
         more = built + ([self.scaled[key]["input"]] if key in self.scaled else []) + \
             (list(self.formulas[key].names) if key in self.formulas else [])
         for k in more:
