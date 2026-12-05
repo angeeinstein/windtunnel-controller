@@ -188,7 +188,7 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
         if n.op == "call":
             fn = str(n.value)
             us = [a[0] for a in args]
-            if all(a[1] is not None for a in args):  # of plain numbers: a plain number
+            if all(a[1] is not None and not a[0].dims for a in args):  # of plain numbers: a plain number
                 return (KNOWN["°"] if fn == "degrees" else NONE), const(FUNCTIONS[fn], *(a[1] for a in args)), True
             if fn == "sqrt":
                 return _pow(us[0], 0.5), None, clear
@@ -213,7 +213,7 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
                 return KNOWN["°"], None, True
             return NONE, None, True
         (a, av, _), (b, bv, _) = args
-        if av is not None and bv is not None:  # plain numbers: (1/2) is 0.5
+        if av is not None and bv is not None and not a.dims and not b.dims:  # plain numbers: (1/2) is 0.5
             return NONE, const(BINARY[str(n.op)], av, bv), True
         if n.op in "+-":
             # A plain number added to a value is in that value's unit (an offset: q + 1.5).
@@ -224,9 +224,9 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
             _same(a, b, "add" if n.op == "+" else "subtract")
             return a, None, clear and math.isclose(a.scale, b.scale, rel_tol=1e-9)
         if n.op == "*":
-            return _mul(a, b), None, clear
+            return _mul(a, b), const(BINARY["*"], av, bv), clear  # degrees(pi / 2) * 2 stays in °
         if n.op == "/":
-            return _mul(a, b, -1), None, clear
+            return _mul(a, b, -1), const(BINARY["/"], av, bv), clear
         if n.op == "^":
             if b.dims:
                 raise UnitError(f"a power cannot have a unit ({quantity(b)})")
