@@ -66,6 +66,8 @@ def _parse(name: str) -> Unit | None:
     except ValueError:
         return None
     dims: Dims = {}
+    if rest == "1":  # no base units: a number at a scale (p_amb / q, hPa / Pa, is "100 1")
+        return Unit.of(sc)
     for part in rest.split("·"):
         base, _, exp = part.partition("^")
         if not (base in BASES or base.startswith("[") and base.endswith("]") and len(base) > 2):
