@@ -8,7 +8,6 @@ import { chanUnit, fmt } from '../lib/format';
 import { setLive, useLive } from '../store/live';
 
 export const PRESSURE_UNITS = ['Pa', 'hPa', 'kPa', 'mbar'];
-export const SPEED_UNITS = ['m/s', 'km/h'];
 
 /** Units a scaled sensor can be scaled to (backend units.py KNOWN), most used first. */
 export const SCALED_UNITS = ['Pa', 'hPa', 'kPa', 'mbar', 'N', 'mN', 'N·m', 'N·mm', '°', '°C', 'K', '%', 'm/s', 'km/h', 'm', 'mm', 'kg', 'g', 'V', 'mV', 'A', 'mA', 'W', 'Hz', 'kg/m³'];
@@ -60,7 +59,7 @@ export function nodeOptions(channels: Record<string, ChannelMeta>, order: string
 
 /** Channels the tunnel can use for a role: any measured speed, any angle in degrees. */
 export function roleOptions(channels: Record<string, ChannelMeta>, order: string[], role: Role): ChannelMeta[] {
-  return listed(channels, order).filter((c) => measurement(c) && (role === 'airspeed' ? SPEED_UNITS.includes(c.unit) : c.unit === '°'));
+  return listed(channels, order).filter((c) => measurement(c) && (role === 'airspeed' ? c.unit === 'm/s' : c.unit === '°'));
 }
 
 /** Names in a formula as people write it (channel names and constants; functions are not

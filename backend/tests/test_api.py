@@ -1611,6 +1611,18 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert client.put("/api/setup/roles/airspeed", json={"key": "v_alt"}).status_code == 200
     assert c.control.airspeed_key() == "v_alt"
     assert client.put("/api/setup/roles/airspeed", json={"key": "q"}).status_code == 400  # Pa is not a speed
+    # A formula's composed unit means the same to the formulas that use it (Codex P2).
+    r = client.post("/api/formulas", json={"name": "v2", "label": "v²", "unit": "", "expression": "q / (0.5 * rho)", "digits": 1})
+    assert [f for f in r.json()["formulas"] if f["key"] == "v2"][0]["unit"] == "m^2·s^-2"
+    assert client.post("/api/formulas/test", json={"expression": "sqrt(v2)"}).json()["unit"] == "m/s"
+    # A speed in km/h is not taken as the controller's m/s (Codex P1): refused, and converted anyway.
+    r = client.post("/api/formulas", json={"name": "v_kmh", "label": "km/h", "unit": "km/h", "expression": "v_alt * 3.6", "digits": 1})
+    assert r.status_code == 200, r.json()
+    assert client.put("/api/setup/roles/airspeed", json={"key": "v_kmh"}).status_code == 400
+    c.deriver.roles["airspeed"] = "v_kmh"
+    c.store.add("v_kmh", [(now_us(), 36.0, 0)])
+    assert abs(c.control.airspeed_now() - 10.0) < 1e-9
+    c.deriver.roles["airspeed"] = "v_alt"
     assert client.delete("/api/formulas/v_alt").status_code == 400  # the controller uses it
 
 

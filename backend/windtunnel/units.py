@@ -54,9 +54,33 @@ PREFERRED = ["", "m/s", "Pa", "N", "N·m", "kg/m³", "m", "m²", "m³", "s", "1/
 NO_SHOW = {"°C": {"K"}, "K": {"°C"}, "": {"–", "%"}, "–": {"", "%"}, "%": {"", "–"}}
 
 
+BASES = {"kg", "m", "s", "K", "A", "deg"}
+
+
+def _parse(name: str) -> Unit | None:
+    """A unit written as name_of() writes base units (m^2·s^-2, 0.01 kg·m^-1, [rpm]^2), or None."""
+    scale, _, rest = name.partition(" ") if name[:1].isdigit() else ("1", "", name)
+    try:
+        sc = float(scale)
+    except ValueError:
+        return None
+    dims: Dims = {}
+    for part in rest.split("·"):
+        base, _, exp = part.partition("^")
+        if not (base in BASES or base.startswith("[") and base.endswith("]") and len(base) > 2):
+            return None
+        try:
+            dims[base] = dims.get(base, 0) + (float(exp) if exp else 1.0)
+        except ValueError:
+            return None
+    return Unit.of(sc, **dims)
+
+
 def unit_of(name: str) -> Unit:
-    """A unit by its name; an unknown name is a base unit of its own."""
-    return KNOWN.get(name) or Unit.of(1, **{f"[{name}]": 1})
+    """A unit by its name (a known one, or base units as name_of() writes them, so a formula's
+    unit like m^2·s^-2 means the same to the formulas that use it); an unknown name is a base
+    unit of its own."""
+    return KNOWN.get(name) or _parse(name) or Unit.of(1, **{f"[{name}]": 1})
 
 
 def name_of(u: Unit) -> str:

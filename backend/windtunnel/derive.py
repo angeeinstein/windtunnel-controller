@@ -414,6 +414,9 @@ class Deriver:
                 raise FormulaError(f"{ch.label} is in {ch.unit or 'no unit'}; {ROLE_TEXT[role]} needs a channel in {ROLE_UNIT[role]}.")
             if ch.key.endswith("_cmd"):
                 raise FormulaError(f"{ch.label} is what an output is set to, not a measurement.")
+            if role == "airspeed" and ch.unit != "m/s":
+                # its setpoints, limits and plot are in m/s (speeds are shown per System, Display)
+                raise FormulaError(f"{ch.label} is in {ch.unit}; the fan controller holds a speed in m/s.")
         if role == "airspeed" and key is None:
             raise FormulaError("The fan controller needs an airspeed.")
         self.roles[role] = key
