@@ -48,8 +48,8 @@ KNOWN: dict[str, Unit] = {
     "°C": Unit.of(1, K=1), "K": Unit.of(1, K=1), "°": Unit.of(1, deg=1),
 }
 # The name a result is given when several units fit: the first one listed here wins.
-PREFERRED = ["", "m/s", "Pa", "N", "N·m", "kg/m³", "m", "m²", "m³", "s", "1/s", "kg", "W", "V", "A", "K", "°", "%",
-             "hPa", "kPa", "mN", "N·mm", "mm", "mV", "mA", "km/h", "g/L", "g", "Hz", "mbar", "°C", "–"]
+PREFERRED = ["", "m/s", "Pa", "N", "N·m", "kg/m³", "m", "m²", "m³", "s", "1/s", "kg", "W", "V", "A", "°C", "K", "°", "%",
+             "hPa", "kPa", "mN", "N·mm", "mm", "mV", "mA", "km/h", "g/L", "g", "Hz", "mbar", "–"]
 # Shown in another unit: units with the same base units, except across an offset (°C and K).
 NO_SHOW = {"°C": {"K"}, "K": {"°C"}, "": {"–", "%"}, "–": {"", "%"}, "%": {"", "–"}}
 
@@ -147,67 +147,91 @@ def _plain(a: Unit, fn: str, want: str = "a number without a unit") -> None:
         raise UnitError(f"{fn}() takes {want}, not {quantity(a)}{hint}")
 
 
-def infer(f: Formula, units: dict[str, str]) -> str:
-    """The SI unit of a formula's result, from the units of the names it uses (`units`: name →
-    unit); "" for a plain number. Raises UnitError when the units do not fit together."""
+@dataclass(frozen=True)
+class Found:
+    """What a formula gives: `unit` the unit its values are in (None when its inputs are in units
+    of different scale, such as Pa and hPa added: the person says which); `quantity` the SI unit
+    of the quantity ("" for a plain number)."""
 
-    def go(n: Node) -> tuple[Unit, float | None]:  # (unit, value when it is a plain number)
+    unit: str | None
+    quantity: str
+
+
+def infer(f: Formula, units: dict[str, str]) -> Found:
+    """The unit of a formula's result, from the units of the names it uses (`units`: name →
+    unit). Values compute as stored, so scales go along (hPa · 2 is hPa, °C + 1 is °C). Raises
+    UnitError when the quantities do not fit together."""
+
+    def go(n: Node) -> tuple[Unit, float | None, bool]:  # (unit, value when a plain number, scale known)
         if n.op == "num":
-            return NONE, float(n.value)  # type: ignore[arg-type]
+            return NONE, float(n.value), True  # type: ignore[arg-type]
         if n.op == "name":
             name = str(n.value)
             if name in CONSTANTS:
-                return NONE, CONSTANTS[name]
-            return unit_of(units.get(name, "")), None
+                return NONE, CONSTANTS[name], True
+            return unit_of(units.get(name, "")), None, True
         args = [go(a) for a in n.args]
+        clear = all(a[2] for a in args)
         if n.op == "neg":
-            return args[0][0], None if args[0][1] is None else -args[0][1]
+            return args[0][0], None if args[0][1] is None else -args[0][1], clear
         if n.op == "call":
             fn = str(n.value)
             us = [a[0] for a in args]
-            if fn in ("sqrt",):
-                return _pow(us[0], 0.5), None
+            if fn == "sqrt":
+                return _pow(us[0], 0.5), None, clear
             if fn == "abs":
-                return us[0], None
+                return us[0], None, clear
             if fn in ("min", "max"):
                 for u in us[1:]:
                     _same(us[0], u, "compare")
-                return us[0], None
+                return us[0], None, clear and all(math.isclose(u.scale, us[0].scale) for u in us)
             if fn in ("sin", "cos", "tan", "exp", "log"):
                 _plain(us[0], fn, "radians" if fn in ("sin", "cos", "tan") else "a number without a unit")
-                return NONE, None
+                return NONE, None, True
             if fn == "atan2":
                 _same(us[0], us[1], "compare")
-                return NONE, None
+                return NONE, None, True
             if fn == "radians":
                 if us[0].dims not in ((), KNOWN["°"].dims):
                     raise UnitError(f"radians() takes an angle in degrees, not {quantity(us[0])}")
-                return NONE, None
+                return NONE, None, True
             if fn == "degrees":
                 _plain(us[0], fn, "radians")
-                return KNOWN["°"], None
-            return NONE, None
-        (a, av), (b, bv) = args
+                return KNOWN["°"], None, True
+            return NONE, None, True
+        (a, av, _), (b, bv, _) = args
         if n.op in "+-":
             # A plain number added to a value is in that value's unit (an offset: q + 1.5).
             if bv is not None and not b.dims:
-                return a, None
+                return a, None, args[0][2]
             if av is not None and not a.dims:
-                return b, None
-            return _same(a, b, "add" if n.op == "+" else "subtract"), None
+                return b, None, args[1][2]
+            _same(a, b, "add" if n.op == "+" else "subtract")
+            return a, None, clear and math.isclose(a.scale, b.scale, rel_tol=1e-9)
         if n.op == "*":
-            return _mul(a, b), None
+            return _mul(a, b), None, clear
         if n.op == "/":
-            return _mul(a, b, -1), None
+            return _mul(a, b, -1), None, clear
         if n.op == "^":
             if b.dims:
                 raise UnitError(f"a power cannot have a unit ({quantity(b)})")
             if a.dims and bv is None:
                 raise UnitError(f"{quantity(a)} can only be raised to a plain number")
-            return (_pow(a, bv) if a.dims else NONE), None
-        return NONE, None
+            return (_pow(a, bv) if a.dims else NONE), None, clear
+        return NONE, None, True
 
-    return name_of(Unit(1, go(f.tree)[0].dims))
+    u, _, clear = go(f.tree)
+    return Found(name_of(u) if clear else None, name_of(Unit(1, u.dims)))
+
+
+def units_like(unit: str) -> list[str]:
+    """The units a formula giving `unit` may be labelled with: every known unit of its quantity
+    (°C and K, % and none for a ratio), and `unit` itself."""
+    u = unit_of(unit)
+    out = [n for n in KNOWN if KNOWN[n].dims == u.dims and n != "–"]
+    if unit not in out:
+        out.insert(0, unit)
+    return sorted(out, key=lambda n: (n != unit, PREFERRED.index(n) if n in PREFERRED else 99))
 
 
 def same_quantity(a: str, b: str) -> bool:

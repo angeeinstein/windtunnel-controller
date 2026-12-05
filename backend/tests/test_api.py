@@ -1603,7 +1603,20 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert abs(c.store.value("q") - q) < 1e-6 and abs(c.store.value("airspeed") - (2 * q / c.store.value("rho")) ** 0.5) < 1e-6
     # In use: it cannot be deleted; a zero is taken from its last readings.
     assert client.delete(f"/api/setup/scaled/{key}").status_code == 400
-    assert abs(client.post(f"/api/setup/scaled/{key}/zero").json()["x0"] - 633.33) < 1e-6
+    assert abs(c.deriver.zero_scaled(key) - 633.33) < 1e-6  # the endpoint waits 2 s of still air first
+    # While the controller holds an airspeed made from it, it cannot change (review finding).
+    c.control.mode = "airspeed"
+    try:
+        assert client.post(f"/api/setup/scaled/{key}/zero").status_code == 409  # the fan is running
+        assert client.put(f"/api/setup/scaled/{key}", json={**body, "x0": 0.0}).status_code == 400
+        assert client.put("/api/setup/sources/dp", json={"key": "pitot.sdp.dp"}).status_code == 400
+    finally:
+        c.control.mode = "stopped"
+    # Its unit must still fit the pitot pressure; the controller's own setpoint is no airspeed.
+    assert "needs a channel in Pa" in client.put(f"/api/setup/scaled/{key}", json={**body, "unit": "mV"}).json()["error"]["message"]
+    assert client.put("/api/setup/roles/airspeed", json={"key": "control.setpoint"}).status_code == 400
+    # A calibration made with another pitot sensor asks to calibrate again.
+    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is True
     # A formula in m/s can be the airspeed the controller holds.
     r = client.post("/api/formulas", json={"name": "v_alt", "label": "Airspeed 2", "unit": "", "expression": "sqrt(2 * q / rho)", "digits": 2})
     assert r.status_code == 200 and r.json()["key"] == "v_alt"
@@ -1641,6 +1654,21 @@ def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):
     assert client.put("/api/channels/drag/look", json={"show_unit": "m/s"}).status_code == 400  # not a force
     assert client.put("/api/channels/drag/look", json={"name": "area"}).status_code == 400  # a constant
     assert c.db.get_setting("channel_looks")["lift"]["name"] == "L"
+    # Names have no dots (node keys do), and one taken by a channel that is offline now stays taken.
+    assert client.put("/api/channels/drag/look", json={"name": "my.drag"}).status_code == 400
+    c.store.looks["gone.s.x"] = {"name": "fy", "label": "Offline sensor"}
+    r = client.put("/api/channels/drag/look", json={"name": "fy"})
+    assert r.status_code == 400 and "Offline sensor" in r.json()["error"]["message"]
+    # Values compute as stored: a temperature formula is in °C, the typed-in pressure in hPa.
+    assert client.post("/api/formulas/test", json={"expression": "tair + 1"}).json()["unit"] == "°C"
+    assert client.post("/api/formulas/test", json={"expression": "p_amb * 2"}).json()["unit"] == "hPa"
+    mixed = client.post("/api/formulas/test", json={"expression": "q / 100 + p_amb"}).json()
+    assert mixed["unit"] is None and "hPa" in mixed["show_units"]  # the person chooses
+    assert client.post("/api/formulas", json={"name": "pm", "label": "P", "unit": "", "expression": "q / 100 + p_amb", "digits": 1}).status_code == 400
+    assert client.post("/api/formulas", json={"name": "pm", "label": "P", "unit": "hPa", "expression": "q / 100 + p_amb", "digits": 1}).status_code == 200
+    # The pitot pressure and the temperature cannot be none; a dict is no channel.
+    assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 400
+    assert client.put("/api/setup/sources/dp", json={"key": {"a": "b"}}).status_code == 400
     # A formula's unit must be the quantity it gives.
     bad = client.post("/api/formulas", json={"name": "x", "label": "X", "unit": "m/s", "expression": "L * 2", "digits": 1})
     assert bad.status_code == 400 and "gives N" in bad.json()["error"]["message"]

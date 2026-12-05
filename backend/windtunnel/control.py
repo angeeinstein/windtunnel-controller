@@ -17,7 +17,7 @@ from .channels import Channel, ChannelStore, St
 from .clock import monotonic, now_us
 from .db import Database
 from .sim.plant import FAN_MAP, Plant, interp
-from .units import factor
+from .units import factor, same_quantity
 
 log = logging.getLogger("windtunnel.control")
 
@@ -396,15 +396,19 @@ class ControlService:
         self.db.set_setting("controller", asdict(self.cfg))
         self.db.event("control.settings", values)
 
-    def _to_ms(self) -> float:
-        """The factor from the chosen airspeed channel's unit to m/s (it may be in km/h, D60)."""
+    def _to_ms(self) -> float | None:
+        """The factor from the chosen airspeed channel's unit to m/s (it may be in km/h, D60);
+        None when it is no speed at all: then there is no airspeed to control on."""
         ch = self.store.channels.get(self.airspeed_key())
-        return factor(ch.unit, "m/s") if ch is not None and ch.unit else 1.0
+        if ch is None or not same_quantity(ch.unit, "m/s"):
+            return None
+        return factor(ch.unit, "m/s")
 
     def airspeed_now(self) -> float | None:
         """The airspeed the controller holds, in m/s."""
         v = self.store.value(self.airspeed_key())
-        return v * self._to_ms() if v is not None and math.isfinite(v) else None  # never control on NaN/inf
+        k = self._to_ms()
+        return v * k if v is not None and k is not None and math.isfinite(v) else None  # never control on NaN/inf
 
     def start(self, mode: str) -> None:
         if mode not in ("manual", "airspeed"):
@@ -413,7 +417,7 @@ class ControlService:
             raise ValueError(f"{self.hold} is in progress. The fan can start when it is done.")
         if mode == "airspeed" and self.airspeed_now() is None:
             raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
-        if mode == "airspeed" and (self.store.stats(self.airspeed_key(), 2.0).mean or 0.0) * self._to_ms() < REVERSED_MS:
+        if mode == "airspeed" and (self.store.stats(self.airspeed_key(), 2.0).mean or 0.0) * (self._to_ms() or 1.0) < REVERSED_MS:
             raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
         if not self.fan.ok:
             self.fan.set(0.0)  # try to set the output up again now

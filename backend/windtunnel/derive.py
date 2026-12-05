@@ -18,7 +18,7 @@ from .db import Database
 from .formula import CONSTANTS, FUNCTIONS, Formula, FormulaError, substitute
 from .library import reference
 from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed, moment_about
-from .units import UnitError, factor, infer, same_quantity, show_units, unit_of
+from .units import Found, UnitError, factor, infer, same_quantity, show_units
 
 log = logging.getLogger("windtunnel.derive")
 
@@ -55,7 +55,7 @@ ROLE_UNIT = {"airspeed": "m/s", "aoa": "°"}
 # A measured value outside these is not used (a garbled reading; the typed-in pressure must be in
 # the same range): the typed-in pressure, or dry air, instead.
 PLAUSIBLE = {"pressure": (500.0, 1200.0), "humidity": (0.0, 100.0)}
-NAME_RE = r"[A-Za-z_][A-Za-z0-9_.]{0,63}"
+NAME_RE = r"[A-Za-z_][A-Za-z0-9_]{0,63}"  # chosen names have no dots: node keys (a.b.c) do
 SOURCE_TEXT = {"dp": "pitot pressure", "temp": "air temperature", "pressure": "ambient pressure", "humidity": "humidity",
                "cells": "force balance's cell"}
 ROLE_TEXT = {"airspeed": "the airspeed the fan controller holds", "aoa": "the measured model angle"}
@@ -139,6 +139,8 @@ class Deriver:
             self.db.set_setting("tare_needed", needed)
 
     def save_calibration(self, kind: str, data: dict) -> None:
+        # Which sensors it was made with: another one needs a calibration of its own (D60).
+        data = {**data, "made_with": self.sources["dp"] if kind == "airspeed" else dict(self.sources["cells"])}
         # One transaction: a power cut in between must not leave no active calibration.
         self.db.atomic([("UPDATE calibrations SET active=0 WHERE kind=?", (kind,)),
                         ("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))])
@@ -202,14 +204,16 @@ class Deriver:
         for n in f.names:
             if n in consts:
                 continue
-            ch = self.store.by_name(n)
-            if ch is None:
+            chs = [c for c in self.store.channels.values() if (c.name or c.key) == n]
+            if not chs:
                 raise FormulaError(f"Unknown name '{n}'")
-            mapping[n] = ch.key
+            if len(chs) > 1:
+                raise FormulaError(f"'{n}' is the name of several channels ({', '.join(c.label for c in chs)}): rename one.")
+            mapping[n] = chs[0].key
         return substitute(expression, mapping)
 
-    def unit_of(self, f: Formula) -> str:
-        """The SI unit of a stored formula's result, from its inputs' units (units.py)."""
+    def unit_of(self, f: Formula) -> Found:
+        """The unit of a stored formula's result, from its inputs' units (units.py)."""
         units = {k: c.unit for k, c in self.store.channels.items()} | CONSTANT_UNITS
         return infer(f, units)
 
@@ -218,9 +222,10 @@ class Deriver:
         for r in self.db.query("SELECT * FROM formulas ORDER BY key"):
             ch = self.store.channels.get(r["key"])
             row = {"key": r["key"], "name": ch.name or r["key"] if ch else r["key"], "unit": r["unit"],
-                   "expression": self.shown(r["expression"]), "unit_found": None, "unit_error": None}
+                   "expression": self.shown(r["expression"]), "unit_found": None, "quantity": None, "unit_error": None}
             try:
-                row["unit_found"] = self.unit_of(Formula(r["expression"]))
+                found = self.unit_of(Formula(r["expression"]))
+                row["unit_found"], row["quantity"] = found.unit, found.quantity
             except FormulaError as e:
                 row["unit_error"] = str(e)
             rows.append(row)
@@ -232,19 +237,31 @@ class Deriver:
 
     def check_name(self, name: str, key: str) -> None:
         """A channel's name is what formulas use: it must not hide a constant, a function or
-        another channel, or calculations would silently use the wrong value."""
-        if not re.fullmatch(NAME_RE, name):
-            raise FormulaError("A key starts with a letter and uses only letters, digits, _ and . (at most 64).")
+        another channel (also one whose node is offline now, or one that only has recordings),
+        or calculations would silently use the wrong value. A channel keeps its key as name."""
+        if not (re.fullmatch(NAME_RE, name) or name == key and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,199}", name)):
+            raise FormulaError("A name for formulas starts with a letter and uses only letters, digits and _ (at most 64).")
         if name in self.constant_env() or name in CONSTANTS:
-            raise FormulaError(f"'{name}' is a model constant. Choose another key.")
+            raise FormulaError(f"'{name}' is a model constant. Choose another name.")
         if name in FUNCTIONS:
-            raise FormulaError(f"'{name}' is a function. Choose another key.")
-        other = self.store.by_name(name)
-        if other is not None and other.key != key:
-            raise FormulaError(f"'{name}' is already the key of {other.label}. Choose another one.")
+            raise FormulaError(f"'{name}' is a function. Choose another name.")
+        if other := self._name_taken(name, key):
+            raise FormulaError(f"'{name}' is already the name of {other}. Choose another one.")
 
-    def check_formula(self, key: str | None, expression: str) -> tuple[Formula, str]:
-        """The formula as stored (channel keys) and the SI unit of its result."""
+    def _name_taken(self, name: str, key: str) -> str | None:
+        """Which other channel has `name` (as its name, or as its key while it keeps it)."""
+        for k, c in self.store.channels.items():
+            if k != key and (c.name or k) == name:
+                return c.label
+        for k, look in self.store.looks.items():
+            if k != key and look.get("name") == name:
+                return look.get("label") or k
+        if name != key and self.db.query("SELECT 1 FROM channels WHERE key=?", (name,)):
+            return f"the channel {name} (recorded)"
+        return None
+
+    def check_formula(self, key: str | None, expression: str) -> tuple[Formula, Found]:
+        """The formula as stored (channel keys) and the unit of its result."""
         f = Formula(self.to_keys(expression))
         if key is not None and key in f.names:
             raise FormulaError("A formula cannot use itself")
@@ -277,11 +294,17 @@ class Deriver:
         if key is None or key not in self.formulas and not self.db.query("SELECT 1 FROM formulas WHERE key=?", (key,)):
             key = self._free_key(name)
         self.check_name(name, key)
+        self._not_while_holding(key)
         f, found = self.check_formula(key, expression)
-        unit = unit or found
-        if not same_quantity(unit, found):
-            raise UnitError(f"The formula gives {found or 'a number without a unit'}, not {unit or 'a number without a unit'}.")
+        if not unit:
+            if found.unit is None:
+                raise UnitError(f"Choose the unit: its inputs are in units of different scale ({found.quantity}).")
+            unit = found.unit
+        if not same_quantity(unit, found.quantity):
+            raise UnitError(f"The formula gives {found.quantity or 'a number without a unit'}, not {unit or 'a number without a unit'}.")
         self._check_recorded_unit(key, unit)
+        if key in self.formulas:
+            self._check_dependents(key, unit)
         self.db.execute("INSERT INTO formulas(key,unit,expression) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE "
                         "SET unit=excluded.unit, expression=excluded.expression", (key, unit, f.src))
         self._remember_look(key, {"label": label, "name": name, "digits": digits})
@@ -322,16 +345,23 @@ class Deriver:
             key = self._free_key(name)
         self.check_name(name, key)
         self._check_recorded_unit(key, unit)
+        if key in self.scaled:
+            self._not_while_holding(key)
+            self._check_dependents(key, unit)
+        renamed = (self.store.channels[key].name or key) != name if key in self.store.channels else False
         self.scaled[key] = {"input": input_key, "x0": x0, "k": k, "unit": unit}
         self.db.set_setting("scaled", self.scaled)
         self._remember_look(key, {"label": label, "name": name, "digits": digits})
         self.db.event("scaled.changed", {"key": key, **self.scaled[key]})
         self._define_scaled()
+        if renamed:
+            self._load_formulas()  # their descriptions show the new name
         return key
 
     def delete_scaled(self, key: str) -> None:
         if key not in self.scaled:
             raise FormulaError(f"There is no scaled sensor {key}.")
+        self._not_while_holding(key)
         self._check_unused(key)
         del self.scaled[key]
         self.db.set_setting("scaled", self.scaled)
@@ -342,6 +372,7 @@ class Deriver:
         sc = self.scaled.get(key)
         if sc is None:
             raise FormulaError(f"There is no scaled sensor {key}.")
+        self._not_while_holding(key)
         st = self.store.stats(sc["input"], seconds)
         if not st.n or st.mean is None:
             raise FormulaError("Its sensor sent no readings in the last seconds.")
@@ -373,11 +404,102 @@ class Deriver:
         if "name" in values:
             self._load_formulas()  # their descriptions show the new name
 
+    def recalibrate(self) -> dict[str, bool]:
+        """Whether a calibration was made with other sensors than the ones chosen now."""
+        air = self.air_cal.made_with or SOURCES["dp"]
+        bal = (self.bal_cal.made_with or SOURCES["cells"]) if self.bal_cal else None
+        return {"airspeed": air != self.sources["dp"], "balance": bal is not None and bal != self.sources["cells"]}
+
     def setup_dict(self) -> dict[str, Any]:
-        return {"sources": self.sources, "roles": self.roles, "scaled": self.scaled}
+        return {"sources": self.sources, "roles": self.roles, "scaled": self.scaled, "recalibrate": self.recalibrate()}
+
+    # The fan controller holds an airspeed (set by the app): what it is made from cannot change then.
+    holding_airspeed: Any = staticmethod(lambda: False)
+
+    def _made_from(self, key: str, seen: set[str] | None = None) -> set[str]:
+        """Every channel `key` is made from, itself included."""
+        seen = set() if seen is None else seen
+        if key in seen:
+            return seen
+        seen.add(key)
+        s = self.sources
+        built = {"airspeed": [s["dp"], "rho"], "q": [s["dp"]], "rho": [s["temp"], s["pressure"], s["humidity"]],
+                 "tair": [s["temp"]]}.get(key, [])
+        more = built + ([self.scaled[key]["input"]] if key in self.scaled else []) + \
+            (list(self.formulas[key].names) if key in self.formulas else [])
+        for k in more:
+            if k:
+                self._made_from(k, seen)
+        return seen
+
+    def _not_while_holding(self, *keys: str | None, what: str = "") -> None:
+        """Refuses to change what the held airspeed is made from while the controller holds it."""
+        if not self.holding_airspeed():
+            return
+        path = self._made_from(self.roles["airspeed"] or "airspeed")
+        if what or any(k and k in path for k in keys):
+            raise FormulaError("The fan controller holds an airspeed made from this. Stop the fan or switch to fan "
+                               "power first.")
+
+    def _source_problem(self, what: str, key: Any, unit: str | None = None) -> str | None:
+        """Why `key` cannot feed `what` (with `unit` in place of its own), or None."""
+        if what not in SOURCE_UNIT:
+            return f"Unknown input {what}."
+        if key is None:
+            return None if what in ("pressure", "humidity") else f"The {SOURCE_TEXT[what]} needs a channel."
+        if not isinstance(key, str):
+            return f"The {SOURCE_TEXT[what]} takes one channel."
+        ch = self.store.channels.get(key)
+        if ch is None or ch.kind not in ("node", "scaled"):
+            return f"{key} is not a sensor channel (of a node, or scaled)."
+        u = ch.unit if unit is None else unit
+        ok = u == "°C" if what == "temp" else same_quantity(u, SOURCE_UNIT[what])
+        return None if ok else (f"{ch.label} is in {u or 'no unit'}; the {SOURCE_TEXT[what]} needs a channel in "
+                                f"{SOURCE_UNIT[what]}{' or a unit like it' if what != 'temp' else ''}.")
+
+    def _role_problem(self, role: str, key: str | None, unit: str | None = None) -> str | None:
+        if key is None:
+            return "The fan controller needs an airspeed." if role == "airspeed" else None
+        ch = self.store.channels.get(key)
+        if ch is None:
+            return f"There is no channel {key}."
+        if ch.kind not in ("node", "scaled", "derived", "formula") or ch.key.endswith("_cmd"):
+            return f"{ch.label} is set by the tunnel, not measured."
+        u = ch.unit if unit is None else unit
+        if role == "airspeed" and u != "m/s":
+            # its setpoints, limits and plot are in m/s (speeds are shown per System, Display)
+            return f"{ch.label} is in {u or 'no unit'}; the fan controller holds a speed in m/s."
+        if not same_quantity(u, ROLE_UNIT[role]):
+            return f"{ch.label} is in {u or 'no unit'}; {ROLE_TEXT[role]} needs a channel in {ROLE_UNIT[role]}."
+        return None
+
+    def _check_dependents(self, key: str, unit: str) -> None:
+        """A channel whose unit changes must still fit where it is used: as a source, a use of
+        the tunnel, or in a formula (whose unit it changes)."""
+        for what, k in self.sources.items():
+            if what in SOURCE_UNIT and k == key and (p := self._source_problem(what, key, unit)):
+                raise FormulaError(p)
+        for role, k in self.roles.items():
+            if k == key and (p := self._role_problem(role, key, unit)):
+                raise FormulaError(p)
+        units = {k: c.unit for k, c in self.store.channels.items()} | CONSTANT_UNITS | {key: unit}
+        for k, f in self.formulas.items():
+            if k != key and key in f.names:
+                try:
+                    q = infer(f, units).quantity
+                except FormulaError as e:
+                    raise FormulaError(f"The formula {self._label(k)} would no longer work: {e}.") from e
+                if not same_quantity(q, self.store.channels[k].unit if k in self.store.channels else q):
+                    raise FormulaError(f"The formula {self._label(k)} would no longer give its unit.")
+
+    def _label(self, key: str) -> str:
+        return self.store.channels[key].label if key in self.store.channels else key
 
     def set_source(self, what: str, key: Any) -> None:
         """Which channel feeds a built-in value (SOURCES)."""
+        if what in ("dp", "temp", "pressure", "humidity"):
+            self._not_while_holding(self.sources.get(what), what=what if "airspeed" in self._made_from(
+                self.roles["airspeed"] or "airspeed") else "")
         if what == "cells":
             if not isinstance(key, dict) or set(key) != set(SOURCES["cells"]):
                 raise FormulaError("The balance takes the cells lift_front, lift_rear and drag.")
@@ -387,17 +509,8 @@ class Deriver:
                     raise FormulaError(f"{k} is not a channel of a node.")
             if len(set(key.values())) != len(key):
                 raise FormulaError("Each cell needs a channel of its own.")
-        elif what in SOURCE_UNIT:
-            if key is not None:
-                ch = self.store.channels.get(key)
-                if ch is None or ch.kind not in ("node", "scaled"):
-                    raise FormulaError(f"{key} is not a sensor channel (of a node, or scaled).")
-                ok = ch.unit == "°C" if what == "temp" else same_quantity(ch.unit, SOURCE_UNIT[what])
-                if not ok:
-                    raise FormulaError(f"{ch.label} is in {ch.unit or 'no unit'}; the {SOURCE_TEXT[what]} needs a channel "
-                                       f"in {SOURCE_UNIT[what]}{' or a unit like it' if what != 'temp' else ''}.")
-        else:
-            raise FormulaError(f"Unknown input {what}.")
+        elif problem := self._source_problem(what, key):
+            raise FormulaError(problem)
         self.sources[what] = key
         self.db.set_setting("sources", self.sources)
         self.db.event("source.changed", {"what": what, "key": key})
@@ -406,19 +519,10 @@ class Deriver:
         """Which channel the tunnel uses as `role` (ROLES)."""
         if role not in ROLES:
             raise FormulaError(f"Unknown use {role}.")
-        if key is not None:
-            ch = self.store.channels.get(key)
-            if ch is None:
-                raise FormulaError(f"There is no channel {key}.")
-            if not same_quantity(ch.unit, ROLE_UNIT[role]) or unit_of(ch.unit).dims != unit_of(ROLE_UNIT[role]).dims:
-                raise FormulaError(f"{ch.label} is in {ch.unit or 'no unit'}; {ROLE_TEXT[role]} needs a channel in {ROLE_UNIT[role]}.")
-            if ch.key.endswith("_cmd"):
-                raise FormulaError(f"{ch.label} is what an output is set to, not a measurement.")
-            if role == "airspeed" and ch.unit != "m/s":
-                # its setpoints, limits and plot are in m/s (speeds are shown per System, Display)
-                raise FormulaError(f"{ch.label} is in {ch.unit}; the fan controller holds a speed in m/s.")
-        if role == "airspeed" and key is None:
-            raise FormulaError("The fan controller needs an airspeed.")
+        if role == "airspeed":
+            self._not_while_holding(what="airspeed")
+        if problem := self._role_problem(role, key):
+            raise FormulaError(problem)
         self.roles[role] = key
         self.db.set_setting("roles", self.roles)
         self.db.event("role.changed", {"role": role, "key": key})
@@ -435,7 +539,7 @@ class Deriver:
         s = self.store.current(key) if key else None
         if s is None or s[1] is None:
             return None
-        v = float(s[1]) * (factor(self.store.channels[key].unit, "hPa") if what == "pressure" else 1.0)
+        v = float(s[1]) * factor(self.store.channels[key].unit, "hPa" if what == "pressure" else "%")
         lo, hi = PLAUSIBLE.get(what, (-math.inf, math.inf))
         return v if lo <= v <= hi else None
 

@@ -33,7 +33,7 @@ from .nodes import NodeError, chip_name
 from .outputs import OutputError
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
-from .units import factor, show_units
+from .units import factor, units_like
 
 if TYPE_CHECKING:
     from .app import Core
@@ -492,18 +492,20 @@ class FormulaTest(Body):
 async def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
     """The value the formula (written with channel names) gives now, and the unit it gives (D60)."""
     try:
-        f, unit = c.deriver.check_formula(body.key, body.expression)
+        f, found = c.deriver.check_formula(body.key, body.expression)
     except FormulaError as e:
         return {"ok": False, "error": str(e)}
+    # unit None: its inputs are in units of different scale, the person chooses one of `units`
+    unit, units = found.unit, units_like(found.unit if found.unit is not None else found.quantity)
     env = dict(c.deriver.constant_env())
     for n in f.names:
         env.setdefault(n, c.store.value(n))  # type: ignore[arg-type]
     # Like the saved formulas: values of the flow or the forces are given only with flow.
     q = c.store.value("q")
     if FLOW_NAMES & set(f.names) and q is not None and q < Q_MIN_PA:
-        return {"ok": True, "value": None, "unit": unit, "show_units": show_units(unit),
+        return {"ok": True, "value": None, "unit": unit, "quantity": found.quantity, "show_units": units,
                 "note": f"No value without flow: it is given once q is above {Q_MIN_PA:g} Pa."}
-    return {"ok": True, "value": f.evaluate(env), "unit": unit, "show_units": show_units(unit)}
+    return {"ok": True, "value": f.evaluate(env), "unit": unit, "quantity": found.quantity, "show_units": units}
 
 
 class FormulaBody(Body):
@@ -974,9 +976,13 @@ def delete_scaled(key: str, c: Core = Depends(core)) -> dict:
     return _setup_changed(c)
 
 
-@router.post("/setup/scaled/{key}/zero")
-def zero_scaled(key: str, c: Core = Depends(core)) -> dict:
-    """Takes the scaled sensor's zero from its input's last 2 s (no PIN, like zeroing the airspeed)."""
+@router.post("/setup/scaled/{key}/zero", dependencies=ADMIN)
+async def zero_scaled(key: str, c: Core = Depends(core)) -> dict:
+    """Takes the scaled sensor's zero from its input's last 2 s, in still air with the fan off:
+    zeroed in flow, a pressure sensor would read the flow away (and the controller chase it)."""
+    if key not in c.deriver.scaled:
+        raise fail(404, "not_found", f"There is no scaled sensor {key}.")
+    await _still_air_window(c, f"Zeroing {c.store.channels[key].label if key in c.store.channels else key}")
     try:
         x0 = c.deriver.zero_scaled(key)
     except FormulaError as e:
