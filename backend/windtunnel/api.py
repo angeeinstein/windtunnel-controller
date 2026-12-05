@@ -663,7 +663,7 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
         mean, sd, n = _pitot_stats(c, body.seconds)
         if not n:
             raise fail(409, "no_data", "No data from the sensor")
-        return {"mean": mean, "sd": sd, "n": n}
+        return {"mean": mean, "sd": sd, "n": n, "sensors": c.deriver.sensors("airspeed")}
     # The balance in still air: the fan is held off while the cells are averaged.
     what = "Calibrating the balance"
     _require_still(c)
@@ -683,7 +683,14 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
         if c.plant is not None:
             c.plant.test_load = None
     return {"raw": {k: m["mean"] for k, m in cells.items()}, "sd": {k: m["sd"] for k, m in cells.items()},
-            "n": min(int(m["n"]) for m in cells.values())}
+            "n": min(int(m["n"]) for m in cells.values()), "sensors": c.deriver.sensors("balance")}
+
+
+def _same_sensors(c: Core, kind: str, sensors: str) -> None:
+    """Refuses a fit to points captured with other sensors than the ones chosen now (D60)."""
+    if sensors != c.deriver.sensors(kind):
+        raise fail(409, "sensors_changed", "The sensors were changed after the points were captured. "
+                   "Start the calibration again.")
 
 
 class BalancePoint(Body):
@@ -698,10 +705,12 @@ class BalanceCalibrationBody(Body):
     points: list[BalancePoint] = Field(min_length=1, max_length=100)
     note: str = Field("", max_length=500)
     save: bool = False  # False: only fit, to show the result before it is saved
+    sensors: str = Field(min_length=1, max_length=1000)  # as the first capture reported them
 
 
 @router.post("/calibrations/balance", dependencies=ADMIN)
 async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depends(core)) -> dict:
+    _same_sensors(c, "balance", body.sensors)
     inputs = list(c.deriver.sources["cells"])
     points = [p.model_dump() for p in body.points]
     if set(body.zero) != set(inputs) or any(set(p["raw"]) != set(inputs) for p in points):
@@ -727,12 +736,14 @@ class CalibrationBody(Body):
     reference: str = Field("", max_length=200)
     tubing: str = Field("", max_length=200)
     note: str = Field("", max_length=500)
+    sensors: str = Field(min_length=1, max_length=1000)  # as the first capture reported them
 
 
 @router.post("/calibrations", dependencies=ADMIN)
 async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> dict:
     """The airspeed calibration from captured points (the balance has its own: /calibrations/balance)."""
     from dataclasses import asdict
+    _same_sensors(c, "airspeed", body.sensors)
     pts = [(s - c.deriver.air_cal.zero_offset, p) for s, p in body.points]
     try:
         coeffs = fit_polynomial(pts, degree=2, through_origin=True)

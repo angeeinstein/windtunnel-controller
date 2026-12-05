@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from fractions import Fraction
 
 from .formula import BINARY, CONSTANTS, FUNCTIONS, Formula, FormulaError, Node
 
@@ -29,7 +30,9 @@ class Unit:
 
     @staticmethod
     def of(scale: float, **dims: float) -> Unit:
-        return Unit(scale, tuple(sorted((k, v) for k, v in dims.items() if v)))
+        # Powers as exact small fractions: q ^ (1/3) cubed is Pa again, not kg^0.999999….
+        exact = {k: float(Fraction(v).limit_denominator(1000)) for k, v in dims.items()}
+        return Unit(scale, tuple(sorted((k, v) for k, v in exact.items() if v)))
 
     def d(self) -> Dims:
         return dict(self.dims)
@@ -73,8 +76,8 @@ def _parse(name: str) -> Unit | None:
         if not (base in BASES or base.startswith("[") and base.endswith("]") and len(base) > 2):
             return None
         try:
-            dims[base] = dims.get(base, 0) + (float(exp) if exp else 1.0)
-        except ValueError:
+            dims[base] = dims.get(base, 0) + (float(Fraction(exp)) if exp else 1.0)
+        except (ValueError, ZeroDivisionError):
             return None
     return Unit.of(sc, **dims)
 
@@ -94,7 +97,7 @@ def name_of(u: Unit) -> str:
             return n
     if len(u.dims) == 1 and u.dims[0][0].startswith("[") and u.dims[0][1] == 1 and math.isclose(u.scale, 1):
         return u.dims[0][0][1:-1]  # an unknown unit stays itself
-    base = "·".join(f"{b}{'' if e == 1 else '^' + format(e, 'g')}" for b, e in u.dims) or "1"
+    base = "·".join(f"{b}{'' if e == 1 else '^' + str(Fraction(e).limit_denominator(1000))}" for b, e in u.dims) or "1"
     return base if math.isclose(u.scale, 1) else f"{format(u.scale, 'g')} {base}"
 
 

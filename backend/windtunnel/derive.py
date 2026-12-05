@@ -420,6 +420,11 @@ class Deriver:
         return {"airspeed": air != self._sensor(self.sources["dp"]),
                 "balance": bal is not None and bal != self.sources["cells"]}
 
+    def sensors(self, kind: str) -> str:
+        """The sensors a calibration of `kind` is made with now: a capture reports it, and a fit is
+        refused when they changed before it was saved (its points are of the earlier ones)."""
+        return self._sensor(self.sources["dp"]) if kind == "airspeed" else json.dumps(self.sources["cells"], sort_keys=True)
+
     def _sensor(self, key: str) -> str:
         """What a calibration remembers of a channel: its key, and for a scaled sensor also its
         input and scaling (the calibration's points are its readings: another input, zero or

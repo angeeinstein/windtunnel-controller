@@ -698,19 +698,23 @@ function fanAt(u: number): void {
   })();
 }
 
+/** Captures pitot readings; `sensors` is the pitot sensor the first one was read from (the Pi
+    refuses a curve when it was changed before saving). */
 function useCapture() {
   const [busy, setBusy] = useState(false);
+  const [sensors, setSensors] = useState<string | null>(null);
   const capture = (then: (mean: number) => void) =>
     adminAction(async () => {
       setBusy(true);
       try {
         const r = await api.post('/api/calibration/capture', { body: { kind: 'airspeed', seconds: 5 } });
+        setSensors((s) => s ?? r.sensors);
         if (r.mean !== undefined) then(r.mean);
       } finally {
         setBusy(false);
       }
     }, 'Capturing calibration points needs the admin PIN.');
-  return { busy, capture };
+  return { busy, capture, sensors };
 }
 
 function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: CalibrationsResponse; onSaved: () => void }) {
@@ -719,7 +723,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
   const [tubing, setTubing] = useState(cal.airspeed.tubing);
   const output = useLive((s) => s.control?.output ?? 0);
   const program = useLive((s) => s.sequence?.name ?? null);
-  const { busy, capture } = useCapture();
+  const { busy, capture, sensors } = useCapture();
   const z = cal.airspeed.zero_offset;
   const fit = pts.length >= 3 ? fitQuad(pts.map(([s, p]) => [s - z, p])) : null;
   const maxRes = fit ? Math.max(...pts.map(([s, p]) => Math.abs(p - (fit[0] * (s - z) + fit[1] * (s - z) ** 2)))) : null;
@@ -729,7 +733,9 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
       return;
     }
     adminAction(async () => {
-      const r = await api.post('/api/calibrations', { body: { kind: 'airspeed', points: pts, reference, tubing, note: 'Calibrated in the UI' } });
+      const r = await api.post('/api/calibrations', {
+        body: { kind: 'airspeed', points: pts, reference, tubing, note: 'Calibrated in the UI', sensors: sensors ?? '' },
+      });
       close();
       onSaved();
       const res = r.residuals ?? [];
@@ -984,6 +990,8 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
   const [dist, setDist] = useState<number | null>(null);
   const [pullGrams, setPullGrams] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  // The cells the first capture was read from: the Pi refuses a fit when they were changed since.
+  const [sensors, setSensors] = useState<string | null>(null);
   // The fit with the points it was made from: shown only while those are still the points.
   const [fitOf, setFitOf] = useState<{ points: BalancePoint[]; fit: BalanceFit } | null>(null);
   const fit = fitOf && fitOf.points === points ? fitOf.fit : null;
@@ -1002,6 +1010,7 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
       setBusy(true);
       try {
         const r = await api.post('/api/calibration/capture', { body: { kind: 'balance', seconds: 5, load: load ?? { kind: 'none' } } });
+        setSensors((s) => s ?? r.sensors);
         if (r.raw) then(r.raw);
       } finally {
         setBusy(false);
@@ -1019,7 +1028,7 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
     setFitErr('');
     adminAction(async () => {
       try {
-        const f = await api.post('/api/calibrations/balance', { body: { zero, points: pts } });
+        const f = await api.post('/api/calibrations/balance', { body: { zero, points: pts, sensors: sensors ?? '' } });
         setFitOf({ points: pts, fit: f });
       } catch (e) {
         if (e instanceof ApiError && e.code === 'admin_required') throw e;
@@ -1038,7 +1047,7 @@ function BalanceWizard({ close, cal, onSaved }: { close: Close; cal: Calibration
 
   const save = () =>
     adminAction(async () => {
-      await api.post('/api/calibrations/balance', { body: { zero: zero!, points, save: true, note: M ? `with ${modelTitle(M)}` : '' } });
+      await api.post('/api/calibrations/balance', { body: { zero: zero!, points, save: true, note: M ? `with ${modelTitle(M)}` : '', sensors: sensors ?? '' } });
       close();
       onSaved();
       toast('Balance calibration saved');

@@ -514,7 +514,8 @@ def test_balance_calibration_from_known_loads(client):
 
     pts = [{"raw": counts(k, g, x), "kind": k, "grams": g, "position_mm": x}
            for k, g, x in (("mass", 500, -30), ("mass", 700, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0))]
-    body = {"zero": plant.cells_offset, "points": pts}
+    sensors = client.app.state.core.deriver.sensors("balance")  # as a capture reports them
+    body = {"zero": plant.cells_offset, "points": pts, "sensors": sensors}
     assert client.post("/api/calibrations/balance", json=body).status_code == 403  # needs the PIN
     client.post("/api/auth/unlock", json={"pin": "1234"})
     before = client.get("/api/calibrations").json()["balance"]
@@ -526,6 +527,9 @@ def test_balance_calibration_from_known_loads(client):
     assert saved["matrix"] == r.json()["matrix"] and saved["method"] == "5 known loads, test"
     r = client.post("/api/calibrations/balance", json={**body, "points": [p for p in pts if p["kind"] == "mass"]})
     assert r.status_code == 400 and "Pull on the string" in r.json()["error"]["message"]
+    # Points captured with other cells than the ones chosen now are not fitted (Codex P2).
+    r = client.post("/api/calibrations/balance", json={**body, "sensors": '{"drag": "x"}'})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "sensors_changed"
 
 
 def test_model_library_sets_the_model(client):
@@ -1658,6 +1662,11 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert t("pq * 2")["unit"] == "100 1"
     assert t("(p_amb / q) ^ 0.5")["unit"] == t("sqrt(p_amb / q)")["unit"] == "10 1"  # (Codex P2)
     assert t("(p_amb / q) ^ 2")["unit"] == "10000 1" and t("(p_amb / q) ^ (q / q)")["unit"] is None
+    # Fractional powers stay exact through a saved formula (Codex P2).
+    r = client.post("/api/formulas", json={"name": "qroot", "label": "qroot", "unit": None, "expression": "q ^ (1/3)", "digits": 1})
+    assert r.status_code == 200, r.json()
+    assert [f for f in r.json()["formulas"] if f["key"] == "qroot"][0]["unit"] == "kg^1/3·m^-1/3·s^-2/3"
+    assert t("qroot ^ 3")["unit"] == "Pa"
     # A long worked-out unit can be saved as it is sent by the editor (Codex P2).
     long_unit = t("q * rho * tap.ads.mv")["unit"]
     assert len(long_unit) > 20
@@ -1726,6 +1735,14 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     finally:
         c.control.mode = "stopped"
     assert client.put(f"/api/setup/scaled/{pkey}", json={**pbody, "k": 1.01}).status_code == 200
+    # An airspeed curve is fitted only to points of the pitot sensor chosen now (Codex P2).
+    z = c.deriver.air_cal.zero_offset
+    pts = [[z + x, x * 10] for x in (10, 20, 30)]
+    r = client.post("/api/calibrations", json={"kind": "airspeed", "points": pts, "sensors": "pitot.sdp.dp"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "sensors_changed"
+    r = client.post("/api/calibrations", json={"kind": "airspeed", "points": pts, "sensors": c.deriver.sensors("airspeed")})
+    assert r.status_code == 200, r.json()
+    assert client.get("/api/setup").json()["recalibrate"]["airspeed"] is False
 
 
 def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):

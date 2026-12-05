@@ -53,7 +53,7 @@ interface ResponseMap {
   'post /api/calibrations/balance': M.BalanceFit;
   'post /api/calibration/zero-airspeed': { zero_offset: number };
   'post /api/calibration/tare-balance': { zero: Record<string, number> };
-  'post /api/calibration/capture': { mean?: number; sd?: number | Record<string, number>; n: number; raw?: Record<string, number> };
+  'post /api/calibration/capture': { mean?: number; sd?: number | Record<string, number>; n: number; raw?: Record<string, number>; sensors: string };
   'get /api/models': M.ModelsResponse;
   'post /api/models': M.ModelsResponse;
   'put /api/models/{model_id}': M.ModelsResponse;

@@ -1579,6 +1579,8 @@ export interface components {
              * @default false
              */
             save?: boolean;
+            /** Sensors */
+            sensors: string;
         };
         /** BalancePoint */
         BalancePoint: {
@@ -1636,6 +1638,8 @@ export interface components {
              * @default
              */
             note?: string;
+            /** Sensors */
+            sensors: string;
         };
         /** CaptureBody */
         CaptureBody: {
