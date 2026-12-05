@@ -45,6 +45,7 @@ are identified by their device ID ([node-protocol](node-protocol.md#identity)).
 
 | Endpoint | Purpose |
 |---|---|
+| `http://<server>/api/nodes/probe` | Whether this is a wind tunnel server, asked before connecting |
 | `ws://<server>/api/nodes/ws` | The persistent node link ([node-protocol](node-protocol.md)) |
 | `http://<server>/firmware/<file>` | OTA images for nodes (read-only static files with a manifest) |
 | `udp://<server>:123` | NTP/SNTP time |
@@ -54,6 +55,13 @@ How a node finds `<server>`, in this order:
 1. the host configured in its provisioning data (default `10.42.0.1`);
 2. the **DHCP gateway** address of its WiFi connection;
 3. the mDNS name `windtunnel.local`.
+
+Before it opens its WebSocket to a candidate, the node asks `GET http://<candidate>/api/nodes/probe`
+with a plain request that follows no redirect, and goes on only when the answer is
+`{"service":"windtunnel",…}`. A router on the gateway address often answers port 80 with a redirect
+to its login page, and the WebSocket client follows redirects without closing the connection it
+leaves; ten of them took all of a node's sockets (firmware 1.0.8), and it could not reach the Pi
+again until it was reset. Should a node still run out of sockets, it restarts by itself.
 
 ## Time
 

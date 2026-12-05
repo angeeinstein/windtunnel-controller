@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -12,7 +13,9 @@
 #include "commands.hpp"
 #include "config_service.hpp"
 #include "device.hpp"
+#include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
@@ -103,6 +106,9 @@ std::atomic<bool> g_adopted{false};
 std::atomic<bool> g_reconnect{false};
 std::atomic<int64_t> g_last_rx{0};
 std::atomic<int64_t> g_staged_deadline{0};  // mono us, 0 = no staged credentials pending
+// Set when a socket could not be created because none is free (ENFILE): the node
+// cannot reach the server any more and restarts (link task).
+std::atomic<bool> g_out_of_sockets{false};
 MessageAssembler g_rx(kMaxRx);              // WebSocket task only
 
 // ---- receive ----------------------------------------------------------------
@@ -144,9 +150,12 @@ void on_ws_event(void* arg, esp_event_base_t, int32_t id, void* event_data) {
       g_last_rx = clock::mono_us();
       xEventGroupSetBits(g_events, kConnected);
       break;
+    case WEBSOCKET_EVENT_ERROR:
+      if (d && d->error_handle.esp_transport_sock_errno == ENFILE) g_out_of_sockets = true;
+      xEventGroupSetBits(g_events, kDisconnected);
+      break;
     case WEBSOCKET_EVENT_DISCONNECTED:
     case WEBSOCKET_EVENT_CLOSED:
-    case WEBSOCKET_EVENT_ERROR:
       xEventGroupSetBits(g_events, kDisconnected);
       break;
     case WEBSOCKET_EVENT_DATA: {
@@ -295,11 +304,58 @@ void close_connection(const char* why) {
   }
 }
 
+enum class Probe { Server, NotServer, NoSockets };
+
+// Asks host:port with one plain request that follows no redirect whether it is a
+// wind tunnel server, before the WebSocket client is let near it. The client
+// follows redirects without closing the connection it leaves: a router whose
+// port 80 redirects to its login page (the gateway is a candidate) took one
+// socket per redirect, until the node had none left and could not reach the
+// server any more (1.0.8).
+Probe probe(const Server& srv) {
+  char url[128];
+  std::snprintf(url, sizeof url, "http://%s:%d/api/nodes/probe", srv.host.c_str(), srv.port);
+  esp_http_client_config_t cfg = {};
+  cfg.url = url;
+  cfg.timeout_ms = 3000;
+  cfg.disable_auto_redirect = true;
+  cfg.keep_alive_enable = false;
+  cfg.buffer_size = 512;
+  cfg.user_agent = "wt-node";
+  esp_http_client_handle_t h = esp_http_client_init(&cfg);
+  if (!h) return Probe::NotServer;
+  Probe r = Probe::NotServer;
+  if (esp_http_client_open(h, 0) == ESP_OK) {
+    esp_http_client_fetch_headers(h);
+    if (esp_http_client_get_status_code(h) == 200) {
+      char body[96] = {};
+      int n = esp_http_client_read_response(h, body, sizeof body - 1);
+      if (n > 0 && std::strstr(body, "\"service\":\"windtunnel\"")) r = Probe::Server;
+    }
+  } else if (esp_http_client_get_errno(h) == ENFILE) {
+    r = Probe::NoSockets;
+  }
+  esp_http_client_close(h);
+  esp_http_client_cleanup(h);
+  return r;
+}
+
 // Returns true when a session (welcome) was reached.
 bool run_connection(const Server& srv) {
   char uri[128];
   std::snprintf(uri, sizeof uri, "ws://%s:%d/api/nodes/ws", srv.host.c_str(), srv.port);
   ESP_LOGI(TAG, "connecting to %s", uri);
+  switch (probe(srv)) {
+    case Probe::Server:
+      break;
+    case Probe::NoSockets:
+      g_out_of_sockets = true;
+      return false;
+    case Probe::NotServer:
+      ESP_LOGW(TAG, "cannot connect to %s:%d: no wind tunnel server answers there", srv.host.c_str(), srv.port);
+      return false;
+  }
+  g_link_watch->feed();
 
   esp_websocket_client_config_t cfg = {};
   cfg.uri = uri;
@@ -412,6 +468,14 @@ void link_task(void*) {
       continue;
     }
     bool ok = run_connection(srv);
+    if (g_out_of_sockets) {
+      // Nothing can be reached without a socket, and lost ones do not come back
+      // (a library that leaks them): a restart frees them all. The actuators are
+      // in their link-down failsafe already.
+      ESP_LOGE(TAG, "no network socket left: restarting the node");
+      vTaskDelay(pdMS_TO_TICKS(200));
+      esp_restart();
+    }
     if (ok) {
       failures = 0;
       index = 0;
