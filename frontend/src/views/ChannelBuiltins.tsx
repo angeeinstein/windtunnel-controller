@@ -2,7 +2,6 @@
    density (rho and tair) and the Force balance (lift, drag, moment); the view of a node's or the
    fan controller's channel; and the choice of a new channel's kind. Zero and calibration stay on
    the Calibration screen. */
-import { useState } from 'react';
 import { api } from '../api/client';
 import type { CalibrationsResponse, Constants } from '../api/models';
 import { fmt } from '../lib/format';
@@ -13,7 +12,7 @@ import { adminAction, keypad } from '../ui/dialogs';
 import { toast, useDismiss, type Close } from '../ui/overlay-store';
 import { ChannelSelect, LiveVal, LockNote, LookSection, Rail, SetupFooter, SetupModal, Stage, UsedBy } from './ChannelParts';
 import { openChannel, openFormula, openScaled } from './channelOpen';
-import { CELLS, lookOf, nodeOptions, OUTPUTS, putSource, sci, sensorText, sourceOptions, useChannelState, useLooks, WHY, type Look, type SourceWhat } from './channelSetup';
+import { CELLS, lookOf, useDrafts, nodeOptions, OUTPUTS, putSource, sci, sensorText, sourceOptions, useChannelState, useLooks, WHY, type Look, type SourceWhat } from './channelSetup';
 
 const unsavedText = (title: string) => `Discard your changes to ${title}?`;
 
@@ -54,13 +53,15 @@ export function AirspeedSetup({ close }: { close: Close }) {
   const admin = useAdmin();
   const { channels, setup } = useChannelState();
   const [cal] = useLoad(() => api.get('/api/calibrations'));
-  const [dp, setDp] = useState(setup?.sources.dp ?? null);
+  const D = useDrafts({ dp: setup?.sources.dp ?? null });
+  const dp = D.value('dp');
+  const setDp = (k: string | null) => D.set('dp', k);
   const L = useBuiltinLooks(OUTPUTS.airspeed);
   const dismiss = useDismiss(close);
-  const changed = dp !== (setup?.sources.dp ?? null) || L.changed;
+  const changed = D.any || L.changed;
   const save = () =>
     adminAction(async () => {
-      if (dp !== setup?.sources.dp) await putSource('dp', dp);
+      if (D.changed('dp')) await putSource('dp', dp);
       await L.save();
       close();
       toast('Airspeed saved');
@@ -87,6 +88,9 @@ export function AirspeedSetup({ close }: { close: Close }) {
           </div>
         </Stage>
         <Stage n={2} layer="Calibration" title="Zero and pitot curve" right={cal ? <span className="cs-key">{cal.airspeed.points.length} points</span> : null}>
+          {setup?.recalibrate?.airspeed ? (
+            <div className="note warn cs-gap">This calibration was made with another pressure sensor: calibrate again on the Calibration screen.</div>
+          ) : null}
           <PitotCurve cal={cal} />
           <div className="cs-row">
             <span className="cs-used">Zeroing and calibrating are on the Calibration screen.</span>
@@ -144,18 +148,19 @@ export function AirDensitySetup({ close }: { close: Close }) {
   const { channels, setup } = useChannelState();
   const constants = useLive((s) => s.constants);
   const src = setup?.sources;
-  const [pressure, setPressure] = useState(src?.pressure ?? null);
-  const [temp, setTemp] = useState(src?.temp ?? null);
-  const [humidity, setHumidity] = useState(src?.humidity ?? null);
+  const D = useDrafts({ pressure: src?.pressure ?? null, temp: src?.temp ?? null, humidity: src?.humidity ?? null });
+  const [pressure, temp, humidity] = [D.value('pressure'), D.value('temp'), D.value('humidity')];
+  const setPressure = (k: string | null) => D.set('pressure', k);
+  const setTemp = (k: string | null) => D.set('temp', k);
+  const setHumidity = (k: string | null) => D.set('humidity', k);
   const L = useBuiltinLooks(OUTPUTS.air);
   const dismiss = useDismiss(close);
-  const diff = (a: string | null, b: string | null | undefined) => a !== (b ?? null);
-  const changed = diff(pressure, src?.pressure) || diff(temp, src?.temp) || diff(humidity, src?.humidity) || L.changed;
+  const changed = D.any || L.changed;
   const save = () =>
     adminAction(async () => {
-      if (diff(pressure, src?.pressure)) await putSource('pressure', pressure);
-      if (diff(temp, src?.temp)) await putSource('temp', temp);
-      if (diff(humidity, src?.humidity)) await putSource('humidity', humidity);
+      if (D.changed('pressure')) await putSource('pressure', pressure);
+      if (D.changed('temp')) await putSource('temp', temp);
+      if (D.changed('humidity')) await putSource('humidity', humidity);
       await L.save();
       close();
       toast('Air density saved');
@@ -253,11 +258,12 @@ export function BalanceSetup({ close }: { close: Close }) {
   const admin = useAdmin();
   const { channels, order, setup } = useChannelState();
   const [cal] = useLoad(() => api.get('/api/calibrations'));
-  const start = setup?.sources.cells ?? {};
-  const [cells, setCells] = useState<Record<string, string>>(start);
+  const live = setup?.sources.cells ?? {};
+  const D = useDrafts(Object.fromEntries(CELLS.map(([c]) => [c, live[c] ?? null])));
+  const cells = Object.fromEntries(CELLS.map(([c]) => [c, D.value(c) ?? ''])) as Record<string, string>;
   const L = useBuiltinLooks(OUTPUTS.balance);
   const dismiss = useDismiss(close);
-  const cellsChanged = CELLS.some(([c]) => cells[c] !== start[c]);
+  const cellsChanged = D.any;
   const changed = cellsChanged || L.changed;
   const picked = CELLS.map(([c]) => cells[c]);
   const twice = picked.some((k, i) => k && picked.indexOf(k) !== i);
@@ -300,10 +306,10 @@ export function BalanceSetup({ close }: { close: Close }) {
               <label htmlFor={`bal-${cell}`}>{name}</label>
               <ChannelSelect
                 id={`bal-${cell}`}
-                value={cells[cell] ?? null}
+                value={cells[cell] || null}
                 options={options}
                 disabled={ro}
-                onChange={(k) => k && setCells((cur) => ({ ...cur, [cell]: k }))}
+                onChange={(k) => k && D.set(cell, k)}
               />
               <LiveVal k={cells[cell]} />
             </div>
@@ -316,6 +322,9 @@ export function BalanceSetup({ close }: { close: Close }) {
           ) : null}
         </Stage>
         <Stage n={2} layer="Calibration" title="Tare and matrix" right={B ? <span className="cs-key">{B.calibrated}</span> : null}>
+          {B && setup?.recalibrate?.balance ? (
+            <div className="note warn cs-gap">This calibration was made with other load cells: tare and calibrate again on the Calibration screen.</div>
+          ) : null}
           {!cal ? (
             <span className="muted">Loading the calibration…</span>
           ) : B ? (

@@ -12,6 +12,10 @@ import { ChannelSelect, LiveVal, LockNote, LookSection, Rail, SetupFooter, Setup
 import { byName, CONSTANT_UNITS, lookOf, nameFromLabel, nodeOptions, SCALED_UNITS, useChannelState, useLooks, WHY, type Look } from './channelSetup';
 
 const NEW = '_new';
+
+/** x₀ and k as text: the touchscreen's text keyboard takes long values and 2.3e-6, which its
+    number pad (8 digits) cannot. */
+const NUMBER_TEXT = { type: 'text', inputMode: 'decimal', autoComplete: 'off', spellCheck: false } as const;
 const blank = (digits: number): Look => ({ label: '', name: '', digits, color: '', show_unit: '' });
 
 /** For a new channel the key follows its name until it is changed by hand. */
@@ -67,29 +71,40 @@ export function ScaledSetup({ close, k, input: preset }: { close: Close; k: stri
   const changed = input !== start.input || x0 !== x0Saved || kk !== start.k || unit !== start.unit || L.changed;
   const canSave = !!input && numbersOk && !!unit && !L.problem;
   const look = L.looks[key];
+  // An existing sensor zeroes on the Pi from its saved input, not one only chosen here.
+  const inputMoved = !!k && input !== start.input;
 
+  // Once created, a retry (the PIN ran out before the colour was saved) changes that channel
+  // rather than making a second one.
+  const created = useRef<string | null>(null);
   const save = () =>
     adminAction(async () => {
       const body = { name: look.name, label: look.label.trim(), digits: look.digits, input, x0: nx0, k: nk, unit };
-      const r = k ? await api.put('/api/setup/scaled/{key}', { path: { key: k }, body }) : await api.post('/api/setup/scaled', { body });
-      setLive({ setup: { sources: r.sources, roles: r.roles, scaled: r.scaled } });
+      const target = k ?? created.current;
+      const r = target ? await api.put('/api/setup/scaled/{key}', { path: { key: target }, body }) : await api.post('/api/setup/scaled', { body });
+      created.current = r.key;
+      setLive({ setup: r });
       await L.save(['color'], { [NEW]: r.key });
       close();
       toast(isNew ? `${body.label} added` : `${body.label} saved`);
     }, WHY);
 
-  // Zero: an existing sensor takes its input's last 2 s on the Pi (no PIN, like zeroing the
-  // airspeed); a new one takes the value now.
+  // Zero: an existing sensor is zeroed on the Pi (PIN): 2 s of its saved input in still air with
+  // the fan stopped, which the Pi refuses otherwise and says why. A new one takes the value now.
+  const [zeroing, setZeroing] = useState(false);
   const zero = () => {
     if (k) {
-      void api.post('/api/setup/scaled/{key}/zero', { path: { key: k } }).then(
-        (r) => {
+      adminAction(async () => {
+        setZeroing(true);
+        try {
+          const r = await api.post('/api/setup/scaled/{key}/zero', { path: { key: k } });
           setX0(String(r.x0));
           setX0Saved(String(r.x0));
           toast(`Zeroed: x₀ = ${fmt(r.x0, 3)} ${iu}`);
-        },
-        (e: unknown) => toast(errorMessage(e), 'err'),
-      );
+        } finally {
+          setZeroing(false);
+        }
+      }, WHY);
     } else {
       const v = useLive.getState().values[input];
       if (v?.fresh && v.v !== null) setX0(String(Number(v.v.toPrecision(6))));
@@ -137,18 +152,20 @@ export function ScaledSetup({ close, k, input: preset }: { close: Close; k: stri
           <div className="cs-sg">
             <div className="field">
               <label htmlFor="sc-x0">Zero x₀ ({iu})</label>
-              <input id="sc-x0" type="number" step="any" value={x0} disabled={ro} onChange={(e) => setX0(e.target.value)} />
+              <input id="sc-x0" {...NUMBER_TEXT} value={x0} disabled={ro} onChange={(e) => setX0(e.target.value)} />
               <small className="hint faint">The input when the value is 0</small>
             </div>
             <div className={`field ${numbersOk || kk === '' ? '' : 'bad'}`}>
               <label htmlFor="sc-k">Slope k ({unit}/{iu})</label>
-              <input id="sc-k" type="number" step="any" value={kk} disabled={ro} onChange={(e) => setK(e.target.value)} />
-              <small className="hint faint">From the datasheet below, or a check at two known values</small>
+              <input id="sc-k" {...NUMBER_TEXT} value={kk} disabled={ro} onChange={(e) => setK(e.target.value)} />
+              <small className="hint faint">From the datasheet below, or a check at two known values; 2.3e-6 works too</small>
             </div>
             <div className="cs-btnfield">
-              <button className="btn sm" disabled={!input || (isNew && ro)} onClick={zero}>
-                Zero now (no load)
+              <button className="btn sm" disabled={!input || (isNew && ro) || inputMoved || zeroing} onClick={zero}>
+                {zeroing ? 'Zeroing… keep the air still' : 'Zero now'}
               </button>
+              {k && !inputMoved ? <small className="hint faint cs-why">{zeroing ? 'Takes 2 s.' : 'With the fan stopped and still air; takes 2 s.'}</small> : null}
+              {inputMoved ? <small className="hint faint cs-why">Save the new channel first: zeroing uses the saved one.</small> : null}
             </div>
           </div>
           <Datasheet unit={unit} iu={iu} disabled={ro} onUse={(nk2, nx2) => (setK(String(nk2)), setX0(String(nx2)))} />
@@ -246,6 +263,7 @@ export function FormulaSetup({ close, k }: { close: Close; k: string | null }) {
 }
 
 const NEW_EXPRESSION = 'q / (0.5 * rho)';
+const CHOOSE = '__choose__';
 
 function FormulaForm({ close, k, row, names }: { close: Close; k: string | null; row: FormulaRow | null; names: string[] }) {
   const admin = useAdmin();
@@ -255,13 +273,15 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
   const key = k ?? NEW;
   const startExpr = row?.expression ?? NEW_EXPRESSION;
   const [expr, setExpr] = useState(startExpr);
-  const [unitChoice, setUnitChoice] = useState(row?.unit ?? '');
+  /** the unit chosen in the dropdown; null: none chosen (the formula's own, or the worked-out one) */
+  const [chosen, setChosen] = useState<string | null>(null);
   const [res, setRes] = useState<FormulaTestResult | null>(null);
   const L = useLooks({ [key]: meta ? lookOf(meta) : blank(3) });
   const setLook = useAutoName(isNew, L.set);
   const dismiss = useDismiss(close);
   const look = L.looks[key];
   const box = useRef<HTMLInputElement>(null);
+  const lastFound = useRef<string | null | undefined>(undefined);
 
   // The unit and value, checked on the Pi while typing (a moment after the last key), then
   // every 2 s for the value.
@@ -270,7 +290,14 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
     const run = () =>
       api
         .post('/api/formulas/test', { body: { key: k, expression: expr } })
-        .then((r) => alive && setRes(r))
+        .then((r) => {
+          if (!alive) return;
+          // A choice was made for the unit the formula gave then; another result starts over.
+          const found = r.ok ? `${r.quantity}|${r.unit}` : null;
+          if (found !== null && lastFound.current !== undefined && lastFound.current !== null && found !== lastFound.current) setChosen(null);
+          if (found !== null) lastFound.current = found;
+          setRes(r);
+        })
         .catch((e: unknown) => alive && setRes({ ok: false, error: errorMessage(e) }));
     const tm = window.setTimeout(run, 300);
     const iv = window.setInterval(run, 2000);
@@ -281,14 +308,22 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
     };
   }, [expr, k]);
 
-  const units = res?.ok ? res.show_units : null;
-  const unit = res?.ok ? (res.show_units.includes(unitChoice) ? unitChoice : res.unit) : unitChoice;
-  const changed = expr !== startExpr || L.changed || (isNew ? unitChoice !== '' : unit !== row?.unit);
-  const canSave = !!res?.ok && !!expr.trim() && !L.problem;
+  // The formula's own unit stays its unit (also one show_units does not list, such as % for a
+  // ratio) while the formula gives the same quantity; only a choice here changes it.
+  const ok = res?.ok ? res : null;
+  const ownFits = !!row && (!ok || row.quantity == null || ok.quantity == null || ok.quantity === row.quantity);
+  const base = ownFits ? row!.unit : ok ? ok.unit : null;
+  const units = ok ? [...new Set([...(ownFits ? [row!.unit] : []), ...ok.show_units])] : null;
+  const unit: string | null = chosen !== null && (!units || units.includes(chosen)) ? chosen : base;
+  const changed = expr !== startExpr || L.changed || (isNew ? chosen !== null : unit !== row?.unit);
+  const canSave = !!ok && unit !== null && !!expr.trim() && !L.problem;
+  const created = useRef<string | null>(null);
   const save = () =>
     adminAction(async () => {
-      const body = { name: look.name, label: look.label.trim(), unit, expression: expr.trim(), digits: look.digits };
-      const r = k ? await api.put('/api/formulas/{key}', { path: { key: k }, body }) : await api.post('/api/formulas', { body });
+      const body = { name: look.name, label: look.label.trim(), unit: unit ?? '', expression: expr.trim(), digits: look.digits };
+      const target = k ?? created.current;
+      const r = target ? await api.put('/api/formulas/{key}', { path: { key: target }, body }) : await api.post('/api/formulas', { body });
+      created.current = r.key;
       await L.save(['color'], { [NEW]: r.key });
       close();
       toast(isNew ? `${body.label} added` : `${body.label} saved`);
@@ -355,8 +390,8 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
               <>
                 <span className="pill ok">unit checked</span>{' '}
                 <span className="cs-used">
-                  Result in {unitName(res.unit)}
-                  {res.value === null ? ' · no value now (an input has no current value, or there is no flow)' : ''}
+                  {res.unit === null ? 'Choose the unit: its inputs are in different scales' : `Result in ${unitName(res.unit)}`}
+                  {res.note ? ` · ${res.note}` : res.value === null ? ' · no value now: an input has no current value' : ''}
                 </span>
               </>
             ) : (
@@ -392,7 +427,7 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
             ) : (
               <span className="cs-live">
                 <span className="num">{res?.ok ? fmt(res.value, look.digits) : '—'}</span>
-                <small>{unit}</small>
+                <small>{unit ?? ''}</small>
               </span>
             )
           }
@@ -408,15 +443,24 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
         unit={() => (
           <div className="field">
             <label htmlFor="fx-unit">Unit</label>
-            <select id="fx-unit" value={unit} disabled={ro || !units} onChange={(e) => setUnitChoice(e.target.value)}>
-              {(units ?? [unit]).map((u) => (
+            <select id="fx-unit" className={unit === null ? 'cs-need' : ''} value={unit ?? CHOOSE} disabled={ro || !units} onChange={(e) => setChosen(e.target.value)}>
+              {unit === null ? <option value={CHOOSE}>Choose the unit</option> : null}
+              {(units ?? (unit === null ? [] : [unit])).map((u) => (
                 <option key={u} value={u}>
                   {unitName(u)}
                 </option>
               ))}
             </select>
             <small className="hint faint">
-              {!res?.ok ? 'Fix the formula first' : unit === res.unit ? `Worked out from its inputs` : `Worked out: ${unitName(res.unit)}. The formula must give ${unit} itself (q / 100 for hPa).`}
+              {!ok
+                ? 'Fix the formula first'
+                : unit === null
+                  ? 'Choose the unit: its inputs are in different scales'
+                  : unit === ok.unit
+                    ? 'Worked out from its inputs'
+                    : ok.unit === null
+                      ? `Its inputs are in different scales: write the formula so it gives ${unitName(unit)}.`
+                      : `Worked out: ${unitName(ok.unit)}. The formula must give ${unitName(unit)} itself (q / 100 for hPa).`}
             </small>
           </div>
         )}

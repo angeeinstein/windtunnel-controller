@@ -18,8 +18,12 @@ export const CONSTANT_UNITS: Record<string, string> = { aoa: '°', area: 'm²', 
 /** Colours a channel can have (CSS tokens of styles/global.css). */
 export const COLOURS = ['--accent', '--q', '--lift', '--drag', '--moment', '--temp', '--fan', '--set', '--c1', '--c2', '--c3', '--c4', '--c5', '--faint'];
 
-/** What formulas call a channel (backend derive.py NAME_RE). */
-export const NAME_RE = /^[A-Za-z_][A-Za-z0-9_.]{0,63}$/;
+/** A name chosen for formulas (backend derive.py NAME_RE): no dots, which node keys (a.b.c) have. */
+export const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/** A channel may keep its own key as its name, dots and all; any other name follows NAME_RE. */
+export const nameOk = (name: string, key: string): boolean => name === key || NAME_RE.test(name);
+export const NAME_RULE = 'Use letters, digits and _ only, starting with a letter (at most 64).';
 
 export const WHY = 'Changing how channels are built needs the admin PIN.';
 
@@ -133,7 +137,7 @@ export function nameFromLabel(label: string): string {
   const s = label
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_.]+/g, '_')
+    .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 64);
   return /^[a-z_]/.test(s) ? s : s ? `c_${s}`.slice(0, 64) : '';
@@ -157,9 +161,9 @@ export interface Look {
 export const lookOf = (c: ChannelMeta): Look => ({ label: c.label, name: c.name || c.key, digits: c.digits, color: c.color, show_unit: c.show_unit || c.unit });
 
 /** Why a look cannot be saved, or '' (the server checks the same). */
-export function lookProblem(l: Look): string {
+export function lookProblem(l: Look, key: string): string {
   if (!l.label.trim()) return 'Every channel needs a name.';
-  if (!NAME_RE.test(l.name)) return 'A key starts with a letter and uses only letters, digits, _ and . (at most 64).';
+  if (!nameOk(l.name, key)) return NAME_RULE;
   return '';
 }
 
@@ -175,7 +179,7 @@ export function useLooks(initial: Record<string, Look>) {
     return out;
   };
   const changed = Object.keys(looks).some((k) => Object.keys(patch(k)).length > 0);
-  const problem = Object.values(looks).map(lookProblem).find(Boolean) ?? '';
+  const problem = Object.entries(looks).map(([k, l]) => lookProblem(l, k)).find(Boolean) ?? '';
   return {
     looks,
     changed,
@@ -197,6 +201,22 @@ export async function saveLook(key: string, body: Partial<Look>): Promise<void> 
 }
 
 // ---------------------------------------------------------------- setup
+/** Drafts of a dialog's choices (sources) by name. An untouched choice follows `live` (a change
+    made elsewhere shows); a touched one keeps what the person chose and counts as changed only
+    against what the dialog showed when it was touched, so Save sends only what was changed here. */
+export function useDrafts<K extends string>(live: Record<K, string | null>) {
+  const [drafts, setDrafts] = useState<Partial<Record<K, { v: string | null; from: string | null }>>>({});
+  const value = (k: K): string | null => (drafts[k] ? drafts[k].v : live[k]);
+  const changed = (k: K): boolean => !!drafts[k] && drafts[k].v !== drafts[k].from;
+  const keys = Object.keys(live) as K[];
+  return {
+    value,
+    changed,
+    any: keys.some(changed),
+    set: (k: K, v: string | null) => setDrafts((d) => ({ ...d, [k]: { v, from: d[k] ? d[k].from : live[k] } })),
+  };
+}
+
 export async function putSource(what: SourceWhat | 'cells', key: string | null | Record<string, string>): Promise<void> {
   setLive({ setup: await api.put('/api/setup/sources/{what}', { path: { what }, body: { key } }) });
 }

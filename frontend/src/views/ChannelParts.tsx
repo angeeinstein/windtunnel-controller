@@ -9,7 +9,7 @@ import { useLive } from '../store/live';
 import { requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import type { Close } from '../ui/overlay-store';
-import { COLOURS, NAME_RE, optionText, shown, usesOf, WHY, type Look } from './channelSetup';
+import { COLOURS, NAME_RULE, nameOk, optionText, shown, usesOf, WHY, type Look } from './channelSetup';
 
 /** A channel's value now, in its display unit. */
 export function LiveVal({ k, label }: { k: string | null | undefined; label?: string }) {
@@ -182,7 +182,7 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
       {keys.map((k) => {
         const l = looks[k];
         const c = metas[k];
-        const badName = l.name !== '' && !NAME_RE.test(l.name);
+        const badName = l.name !== '' && !nameOk(l.name, k);
         const colours = c && !COLOURS.includes(c.color) ? [c.color, ...COLOURS] : COLOURS;
         return (
           <div key={k} className="cs-lookrow">
@@ -202,7 +202,7 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
                 disabled={disabled}
                 onChange={(e) => set(k, { name: e.target.value.replace(/\s/g, '_') })}
               />
-              {badName ? <small className="hint err-text">Starts with a letter; letters, digits, _ and . only.</small> : null}
+              {badName ? <small className="hint err-text">{NAME_RULE}</small> : null}
             </div>
             {unit?.(k) ?? <UnitField c={c} value={l.show_unit} disabled={disabled} onChange={(u) => set(k, { show_unit: u })} id={`lk-${k}-unit`} />}
             <div className="field">

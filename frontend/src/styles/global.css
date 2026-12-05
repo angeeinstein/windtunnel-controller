@@ -578,3 +578,6 @@ td.kind.other,span.kind.other{color:var(--moment)}
   .cs-hint{display:none}
 }
 @media (pointer:coarse){.cs-sw button{width:36px;height:36px}}
+.cs-dlg select.cs-need{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn)}
+.cs-why{display:block;margin-top:4px;max-width:200px}
+.cs-gap{margin-bottom:8px}

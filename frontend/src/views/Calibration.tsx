@@ -2,7 +2,7 @@
    calibration, force balance cells, tare, weight calibration, controller tuning. */
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
-import type { AirspeedCalibration, BalanceFit, BalanceLoad, BalancePoint, CalibrationsResponse, ControllerSettings } from '../api/models';
+import type { AirspeedCalibration, BalanceFit, BalanceLoad, BalancePoint, CalibrationsResponse, ControllerSettings, LiveValue } from '../api/models';
 import { cssVar, dateTime, fmt, vconv, vunit } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -53,8 +53,19 @@ function accuracy(cal: AirspeedCalibration): number | null {
   return worst;
 }
 
+/** Pa per unit of a pressure channel: the pitot source may be a scaled sensor in hPa, kPa or mbar. */
+const TO_PA: Record<string, number> = { Pa: 1, hPa: 100, kPa: 1000, mbar: 100 };
+
+/** The pitot pressure now in Pa (the curve is in Pa), or null. */
+function pitotPa(key: string, values: Record<string, LiveValue>): number | null {
+  const v = values[key];
+  const f = TO_PA[useLive.getState().channels[key]?.unit ?? 'Pa'];
+  return v?.fresh && v.v !== null && f !== undefined ? v.v * f : null;
+}
+
 export function CalibrationView() {
   const [cal, reload] = useLoad(() => api.get('/api/calibrations'));
+  const recal = useLive((s) => s.setup?.recalibrate);
   const [ctl, reloadCtl] = useLoad(() => api.get('/api/control/settings'));
   useEffect(() => onEvent('calibration.changed', reload), [reload]);
   useEffect(() => onEvent('controller.changed', reloadCtl), [reloadCtl]);
@@ -99,7 +110,12 @@ export function CalibrationView() {
             </button>
           </div>
           <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <Curve cal={A} now={values[cal.sources.dp]?.fresh ? values[cal.sources.dp].v : null} />
+            {recal?.airspeed ? (
+              <div className="note warn">
+                This calibration was made with another pressure sensor than the one the airspeed uses now (Channels screen): make a new calibration.
+              </div>
+            ) : null}
+            <Curve cal={A} now={pitotPa(cal.sources.dp, values)} />
             <div className="code">
               {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ)      (v in m/s)\nρ = 100 · p_amb / (287.05 · T)      (p_amb in hPa, measured or typed in; × 100 gives Pa; T in K; moist air with a humidity sensor)`}
             </div>
@@ -862,6 +878,7 @@ function loadText(p: BalanceLoad): string {
 function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSaved: () => void }) {
   const B = cal.balance;
   const control = useLive((s) => s.control);
+  const recal = useLive((s) => s.setup?.recalibrate?.balance ?? false);
   const values = useLive.getState().values;
   const tare = () =>
     control?.mode !== 'stopped'
@@ -891,6 +908,13 @@ function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSaved: ()
           Calibrate
         </button>
       </div>
+      {B && recal ? (
+        <div className="pb" style={{ paddingBottom: 0 }}>
+          <div className="note warn">
+            This calibration was made with other load cells than the ones the balance uses now (Channels screen): tare and calibrate again.
+          </div>
+        </div>
+      ) : null}
       {B ? null : (
         <div className="pb" style={{ paddingBottom: 0 }}>
           <div className="note warn">

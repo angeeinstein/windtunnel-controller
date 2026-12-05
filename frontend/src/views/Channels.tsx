@@ -12,7 +12,7 @@ import { adminAction, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ChannelSelect } from './ChannelParts';
 import { openChannel, openNewChannel } from './channelOpen';
-import { CONSTANT_UNITS, putRole, roleOptions, sensorText, shown, usesOf, type Role } from './channelSetup';
+import { builtinOf, CONSTANT_UNITS, putRole, roleOptions, sensorText, shown, usesOf, type Role } from './channelSetup';
 
 const GROUPS: [title: string, sub: string, kinds: string[]][] = [
   ['Measured and computed', 'what the screens, the fan controller and the recordings use', ['derived', 'scaled', 'formula']],
@@ -32,6 +32,11 @@ export function ChannelsView() {
   useNow(500);
   const values = useLive.getState().values;
   const uses = usesOf(channels, setup);
+  // Its calibration was made with another sensor than the one chosen now.
+  const recalibrate = (k: string) => {
+    const b = builtinOf(k);
+    return (b === 'airspeed' && !!setup?.recalibrate?.airspeed) || (b === 'balance' && !!setup?.recalibrate?.balance);
+  };
   const unitError = new Set((formulas?.formulas ?? []).filter((f) => f.unit_error).map((f) => f.key));
 
   return (
@@ -96,6 +101,7 @@ export function ChannelsView() {
                             <span className="cs-dot" style={{ background: `var(${c.color || '--faint'})` }} />
                             {c.label}
                             {unitError.has(k) ? <span className="pill crit">not computed</span> : null}
+                            {recalibrate(k) ? <span className="pill warn">calibrate again</span> : null}
                           </div>
                           <div className="cs-key">{c.name}</div>
                         </td>

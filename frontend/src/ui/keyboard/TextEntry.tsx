@@ -21,6 +21,9 @@ export interface EntryOpts {
 /** Shift: off, for the next character, or locked (Caps, a double tap). */
 type Shift = 'off' | 'once' | 'lock';
 
+/** The model constants formulas can use (backend derive.py constant_env). */
+const FORMULA_CONSTANTS = ['aoa', 'area', 'chord', 'span', 'pivot', 'ref_offset', 'p_amb'];
+
 const FORMULA_KEYS = ['+', '-', '*', '/', '^', '(', ')', '.', 'sqrt(', 'abs(', 'min(', 'max('];
 
 export function TextEntry({ title, kind, value, maxLength, layout, onOk, close }: EntryOpts & { close: Close }) {
@@ -31,8 +34,10 @@ export function TextEntry({ title, kind, value, maxLength, layout, onOk, close }
   const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null);
   const lastShift = useRef(0);
-  const channels = useLive((s) => s.channelOrder);
-  const constants = useLive((s) => s.constants);
+  // Formulas are written with channel names (D60), and the model constants by theirs.
+  const order = useLive((s) => s.channelOrder);
+  const channels = useLive((s) => s.channels);
+  const names = [...new Set([...order.map((k) => channels[k]?.name || k), ...FORMULA_CONSTANTS])];
 
   // The caret goes where the edit left it, once the new text is in the box.
   useLayoutEffect(() => {
@@ -164,7 +169,7 @@ export function TextEntry({ title, kind, value, maxLength, layout, onOk, close }
               {k}
             </button>
           ))}
-          {[...channels, ...Object.entries(constants ?? {}).filter(([, v]) => typeof v === 'number').map(([c]) => c)].map((k) => (
+          {names.map((k) => (
             <button key={k} className="mono chan" onPointerDown={keep} onClick={() => insert(k)}>
               {k}
             </button>

@@ -232,6 +232,8 @@ export interface ChannelSetup {
   roles: { airspeed: string | null; aoa: string | null };
   /** key → (input − x0) · k, in unit */
   scaled: Record<string, { input: string; x0: number; k: number; unit: string }>;
+  /** a calibration was made with other sensors than the ones chosen now: calibrate again */
+  recalibrate: { airspeed: boolean; balance: boolean };
 }
 
 /** A model in the library (backend library.py): `tag` is the number written on it. */
@@ -549,8 +551,11 @@ export interface FormulaRow {
   /** the unit its values are in: the worked-out one, or one of the same quantity */
   unit: string;
   expression: string;
-  /** the SI unit worked out from its inputs; null with unit_error when they do not fit */
+  /** the unit worked out from its inputs; null when they do not fit (unit_error) or are in
+      units of different scale (Pa and hPa: the unit is chosen) */
   unit_found: string | null;
+  /** the SI unit of its quantity (e.g. "Pa"), when the inputs fit */
+  quantity?: string | null;
   unit_error: string | null;
 }
 
@@ -559,7 +564,10 @@ export interface FormulasResponse {
   names: string[];
 }
 
-export type FormulaTestResult = { ok: true; value: number | null; unit: string; show_units: string[] } | { ok: false; error: string };
+/** unit: the worked-out unit, or null when the inputs are in units of different scale (Pa and
+    hPa): then one of show_units must be chosen. quantity: the SI unit of the quantity. note: why
+    there is no value now (a formula of the flow or the forces without flow). */
+export type FormulaTestResult = { ok: true; value: number | null; unit: string | null; quantity?: string; show_units: string[]; note?: string } | { ok: false; error: string };
 
 /** What the PIN dialog may know about the admin PIN (D46). */
 export interface PinInfo {
