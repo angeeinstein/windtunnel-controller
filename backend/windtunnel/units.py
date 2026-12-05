@@ -14,9 +14,10 @@ formula says another unit of the same quantity."""
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .formula import CONSTANTS, Formula, FormulaError, Node
+from .formula import BINARY, CONSTANTS, FUNCTIONS, Formula, FormulaError, Node
 
 Dims = dict[str, float]
 
@@ -162,6 +163,16 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
     unit). Values compute as stored, so scales go along (hPa · 2 is hPa, °C + 1 is °C). Raises
     UnitError when the quantities do not fit together."""
 
+    def const(fn: Callable[..., float], *vals: float | None) -> float | None:
+        """The value of a part made of plain numbers only ((1/2), 2 * 3), so it is a number like 0.5."""
+        if any(v is None for v in vals):
+            return None
+        try:
+            v = float(fn(*vals))
+        except (ArithmeticError, ValueError):
+            return None
+        return v if math.isfinite(v) else None
+
     def go(n: Node) -> tuple[Unit, float | None, bool]:  # (unit, value when a plain number, scale known)
         if n.op == "num":
             return NONE, float(n.value), True  # type: ignore[arg-type]
@@ -177,6 +188,8 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
         if n.op == "call":
             fn = str(n.value)
             us = [a[0] for a in args]
+            if all(a[1] is not None for a in args):  # of plain numbers: a plain number
+                return (KNOWN["°"] if fn == "degrees" else NONE), const(FUNCTIONS[fn], *(a[1] for a in args)), True
             if fn == "sqrt":
                 return _pow(us[0], 0.5), None, clear
             if fn == "abs":
@@ -200,6 +213,8 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
                 return KNOWN["°"], None, True
             return NONE, None, True
         (a, av, _), (b, bv, _) = args
+        if av is not None and bv is not None:  # plain numbers: (1/2) is 0.5
+            return NONE, const(BINARY[str(n.op)], av, bv), True
         if n.op in "+-":
             # A plain number added to a value is in that value's unit (an offset: q + 1.5).
             if bv is not None and not b.dims:

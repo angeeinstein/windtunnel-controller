@@ -715,6 +715,7 @@ async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depen
         c.deriver.save_calibration("balance", {
             "inputs": inputs, "zero": body.zero, "matrix": matrix, "points": points, "residuals": residuals,
             "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()}, fitted=True)
+        _setup_changed(c)  # the screens' warning to calibrate again goes
         c.ui.event("calibration.changed", {"kind": "balance"})
         c.ui.event("constants.changed", c.deriver.constants_dict())
     return {"inputs": inputs, "matrix": matrix, "residuals": residuals, "worst": worst}
@@ -749,6 +750,7 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
                 "calibrated": _today(),
                 "tubing": body.tubing or cal["tubing"], "note": body.note or "Calibrated in the UI"})
     c.deriver.save_calibration("airspeed", cal, fitted=True)
+    _setup_changed(c)  # the screens' warning to calibrate again goes
     return {"coeffs": coeffs, "residuals": resid}
 
 

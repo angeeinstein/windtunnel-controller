@@ -1632,6 +1632,10 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     r = client.post("/api/formulas", json={"name": "v2", "label": "v²", "unit": "", "expression": "q / (0.5 * rho)", "digits": 1})
     assert [f for f in r.json()["formulas"] if f["key"] == "v2"][0]["unit"] == "m^2·s^-2"
     assert client.post("/api/formulas/test", json={"expression": "sqrt(v2)"}).json()["unit"] == "m/s"
+    # Parts of plain numbers count as the number they give (Codex P2).
+    t = lambda e: client.post("/api/formulas/test", json={"expression": e}).json()  # noqa: E731
+    assert t("(q / rho) ^ (1/2)")["unit"] == "m/s" and t("q + (2 * 3)")["unit"] == "Pa"
+    assert t("q * sqrt(4)")["unit"] == "Pa" and t("(2 + 3) * q")["unit"] == "Pa"
     # A speed in km/h is not taken as the controller's m/s (Codex P1): refused, and converted anyway.
     r = client.post("/api/formulas", json={"name": "v_kmh", "label": "km/h", "unit": "km/h", "expression": "v_alt * 3.6", "digits": 1})
     assert r.status_code == 200, r.json()
