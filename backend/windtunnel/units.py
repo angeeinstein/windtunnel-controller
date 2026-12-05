@@ -194,15 +194,21 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
                 return _pow(us[0], 0.5), None, clear
             if fn == "abs":
                 return us[0], None, clear
+            # A plain number among values is in their unit (a bound: max(q, 0), min(airspeed, 30)).
+            measured = [a[0] for a in args if not (a[1] is not None and not a[0].dims)]
             if fn in ("min", "max"):
-                for u in us[1:]:
-                    _same(us[0], u, "compare")
-                return us[0], None, clear and all(math.isclose(u.scale, us[0].scale) for u in us)
+                if not measured:
+                    return NONE, None, True
+                for u in measured[1:]:
+                    _same(measured[0], u, "compare")
+                return measured[0], None, all(a[2] for a in args if a[0] in measured) and all(
+                    math.isclose(u.scale, measured[0].scale) for u in measured)
             if fn in ("sin", "cos", "tan", "exp", "log"):
                 _plain(us[0], fn, "radians" if fn in ("sin", "cos", "tan") else "a number without a unit")
                 return NONE, None, True
             if fn == "atan2":
-                _same(us[0], us[1], "compare")
+                if len(measured) == 2:
+                    _same(us[0], us[1], "compare")
                 return NONE, None, True
             if fn == "radians":
                 if us[0].dims not in ((), KNOWN["°"].dims):

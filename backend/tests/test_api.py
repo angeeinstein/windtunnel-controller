@@ -1646,6 +1646,9 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert t("(q / rho) ^ (1/2)")["unit"] == "m/s" and t("q + (2 * 3)")["unit"] == "Pa"
     assert t("q * sqrt(4)")["unit"] == "Pa" and t("(2 + 3) * q")["unit"] == "Pa"
     assert t("degrees(pi / 2) * 2")["unit"] == "°" and t("degrees(pi / 2) + 1")["unit"] == "°"  # (Codex P2)
+    # A plain number as a bound is in the value's unit (Codex P2); different quantities still are not.
+    assert t("sqrt(2 * max(q, 0) / rho)")["unit"] == "m/s" and t("min(airspeed, 30)")["unit"] == "m/s"
+    assert t("max(1, 2)")["unit"] == "" and not t("max(q, airspeed)")["ok"]
     # A speed in km/h is not taken as the controller's m/s (Codex P1): refused, and converted anyway.
     r = client.post("/api/formulas", json={"name": "v_kmh", "label": "km/h", "unit": "km/h", "expression": "v_alt * 3.6", "digits": 1})
     assert r.status_code == 200, r.json()
