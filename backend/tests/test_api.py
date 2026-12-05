@@ -1658,6 +1658,11 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     assert t("pq * 2")["unit"] == "100 1"
     assert t("(p_amb / q) ^ 0.5")["unit"] == t("sqrt(p_amb / q)")["unit"] == "10 1"  # (Codex P2)
     assert t("(p_amb / q) ^ 2")["unit"] == "10000 1" and t("(p_amb / q) ^ (q / q)")["unit"] is None
+    # A long worked-out unit can be saved as it is sent by the editor (Codex P2).
+    long_unit = t("q * rho * tap.ads.mv")["unit"]
+    assert len(long_unit) > 20
+    r = client.post("/api/formulas", json={"name": "qrv", "label": "qrv", "unit": long_unit, "expression": "q * rho * tap.ads.mv", "digits": 1})
+    assert r.status_code == 200, r.json()
     # A speed in km/h is not taken as the controller's m/s (Codex P1): refused, and converted anyway.
     r = client.post("/api/formulas", json={"name": "v_kmh", "label": "km/h", "unit": "km/h", "expression": "v_alt * 3.6", "digits": 1})
     assert r.status_code == 200, r.json()

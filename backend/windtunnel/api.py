@@ -511,7 +511,7 @@ async def test_formula(body: FormulaTest, c: Core = Depends(core)) -> dict:
 class FormulaBody(Body):
     name: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=60)
-    unit: str | None = Field(None, max_length=20)  # None: the unit worked out from the formula; "": no unit
+    unit: str | None = Field(None, max_length=80)  # None: the unit worked out from the formula; "": no unit
     expression: str = Field(min_length=1, max_length=500)
     digits: int = Field(3, ge=0, le=8)
 
@@ -922,7 +922,7 @@ class LookBody(Body):
     name: str | None = Field(None, max_length=64)
     digits: int | None = Field(None, ge=0, le=8)
     color: str | None = Field(None, max_length=24)
-    show_unit: str | None = Field(None, max_length=20)
+    show_unit: str | None = Field(None, max_length=80)
 
 
 @router.put("/channels/{key}/look", dependencies=ADMIN)
