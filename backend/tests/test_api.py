@@ -1656,6 +1656,8 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     r = client.post("/api/formulas", json={"name": "pq", "label": "pq", "unit": None, "expression": "p_amb / q", "digits": 1})
     assert r.status_code == 200, r.json()
     assert t("pq * 2")["unit"] == "100 1"
+    assert t("(p_amb / q) ^ 0.5")["unit"] == t("sqrt(p_amb / q)")["unit"] == "10 1"  # (Codex P2)
+    assert t("(p_amb / q) ^ 2")["unit"] == "10000 1" and t("(p_amb / q) ^ (q / q)")["unit"] is None
     # A speed in km/h is not taken as the controller's m/s (Codex P1): refused, and converted anyway.
     r = client.post("/api/formulas", json={"name": "v_kmh", "label": "km/h", "unit": "km/h", "expression": "v_alt * 3.6", "digits": 1})
     assert r.status_code == 200, r.json()

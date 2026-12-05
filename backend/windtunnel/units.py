@@ -238,9 +238,11 @@ def infer(f: Formula, units: dict[str, str]) -> Found:
         if n.op == "^":
             if b.dims:
                 raise UnitError(f"a power cannot have a unit ({quantity(b)})")
-            if a.dims and bv is None:
+            if bv is not None:  # the scale goes along too: (p_amb / q) ^ 0.5 is "10 1" like sqrt()
+                return _pow(a, bv), None, clear
+            if a.dims:
                 raise UnitError(f"{quantity(a)} can only be raised to a plain number")
-            return (_pow(a, bv) if a.dims else NONE), None, clear
+            return NONE, None, clear and math.isclose(a.scale, 1)  # a power of a measured value: scale unknown
         return NONE, None, True
 
     u, _, clear = go(f.tree)
