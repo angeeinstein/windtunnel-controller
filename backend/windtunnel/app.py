@@ -556,6 +556,14 @@ def create_app(settings: Settings | None = None, start_sim: bool = True) -> Fast
         return JSONResponse({"error": {"code": "invalid_request", "message": f"{where}: {first.get('msg', 'invalid')}".strip(": ")}},
                             status_code=422)
 
+    @app.get("/api/nodes/probe", include_in_schema=False)
+    async def node_probe() -> dict:
+        """What a node asks before it opens its WebSocket: whether this is a wind tunnel server.
+        It asks with a plain request that follows no redirect: a router answering on port 80
+        with a redirect to its own login page made the WebSocket client open a connection per
+        redirect without closing any, until the node had no sockets left."""
+        return {"service": "windtunnel", "proto": 1}
+
     @app.websocket("/api/nodes/ws")
     async def node_ws(ws: WebSocket) -> None:
         await core.hub.handle(ws)

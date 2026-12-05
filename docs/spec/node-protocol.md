@@ -30,7 +30,7 @@ config or template.
 
 ## Transport
 
-* WebSocket over plain HTTP: `ws://<server>/api/nodes/ws` (server discovery: see [network-and-time](network-and-time.md#server-endpoints-used-by-nodes)).
+* WebSocket over plain HTTP: `ws://<server>/api/nodes/ws` (server discovery: see [network-and-time](network-and-time.md#server-endpoints-used-by-nodes)). Before connecting, the node checks the server with `GET /api/nodes/probe`, which answers `{"service":"windtunnel","proto":1}` without a PIN.
 * **Text frames** carry JSON messages (UTF-8).
 * **Binary frames** carry CBOR-encoded messages with the identical structure. They are optional and negotiated in `hello`/`welcome`. JSON is always supported.
 * **Liveness:**
