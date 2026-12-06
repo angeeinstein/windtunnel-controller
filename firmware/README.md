@@ -840,8 +840,10 @@ Driver behaviour:
   `min_gap_us` decides only which edges count, not how many interrupts come:
   noise on the line (an open input, a cable beside the motor's power wiring)
   or a source far above 20 kHz could keep a core busy with interrupts alone,
-  starve WiFi and trip the watchdog. So after more than 2 × 20 000 /
-  `rate_hz` edges in one sample period, the interrupt switches itself off and
+  starve WiFi and trip the watchdog. So after more than 400 edges in 10 ms
+  (twice 20 kHz, counted by the interrupt itself, so a sample taken late
+  because another driver held the acquisition task does not matter), the
+  interrupt switches itself off and
   the input pauses for 1 s (twice as long each time it happens again, up to
   30 s; back to 1 s once it ran without trouble as long as the last pause),
   with `null` samples (`st` 3) and the error "too many edges on GPIO n:

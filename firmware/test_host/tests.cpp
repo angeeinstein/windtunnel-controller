@@ -1504,33 +1504,29 @@ static void test_pulse_counter() {
   CHECK_EQ(rp.n, 100u);
   CHECK(std::fabs(hz(rp, 99 * ms + 500) - 1000) < 1e-9);
 
-  // Interrupt budget: twice kMaxHz, per sample period.
-  CHECK_EQ(irq_budget(10), 4000u);
-  CHECK_EQ(irq_budget(100), 400u);
-  CHECK_EQ(irq_budget(1), 40000u);
-  // 20 kHz, the most the node is meant for, at 10 samples per second: every
-  // edge counts, well within the budget.
+  // Interrupt budget: twice kMaxHz, per window of the interrupt's own time.
+  CHECK_EQ(kWindowBudget, 400u);
+  // 20 kHz, the most the node is meant for, for a whole second without a
+  // sample taken (another driver holding the acquisition task): every edge
+  // counts, well within the budget of every window.
   Edges fast;
-  for (int i = 0; i < 2000; ++i) CHECK(on_edge(fast, int64_t(i) * 50, 50, irq_budget(10)) == Edge::Counted);
-  CHECK(std::fabs(hz(take(fast), 100 * ms) - kMaxHz) < 1e-6);
+  for (int i = 0; i < 20000; ++i) CHECK(on_edge(fast, int64_t(i) * 50, 20) == Edge::Counted);
+  CHECK(std::fabs(hz(take(fast), 1 * s) - kMaxHz) < 1e-6);
   // Noise at 1 MHz: ignored by the glitch filter, but every edge is an
-  // interrupt; after the budget the interrupt must go off.
+  // interrupt; after the window's budget the interrupt must go off.
   Edges noise;
-  uint32_t budget = irq_budget(10), ignored = 0;
+  uint32_t ignored = 0;
   int i = 0;
   Edge last = Edge::Counted;
   for (; i < 100000; ++i) {
-    last = on_edge(noise, 1 * s + i, 50, budget);
+    last = on_edge(noise, 1 * s + i, 50);
     if (last == Edge::TooMany) break;
     if (last == Edge::Ignored) ++ignored;
   }
   CHECK(last == Edge::TooMany);
-  CHECK_EQ(uint32_t(i), budget);  // the budget's interrupts, then off
-  CHECK_EQ(noise.irqs, budget + 1);
-  CHECK_EQ(noise.n + ignored, budget);
-  CHECK_EQ(take(noise).irqs, budget + 1);
-  CHECK_EQ(noise.irqs, 0u);  // a new period, a new budget
-  CHECK(on_edge(noise, 2 * s, 50, budget) == Edge::Counted);
+  CHECK_EQ(uint32_t(i), kWindowBudget);  // the budget's interrupts, then off
+  CHECK_EQ(noise.n + ignored, kWindowBudget);
+  CHECK(on_edge(noise, 1 * s + kWindowUs, 50) == Edge::Counted);  // a new window, a new budget
 
   // The pause after too many edges: 1 s, doubling up to 30 s, back to 1 s
   // once the input ran without trouble as long as the last pause.

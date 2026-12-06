@@ -37,7 +37,6 @@ class PulseCounter : public Driver {
     timeout_us_ = int64_t(cfg.params.integer("timeout_ms")) * 1000;
     int rate = cfg.params.integer("rate_hz");
     period_us_ = 1000000 / rate;
-    budget_ = pc::irq_budget(rate);
     // Before gpio_config() below: the first GPIO interrupt call decides the core.
     if (install_gpio_isr_service() != ESP_OK)
       return Status::Error(err::kHwError, "cannot install the GPIO interrupt service");
@@ -130,7 +129,7 @@ class PulseCounter : public Driver {
     auto* self = static_cast<PulseCounter*>(arg);
     int64_t t = esp_timer_get_time();
     portENTER_CRITICAL_ISR(&self->mux_);
-    switch (pc::on_edge(self->edges_, t, self->min_gap_us_, self->budget_)) {
+    switch (pc::on_edge(self->edges_, t, self->min_gap_us_)) {
       case pc::Edge::Counted: break;
       case pc::Edge::Ignored: ++self->ignored_; break;
       case pc::Edge::TooMany:
@@ -160,7 +159,6 @@ class PulseCounter : public Driver {
   bool pin_claimed_ = false, isr_added_ = false;
   int pulses_per_rev_ = 1;
   int64_t min_gap_us_ = 50, timeout_us_ = 2000000, period_us_ = 100000;
-  uint32_t budget_ = 4000;
   SampleRing* rpm_ = nullptr;
   pc::Pause pause_;           // poll() only
   int64_t last_at_ = pc::kNever;  // monotonic time of the last sample, poll() only

@@ -20,16 +20,21 @@ constexpr int64_t kNever = INT64_MIN;  // no such edge yet
 // an interrupt of a few microseconds.
 constexpr int kMaxHz = 20000;
 
-// Interrupts allowed in one sample period: twice what kMaxHz gives. Noise on
-// the line (an open input, a cable beside the motor's power wiring) or a
-// source far above kMaxHz could otherwise keep a core busy with interrupts
-// alone, starve WiFi and trip the watchdog. Above it the interrupt is
-// switched off and the input paused (Pause). min_gap_us does not help there:
-// it only decides which edges count, every edge is still an interrupt.
-constexpr uint32_t irq_budget(int rate_hz) { return uint32_t(2 * kMaxHz / rate_hz); }
+// Interrupts allowed in each window of kWindowUs: twice what kMaxHz gives.
+// Noise on the line (an open input, a cable beside the motor's power wiring)
+// or a source far above kMaxHz could otherwise keep a core busy with
+// interrupts alone, starve WiFi and trip the watchdog. Above it the interrupt
+// is switched off and the input paused (Pause). min_gap_us does not help
+// there: it only decides which edges count, every edge is still an interrupt.
+// The window is the interrupt's own, not the sample period: a sample taken
+// late (another driver holding the acquisition task) must not make a real
+// 20 kHz look like noise.
+constexpr int64_t kWindowUs = 10000;
+constexpr uint32_t kWindowBudget = uint32_t(2 * kMaxHz * kWindowUs / 1000000);
 
 struct Edges {
-  uint32_t irqs = 0;          // interrupts since the last take(), counted or not
+  int64_t window_us = kNever;  // start of the current interrupt window
+  uint32_t window_irqs = 0;    // interrupts in it, counted or not
   uint32_t n = 0;             // edges counted since the last take()
   int64_t first_us = kNever;  // the first of them (esp_timer, microseconds since boot)
   int64_t last_us = kNever;   // the latest counted edge, of this period or an earlier one
@@ -55,10 +60,14 @@ struct Edges {
 enum class Edge : uint8_t { Counted, Ignored, TooMany };
 
 // What the interrupt does with an edge: counts it (count_edge), or reports
-// that this period has had more than `budget` interrupts, and the interrupt
-// must be switched off.
-[[gnu::always_inline]] inline Edge on_edge(Edges& e, int64_t t_us, int64_t min_gap_us, uint32_t budget) {
-  if (++e.irqs > budget) return Edge::TooMany;
+// that its window has had more than kWindowBudget interrupts, and the
+// interrupt must be switched off.
+[[gnu::always_inline]] inline Edge on_edge(Edges& e, int64_t t_us, int64_t min_gap_us) {
+  if (e.window_us == kNever || t_us - e.window_us >= kWindowUs) {
+    e.window_us = t_us;
+    e.window_irqs = 0;
+  }
+  if (++e.window_irqs > kWindowBudget) return Edge::TooMany;
   return count_edge(e, t_us, min_gap_us) ? Edge::Counted : Edge::Ignored;
 }
 
@@ -66,7 +75,6 @@ enum class Edge : uint8_t { Counted, Ignored, TooMany };
 // remembers the latest two edges.
 [[gnu::always_inline]] inline Edges take(Edges& e) {
   Edges out = e;
-  e.irqs = 0;
   e.n = 0;
   e.first_us = kNever;
   return out;
