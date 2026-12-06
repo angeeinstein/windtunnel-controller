@@ -248,7 +248,8 @@ class SimulatedAgent:
             left = 30 - (time.monotonic() - self.button_at) if self.button_at is not None else 0
             if left <= 0:
                 self.button_at, left = None, 0
-            return {"found": True, "presses": self.button_presses, "open": left > 0, "left_s": round(left, 1)}
+            return {"found": True, "presses": self.button_presses, "open": left > 0, "left_s": round(left, 1),
+                    "refused": None}
         if action == "system.button.cancel":
             self.button_at = None
             return {"open": False}

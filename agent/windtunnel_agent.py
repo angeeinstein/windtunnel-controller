@@ -403,6 +403,11 @@ def job_start(kind, title, argv, env=None, cleanup=None):
         open(job_path(job_id, ".log"), "w").close()
         runner = [sys.executable, os.path.abspath(__file__), "run-job", job_id]
         if systemd_available():
+            if shutil.which("systemd-inhibit"):
+                # The power button does not shut down while a job runs, also while the agent
+                # itself is restarted by it (an update): logind leaves the key alone meanwhile.
+                runner = ["systemd-inhibit", "--what=handle-power-key", "--mode=block", "--who=Wind tunnel",
+                          f"--why={title} is running", *runner]
             # Its own unit: survives restarts of the agent and the backend. A transient unit
             # starts with a clean environment, so the agent's settings are passed on.
             settings = [f"--setenv={key}={os.environ[key]}" for key in JOB_SETTINGS if key in os.environ]
@@ -1315,16 +1320,17 @@ KEY_POWER, EV_KEY = 116, 1
 INPUT_EVENT = struct.Struct("llHHi")  # struct input_event on a 64-bit kernel
 
 button_lock = threading.Lock()
-button = {"found": False, "pressed_at": None, "presses": 0}
+button = {"found": False, "pressed_at": None, "presses": 0, "refused": None, "refused_at": 0.0, "screens": 0}
 last_contact = [0.0]  # time.monotonic() of the backend's latest request
+REFUSED_SHOWN_S = 15  # how long system.button reports a refused shutdown
 
 
-def button_decision(now, pressed_at, contact_at):
+def button_decision(now, pressed_at, contact_at, screens):
     """What a press does: "twice" (a second press while the question is open), "alone" (nobody
-    answers on the screens), or "ask"."""
+    can answer: the backend has not called lately, or no screen is connected to it), or "ask"."""
     if pressed_at is not None and now - pressed_at < BUTTON_WINDOW_S:
         return "twice"
-    if now - contact_at > BACKEND_SILENT_S:
+    if now - contact_at > BACKEND_SILENT_S or screens == 0:
         return "alone"
     return "ask"
 
@@ -1332,7 +1338,7 @@ def button_decision(now, pressed_at, contact_at):
 def button_press():
     with button_lock:
         now = time.monotonic()
-        decision = button_decision(now, button["pressed_at"], last_contact[0])
+        decision = button_decision(now, button["pressed_at"], last_contact[0], button["screens"])
         if decision == "ask":
             button["pressed_at"] = now
             button["presses"] += 1
@@ -1345,6 +1351,8 @@ def button_press():
         power("poweroff")
     except Refused as error:
         log(f"power button: not shutting down: {error}")
+        with button_lock:  # the screens say so (system.button), or the person would pull the plug
+            button["refused"], button["refused_at"] = str(error), time.monotonic()
 
 
 def power_button_device():
@@ -1360,33 +1368,53 @@ def watch_button():
     if not device:
         log("power button: none found (only a Raspberry Pi 5 has one)")
         return
-    if shutil.which("systemd-inhibit"):
-        # Lives as long as the agent's service: systemd stops it with the agent.
-        subprocess.Popen(["systemd-inhibit", "--what=handle-power-key", "--mode=block", "--who=Wind tunnel",
-                          "--why=The wind tunnel asks on its screens before it shuts down", "sleep", "infinity"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with button_lock:
-        button["found"] = True
-    log(f"power button: watching {device}")
-    with open(device, "rb", buffering=0) as events:
-        while True:
-            data = events.read(INPUT_EVENT.size * 16)
-            if not data:
-                return
-            for offset in range(0, len(data) - INPUT_EVENT.size + 1, INPUT_EVENT.size):
-                _, _, kind, code, value = INPUT_EVENT.unpack_from(data, offset)
-                if kind == EV_KEY and code == KEY_POWER and value == 1:
-                    button_press()
+    inhibitor = None
+    try:
+        with open(device, "rb", buffering=0) as events:
+            if shutil.which("systemd-inhibit"):
+                # Ends with the agent's service (systemd stops it along), or below when the
+                # button cannot be read any more: then logind's own setting shuts down.
+                inhibitor = subprocess.Popen(
+                    ["systemd-inhibit", "--what=handle-power-key", "--mode=block", "--who=Wind tunnel",
+                     "--why=The wind tunnel asks on its screens before it shuts down", "sleep", "infinity"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with button_lock:
+                button["found"] = True
+            log(f"power button: watching {device}")
+            while True:
+                data = events.read(INPUT_EVENT.size * 16)
+                if not data:
+                    break
+                for offset in range(0, len(data) - INPUT_EVENT.size + 1, INPUT_EVENT.size):
+                    _, _, kind, code, value = INPUT_EVENT.unpack_from(data, offset)
+                    if kind == EV_KEY and code == KEY_POWER and value == 1:
+                        try:
+                            button_press()
+                        except Exception as error:  # noqa: BLE001 - the next press must still work
+                            log(f"power button: {error!r}")
+    except OSError as error:
+        log(f"power button: cannot read {device}: {error}")
+    finally:
+        with button_lock:
+            button["found"] = False
+        if inhibitor:
+            inhibitor.terminate()
+        log("power button: no longer read here; logind shuts down on a press")
 
 
-@action("system.button")
-def system_button(_args):
+@action("system.button", optional=("screens",))
+def system_button(args):
     with button_lock:
+        if "screens" in args:  # how many screens could show the question
+            button["screens"] = int_arg(args, "screens", 0, 1000)
+        now = time.monotonic()
         pressed_at = button["pressed_at"]
-        left = BUTTON_WINDOW_S - (time.monotonic() - pressed_at) if pressed_at is not None else 0
+        left = BUTTON_WINDOW_S - (now - pressed_at) if pressed_at is not None else 0
         if left <= 0:
             button["pressed_at"], left = None, 0
-        return {"found": button["found"], "presses": button["presses"], "open": left > 0, "left_s": round(left, 1)}
+        refused = button["refused"] if now - button["refused_at"] < REFUSED_SHOWN_S else None
+        return {"found": button["found"], "presses": button["presses"], "open": left > 0, "left_s": round(left, 1),
+                "refused": refused}
 
 
 @action("system.button.cancel")

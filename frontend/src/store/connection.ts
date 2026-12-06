@@ -3,7 +3,7 @@
 import { api } from '../api/client';
 import type { Job } from '../api/models';
 import type { ClientMsg, ServerMsg } from '../api/ws';
-import { emitEvent, live, powerButtonState, setChannels, setConn, setLive } from './live';
+import { emitEvent, live, powerButtonState, setChannels, setConn, setLive, type PowerButtonMsg } from './live';
 import { seriesStore } from './series';
 
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
@@ -199,7 +199,7 @@ class Connection {
     } else if (kind === 'constants.changed') {
       setLive({ constants: data as never });
     } else if (kind === 'power.button') {
-      setLive({ powerButton: powerButtonState(data as { open: boolean; left_s: number }) });
+      setLive({ powerButton: powerButtonState(data as unknown as PowerButtonMsg) });
     } else if (kind === 'setup.changed') {
       setLive({ setup: data as never });
     } else if (kind === 'controller.changed') {

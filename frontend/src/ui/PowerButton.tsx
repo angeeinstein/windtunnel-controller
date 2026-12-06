@@ -14,7 +14,25 @@ export function PowerButtonQuestion() {
   const fanOn = useLive((s) => (s.control?.mode ?? 'stopped') !== 'stopped');
   const now = useNow(500);
   const [busy, setBusy] = useState(false);
-  if (!pb.open) return null;
+  const [seen, setSeen] = useState<string | null>(null);
+  if (pb.refused && !pb.open && seen !== pb.refused) {
+    // A second press while an update runs: say why nothing happens, or the plug gets pulled.
+    return (
+      <Modal
+        title="Not shutting down"
+        close={() => setSeen(pb.refused)}
+        footer={
+          <button className="btn pri" onClick={() => setSeen(pb.refused)}>
+            OK
+          </button>
+        }
+      >
+        <p style={{ margin: 0 }}>The computer cannot shut down now: {pb.refused}. Press the power button again once it is done.</p>
+      </Modal>
+    );
+  }
+  // Closed, or its time is up (also when the closing message got lost).
+  if (!pb.open || now > pb.until + 1000) return null;
   const left = Math.max(0, Math.ceil((pb.until - now) / 1000));
   const answer = (action: 'shutdown' | 'cancel') => {
     setBusy(true);

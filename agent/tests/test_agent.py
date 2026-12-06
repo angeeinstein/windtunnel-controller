@@ -617,15 +617,17 @@ class UsbTest(AgentTest):
 class PowerButtonTest(AgentTest):
     def test_a_press_asks_a_second_one_shuts_down(self):
         d = agent.button_decision
-        self.assertEqual(d(100.0, None, 99.0), "ask")  # the backend called a second ago
-        self.assertEqual(d(110.0, 100.0, 109.0), "twice")  # pressed again within 30 s
-        self.assertEqual(d(131.0, 100.0, 130.0), "ask")  # the question had closed
-        self.assertEqual(d(200.0, None, 180.0), "alone")  # no backend for 20 s: nobody can answer
+        self.assertEqual(d(100.0, None, 99.0, 1), "ask")  # the backend called a second ago
+        self.assertEqual(d(110.0, 100.0, 109.0, 1), "twice")  # pressed again within 30 s
+        self.assertEqual(d(131.0, 100.0, 130.0, 1), "ask")  # the question had closed
+        self.assertEqual(d(200.0, None, 180.0, 1), "alone")  # no backend for 20 s: nobody can answer
+        self.assertEqual(d(100.0, None, 99.0, 0), "alone")  # no screen to show the question on
 
     def test_actions(self):
         powered = []
         with mock.patch.object(agent, "power", side_effect=lambda verb: powered.append(verb)):
             agent.last_contact[0] = time.monotonic()
+            agent.handle({"action": "system.button", "args": {"screens": 1}})
             agent.button_press()
             state = agent.handle({"action": "system.button"})
             self.assertTrue(state["open"])
@@ -640,10 +642,13 @@ class PowerButtonTest(AgentTest):
             agent.button_press()  # no backend: at once
             self.assertEqual(powered, ["poweroff", "poweroff"])
 
-    def test_a_refused_shutdown_is_only_logged(self):
+    def test_a_refused_shutdown_is_reported(self):
         with mock.patch.object(agent, "power", side_effect=agent.Refused("an update is running", "busy")):
             agent.last_contact[0] = time.monotonic() - 60
             agent.button_press()  # no exception: the button thread keeps running
+            self.assertEqual(agent.handle({"action": "system.button"})["refused"], "an update is running")
+            agent.button["refused_at"] = time.monotonic() - 60
+            self.assertIsNone(agent.handle({"action": "system.button"})["refused"])  # shown for a while
 
 
 if __name__ == "__main__":

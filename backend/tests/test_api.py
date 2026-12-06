@@ -152,6 +152,7 @@ def test_malformed_node_messages_do_not_break_the_api(client):
         ws.send_text('{"t":"event","kind":"component.error","data":{"v":NaN,"device_id":"wt-ffffffffffff"}}')
         ws.send_text(json.dumps({"t": "event", "kind": "config.applied", "data": "x"}))
         assert client.get("/api/nodes").status_code == 200
+        assert client.get("/api/state").status_code == 200
         with client.websocket_connect("/api/ui/ws") as ui:
             assert json.loads(ui.receive_text())["t"] == "snapshot"
     assert core.hub.catalog_cache[known] == [{"driver": "sim", "channels": [{"name": "value"}]}]

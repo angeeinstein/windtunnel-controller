@@ -97,7 +97,7 @@ class Core:
         self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": [], "last_job": None}
         # The question after a press of the Pi's power button (agent `system.button`): open while
         # it waits for an answer, with the seconds left.
-        self.power_button: dict[str, Any] = {"open": False, "left_s": 0.0}
+        self.power_button: dict[str, Any] = {"open": False, "left_s": 0.0, "refused": None}
         self.https_up = False  # the HTTPS server runs (cli._run_https): the screens offer https:// links
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
@@ -321,9 +321,10 @@ class Core:
     def set_power_button(self, res: dict) -> None:
         """Takes the agent's `system.button` answer; the screens hear when the question opens
         (again: a new press) or closes."""
-        new = {"open": bool(res.get("open")), "left_s": float(res.get("left_s") or 0.0)}
+        new = {"open": bool(res.get("open")), "left_s": float(res.get("left_s") or 0.0), "refused": res.get("refused")}
         presses = res.get("presses")
-        changed = new["open"] != self.power_button["open"] or (new["open"] and presses != self.power_button.get("presses"))
+        changed = (new["open"] != self.power_button["open"] or (new["open"] and presses != self.power_button.get("presses"))
+                   or new["refused"] != self.power_button["refused"])
         self.power_button = {**new, "presses": presses}
         if changed:
             self.ui.event("power.button", new)
@@ -334,7 +335,9 @@ class Core:
         shuts down at once)."""
         while True:
             try:
-                self.set_power_button(await self.agent.call("system.button", timeout=3))
+                # With the number of screens: with none, nobody could answer, and a press shuts down.
+                self.set_power_button(await self.agent.call("system.button", {"screens": len(self.ui.clients)},
+                                                            timeout=3))
             except (TimeoutError, AgentError, OSError):
                 pass
             await asyncio.sleep(1)

@@ -1459,11 +1459,13 @@ async def power_button(body: ButtonBody, c: Core = Depends(core)) -> dict:
     else:
         if not (await _agent(c, "system.button")).get("open"):
             raise fail(409, "not_pressed", "The power button was pressed too long ago. Press it again to shut down.")
-        c.control.stop("power button")
+        # First the shutdown, which the agent refuses while an update runs: a refused one must not
+        # stop a test. It follows in 3 s; stopping the backend stops the fan, and so does this.
         await _agent(c, "system.shutdown")
+        c.control.stop("power button")
         await _agent(c, "system.button.cancel")
     c.set_power_button(await _agent(c, "system.button"))
-    return {k: c.power_button[k] for k in ("open", "left_s")}
+    return {k: c.power_button[k] for k in ("open", "left_s", "refused")}
 
 
 @router.get("/display")
