@@ -41,6 +41,7 @@ import signal
 import socket
 import socketserver
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -402,6 +403,11 @@ def job_start(kind, title, argv, env=None, cleanup=None):
         open(job_path(job_id, ".log"), "w").close()
         runner = [sys.executable, os.path.abspath(__file__), "run-job", job_id]
         if systemd_available():
+            if shutil.which("systemd-inhibit"):
+                # The power button does not shut down while a job runs, also while the agent
+                # itself is restarted by it (an update): logind leaves the key alone meanwhile.
+                runner = ["systemd-inhibit", "--what=handle-power-key", "--mode=block", "--who=Wind tunnel",
+                          f"--why={title} is running", *runner]
             # Its own unit: survives restarts of the agent and the backend. A transient unit
             # starts with a clean environment, so the agent's settings are passed on.
             settings = [f"--setenv={key}={os.environ[key]}" for key in JOB_SETTINGS if key in os.environ]
@@ -1298,12 +1304,132 @@ def system_shutdown(_args):
     return power("poweroff")
 
 
+# ---- The power button (Raspberry Pi 5, J2 header) --------------------------------------------
+#
+# A short press asks on the screens before the Pi shuts down (the backend shows the question
+# while `system.button` says it is open); a second press within BUTTON_WINDOW_S confirms it.
+# The agent holds logind's handle-power-key lock so logind leaves the key to it; when the agent
+# is not running, logind's own setting (HandlePowerKey=poweroff, ansible/roles/base) shuts down.
+# When the backend has not called for BACKEND_SILENT_S, nobody could answer the question, and
+# a press shuts down at once. Holding the button cuts the power in the Pi's power controller,
+# whatever any software does.
+
+BUTTON_WINDOW_S = 30
+BACKEND_SILENT_S = 15
+KEY_POWER, EV_KEY = 116, 1
+INPUT_EVENT = struct.Struct("llHHi")  # struct input_event on a 64-bit kernel
+
+button_lock = threading.Lock()
+button = {"found": False, "pressed_at": None, "presses": 0, "refused": None, "refused_at": 0.0, "screens": 0}
+last_contact = [0.0]  # time.monotonic() of the backend's latest request
+REFUSED_SHOWN_S = 15  # how long system.button reports a refused shutdown
+
+
+def button_decision(now, pressed_at, contact_at, screens):
+    """What a press does: "twice" (a second press while the question is open), "alone" (nobody
+    can answer: the backend has not called lately, or no screen is connected to it), or "ask"."""
+    if pressed_at is not None and now - pressed_at < BUTTON_WINDOW_S:
+        return "twice"
+    if now - contact_at > BACKEND_SILENT_S or screens == 0:
+        return "alone"
+    return "ask"
+
+
+def button_press():
+    with button_lock:
+        now = time.monotonic()
+        decision = button_decision(now, button["pressed_at"], last_contact[0], button["screens"])
+        if decision == "ask":
+            button["pressed_at"] = now
+            button["presses"] += 1
+            log("power button: asking on the screens")
+            return
+        button["pressed_at"] = None
+    log("power button: " + ("pressed again, shutting down" if decision == "twice"
+                            else "the wind tunnel program does not answer, shutting down"))
+    try:
+        power("poweroff")
+    except Refused as error:
+        log(f"power button: not shutting down: {error}")
+        with button_lock:  # the screens say so (system.button), or the person would pull the plug
+            button["refused"], button["refused_at"] = str(error), time.monotonic()
+
+
+def power_button_device():
+    """The Pi 5's power button as an input device, or None."""
+    for path in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        if (read(path) or "").strip() == "pwr_button":
+            return "/dev/input/" + path.split("/")[4]
+    return None
+
+
+def watch_button():
+    device = power_button_device()
+    if not device:
+        log("power button: none found (only a Raspberry Pi 5 has one)")
+        return
+    inhibitor = None
+    try:
+        with open(device, "rb", buffering=0) as events:
+            if shutil.which("systemd-inhibit"):
+                # Ends with the agent's service (systemd stops it along), or below when the
+                # button cannot be read any more: then logind's own setting shuts down.
+                inhibitor = subprocess.Popen(
+                    ["systemd-inhibit", "--what=handle-power-key", "--mode=block", "--who=Wind tunnel",
+                     "--why=The wind tunnel asks on its screens before it shuts down", "sleep", "infinity"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with button_lock:
+                button["found"] = True
+            log(f"power button: watching {device}")
+            while True:
+                data = events.read(INPUT_EVENT.size * 16)
+                if not data:
+                    break
+                for offset in range(0, len(data) - INPUT_EVENT.size + 1, INPUT_EVENT.size):
+                    _, _, kind, code, value = INPUT_EVENT.unpack_from(data, offset)
+                    if kind == EV_KEY and code == KEY_POWER and value == 1:
+                        try:
+                            button_press()
+                        except Exception as error:  # noqa: BLE001 - the next press must still work
+                            log(f"power button: {error!r}")
+    except OSError as error:
+        log(f"power button: cannot read {device}: {error}")
+    finally:
+        with button_lock:
+            button["found"] = False
+        if inhibitor:
+            inhibitor.terminate()
+        log("power button: no longer read here; logind shuts down on a press")
+
+
+@action("system.button", optional=("screens",))
+def system_button(args):
+    with button_lock:
+        if "screens" in args:  # how many screens could show the question
+            button["screens"] = int_arg(args, "screens", 0, 1000)
+        now = time.monotonic()
+        pressed_at = button["pressed_at"]
+        left = BUTTON_WINDOW_S - (now - pressed_at) if pressed_at is not None else 0
+        if left <= 0:
+            button["pressed_at"], left = None, 0
+        refused = button["refused"] if now - button["refused_at"] < REFUSED_SHOWN_S else None
+        return {"found": button["found"], "presses": button["presses"], "open": left > 0, "left_s": round(left, 1),
+                "refused": refused}
+
+
+@action("system.button.cancel")
+def system_button_cancel(_args):
+    with button_lock:
+        button["pressed_at"] = None
+    return {"open": False}
+
+
 # ---- The socket server ----------------------------------------------------------------------
 
 
 # Read-only actions the backend polls: not logged when they succeed.
 QUIET = {"ping", "job.status", "job.log", "job.list", "ap.get", "uplink.status", "uplink.list", "usb.list",
-         "serial.list", "update.check"}
+         "serial.list", "update.check", "system.button"}
 
 
 def respond(raw):
@@ -1313,6 +1439,7 @@ def respond(raw):
             request = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise Refused("the request is not valid JSON") from None
+        last_contact[0] = time.monotonic()  # the backend is there to ask about the power button
         result = handle(request)
         reply = {"ok": True, "result": result}
         if request.get("action") not in QUIET:
@@ -1376,6 +1503,7 @@ def serve():
     os.makedirs(jobs_dir(), mode=0o700, exist_ok=True)
     flash_leftovers()
     ap_resume()
+    threading.Thread(target=watch_button, daemon=True).start()
     with Server(SOCKET, Handler) as server:
         log(f"windtunnel agent {VERSION} on {SOCKET} (checkout {CHECKOUT or 'not set'})")
         signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())

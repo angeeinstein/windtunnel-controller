@@ -95,6 +95,9 @@ class Core:
         self.store.on_channel(lambda ch: self.ui.event("channels.changed", {"key": ch.key}))
         self.jobs = Jobs(self.ui.event)
         self.flags: dict[str, Any] = {"uplink": None, "update": None, "usb": [], "last_job": None}
+        # The question after a press of the Pi's power button (agent `system.button`): open while
+        # it waits for an answer, with the seconds left.
+        self.power_button: dict[str, Any] = {"open": False, "left_s": 0.0, "refused": None}
         self.https_up = False  # the HTTPS server runs (cli._run_https): the screens offer https:// links
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
@@ -294,6 +297,8 @@ class Core:
     def system_flags(self) -> dict:
         # usb_simulated: USB sticks are simulated here (a demo), so the screens offer to pretend one is plugged in
         return {"usb_simulated": self.agent.simulates("usb"),
+                # the power button is simulated (a demo): the screens offer to press it
+                "power_simulated": self.agent.simulates("system"),
                 # where https:// answers (D54): null while it does not run (no certificate, port taken)
                 "https_port": self.settings.https_port if self.https_up else None,
                 "uplink": self.flags.get("uplink"),
@@ -312,6 +317,30 @@ class Core:
                 except (TimeoutError, AgentError, OSError):
                     self.flags[key] = [] if key == "usb" else None
             await asyncio.sleep(10)
+
+    def set_power_button(self, res: dict) -> None:
+        """Takes the agent's `system.button` answer; the screens hear when the question opens
+        (again: a new press) or closes."""
+        new = {"open": bool(res.get("open")), "left_s": float(res.get("left_s") or 0.0), "refused": res.get("refused")}
+        presses = res.get("presses")
+        changed = (new["open"] != self.power_button["open"] or (new["open"] and presses != self.power_button.get("presses"))
+                   or new["refused"] != self.power_button["refused"])
+        self.power_button = {**new, "presses": presses}
+        if changed:
+            self.ui.event("power.button", new)
+
+    async def watch_power_button(self) -> None:
+        """Asks the agent once a second whether the power button was pressed. These calls also
+        tell the agent that someone can answer the question on the screens (otherwise a press
+        shuts down at once)."""
+        while True:
+            try:
+                # With the number of screens: with none, nobody could answer, and a press shuts down.
+                self.set_power_button(await self.agent.call("system.button", {"screens": len(self.ui.clients)},
+                                                            timeout=3))
+            except (TimeoutError, AgentError, OSError):
+                pass
+            await asyncio.sleep(1)
 
     # --- update, repair, roll back: agent jobs that restart this backend near their end ----------
     def follow_system_job(self, kind: str, title: str, agent_job: str | None = None) -> Any:
@@ -486,7 +515,8 @@ class Core:
         self.ui.loop = loop
         self.jobs.loop = loop
         for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
-                     self.refresh_flags(), self.clock_watch(), self.resume_system_job(), self.outputs.run()):
+                     self.refresh_flags(), self.clock_watch(), self.resume_system_job(), self.outputs.run(),
+                     self.watch_power_button()):
             self.tasks.append(loop.create_task(coro))
         pending = self.db.get_setting("ap_rollback")
         if pending:  # an AP change was waiting for confirmation when the backend stopped

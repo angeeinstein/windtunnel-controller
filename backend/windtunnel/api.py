@@ -1441,6 +1441,33 @@ async def power(body: PowerBody, c: Core = Depends(core)) -> dict:
     return await _agent(c, "system.reboot" if body.action == "restart" else "system.shutdown")
 
 
+class ButtonBody(Body):
+    action: Literal["shutdown", "cancel", "press"]
+
+
+@router.post("/system/power/button")
+async def power_button(body: ButtonBody, c: Core = Depends(core)) -> dict:
+    """The answer to the question a press of the Pi's power button opens on the screens. No PIN:
+    whoever pressed it stands at the machine, and only the 30 s after a press accept it. `press`
+    stands in for the button in a demo."""
+    if body.action == "press":
+        if not c.agent.simulates("system"):
+            raise fail(404, "not_found", "Only a demo simulates the power button.")
+        await _agent(c, "system.button.press")
+    elif body.action == "cancel":
+        await _agent(c, "system.button.cancel")
+    else:
+        if not (await _agent(c, "system.button")).get("open"):
+            raise fail(409, "not_pressed", "The power button was pressed too long ago. Press it again to shut down.")
+        # First the shutdown, which the agent refuses while an update runs: a refused one must not
+        # stop a test. It follows in 3 s; stopping the backend stops the fan, and so does this.
+        await _agent(c, "system.shutdown")
+        c.control.stop("power button")
+        await _agent(c, "system.button.cancel")
+    c.set_power_button(await _agent(c, "system.button"))
+    return {k: c.power_button[k] for k in ("open", "left_s", "refused")}
+
+
 @router.get("/display")
 def get_display(c: Core = Depends(core)) -> dict:
     return c.db.get_setting("display", {"theme": "auto", "vunit": "m/s", "decimal": "."})

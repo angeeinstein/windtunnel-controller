@@ -127,6 +127,7 @@ class UiHub:
             "pin": core.auth.info(core.settings.simulated),
             "display": core.db.get_setting("display", {"theme": "auto", "vunit": "m/s", "decimal": "."}),
             "system": core.system_flags(), "version": core.version(),
+            "power_button": {k: core.power_button[k] for k in ("open", "left_s", "refused")},
             "jobs": [j.as_dict(20) for j in core.jobs.jobs.values()],
         }
 

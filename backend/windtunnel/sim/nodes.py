@@ -200,7 +200,8 @@ class SimNode:
         """Effective rate per input channel, as the firmware reports it (all simulated inputs run at `period`)."""
         names = {"sdp8xx": ["dp", "temp"], "hx711": ["raw"], "servo_pwm": ["angle_cmd"], "sim": ["value"],
                  "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"], "rgb_led": ["level_cmd", "hue_cmd", "sat_cmd"],
-                 "ads1115": ["mv"], "bme280": ["pressure", "temp", "humidity"], "as5600": ["angle", "raw"]}
+                 "ads1115": ["mv"], "bme280": ["pressure", "temp", "humidity"], "as5600": ["angle", "raw"],
+                 "pulse_counter": ["rpm"]}
         return {n: 1 / self.period for n in names.get(comp.get("driver", ""), [])}
 
     async def sender(self, ws: Any) -> None:
@@ -252,6 +253,8 @@ class SimNode:
             angle = self.plant.aoa_deg - 0.02 * self.plant.v * self.plant.v / 10 + 0.03 * g()
             raw = ((-angle if p.get("invert") else angle) + float(p.get("zero_deg", 0))) % 360.0
             out += [(f"{c['id']}.angle", angle), (f"{c['id']}.raw", raw)]
+        for c in self.components("pulse_counter"):  # on the fan shaft: about 1500 rpm at full drive
+            out.append((f"{c['id']}.rpm", max(0.0, 15.0 * self.plant.drive * (1 + 0.002 * g()))))
         for c in self.components("sim"):
             out.append((f"{c['id']}.value", math.sin(time.time() * 2 * math.pi / 10)))
         for drv, ch, start in (("gpio_out", "state", "initial"), ("pwm_out", "duty", "initial")):

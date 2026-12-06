@@ -109,3 +109,5 @@ nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
 | `serial.flash` | `{port, chip, images: [{offset, path}]}` | `{job}` (esptool, with `--chip` the detected chip: a different board on the port is refused). Each `path` is in `firmware_dir`, or a file the backend made in `data_dir` (owned by `windtunnel`, one link). No link is followed; esptool flashes copies taken when the request arrives. |
 | `time.set` | `{iso}` | `{time}`; only when NTP is not synced |
 | `system.reboot` · `system.shutdown` | – | `{in_seconds}`: delayed by 3 s |
+| `system.button` | `screens?` | `{found, presses, open, left_s, refused}`: the Pi 5's power button. A short press opens a question for 30 s (`open`, `left_s` left); a second press within it shuts down. A press while the backend has not called for 15 s, or with `screens` 0 (no screen connected), shuts down at once: nobody could answer. `refused`: why a shutdown by the button did not happen (a job running), for 15 s. The backend polls this once a second with the number of screens. |
+| `system.button.cancel` | – | `{open: false}`: closes the question |

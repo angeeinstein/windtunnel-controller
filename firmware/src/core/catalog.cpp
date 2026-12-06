@@ -89,14 +89,31 @@ void check_rgb_led(const ComponentConfig& c, const board::Chip&, std::vector<Iss
     errors.push_back({c.id, "failsafe.value", "failsafe value must be within 0..100 (% brightness)"});
 }
 
-void check_gpio_in(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>& errors,
-                   std::vector<Issue>&) {
+// gpio_in and pulse_counter: an internal pull resistor only on a pin that has one.
+void check_pull(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>& errors, std::vector<Issue>&) {
   auto it = c.pins.find("pin");
   if (it != c.pins.end() && board::gpio_no_pulls(chip, it->second) && c.params.str("pull") != "none")
     errors.push_back({c.id, "params.pull",
                       "GPIO " + std::to_string(it->second) + " has no internal pull resistors (GPIO " +
                           board::pin_list(chip.no_pulls) + " on the " + chip.title +
                           "); use pull \"none\" and an external resistor"});
+}
+
+void check_pulse_counter(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>& errors,
+                         std::vector<Issue>& warnings) {
+  check_pull(c, chip, errors, warnings);
+  // ESP32 errata 3.11: GPIO 36 and 39 see short false low pulses whenever the
+  // SAR ADC is switched on, and WiFi uses it; ESP-IDF warns against
+  // interrupts on them.
+  auto pin = c.pins.find("pin");
+  if (pin != c.pins.end() && std::string(chip.name) == "esp32" && (pin->second == 36 || pin->second == 39))
+    errors.push_back({c.id, "pins.pin",
+                      "GPIO " + std::to_string(pin->second) +
+                          " of the ESP32 sees false edges while the ADC is used (WiFi uses it); choose another pin"});
+  // Two pulses at least min_gap_us apart must fit in the timeout to give a speed.
+  if (int64_t(c.params.integer("timeout_ms")) * 1000 <= c.params.integer("min_gap_us"))
+    errors.push_back({c.id, "params.timeout_ms",
+                      "timeout_ms must be longer than min_gap_us, or no two pulses could ever give a speed"});
 }
 
 void check_hx711(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>&,
@@ -221,7 +238,24 @@ std::vector<DriverSpec> build() {
                 p_int("report_ms", 100, 60000, 1000,
                       "Repeat the current state at least this often; changes are sent at once")};
     d.channels = {{"state", false, "", 1}};
-    d.check = check_gpio_in;
+    d.check = check_pull;
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "pulse_counter";
+    d.title = "Pulse counter: speed in rpm from a hall or optical sensor (up to 20 kHz)";
+    d.pins = {{"pin", PinRole::Input, true}};
+    d.params = {p_senum("edge", {"rising", "falling"}, "rising", "Which edge of a pulse counts"),
+                p_senum("pull", {"up", "down", "none"}, "up",
+                        "Internal pull resistor (up for an open-collector hall sensor such as the A3144)"),
+                p_int("pulses_per_rev", 1, 1000, 1, "Pulses per revolution (magnets or marks on the shaft)"),
+                p_int("min_gap_us", 0, 100000, 20,
+                      "Glitch filter in microseconds: an edge sooner than this after the last one does not count"),
+                p_int("timeout_ms", 100, 60000, 2000, "No pulse for this many milliseconds reads as 0 rpm"),
+                p_int("rate_hz", 1, 100, 10, "Samples per second")};
+    d.channels = {{"rpm", false, "rpm", 10}};
+    d.check = check_pulse_counter;
     v.push_back(d);
   }
   {

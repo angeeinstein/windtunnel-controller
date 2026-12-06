@@ -106,7 +106,7 @@ class ProtocolTest(AgentTest):
             "uplink.list", "uplink.join", "uplink.forget", "uplink.status",
             "ap.get", "ap.set", "ap.confirm", "usb.list", "usb.mount", "usb.eject",
             "serial.list", "serial.detect", "serial.flash", "time.set", "system.reboot", "system.shutdown",
-            "job.status", "job.log", "job.stop", "serial.monitor",
+            "job.status", "job.log", "job.stop", "serial.monitor", "system.button", "system.button.cancel",
         }
         self.assertLessEqual(expected, set(agent.ACTIONS))
 
@@ -612,6 +612,43 @@ class UsbTest(AgentTest):
         self.assertEqual(calls[0][:2], ["systemd-run", "--scope"])
         self.assertIn("ntfs-3g", calls[0])
         self.assertEqual(calls[0][-2:], ["/dev/sda1", os.path.join(usb_root, "STICK")])
+
+
+class PowerButtonTest(AgentTest):
+    def test_a_press_asks_a_second_one_shuts_down(self):
+        d = agent.button_decision
+        self.assertEqual(d(100.0, None, 99.0, 1), "ask")  # the backend called a second ago
+        self.assertEqual(d(110.0, 100.0, 109.0, 1), "twice")  # pressed again within 30 s
+        self.assertEqual(d(131.0, 100.0, 130.0, 1), "ask")  # the question had closed
+        self.assertEqual(d(200.0, None, 180.0, 1), "alone")  # no backend for 20 s: nobody can answer
+        self.assertEqual(d(100.0, None, 99.0, 0), "alone")  # no screen to show the question on
+
+    def test_actions(self):
+        powered = []
+        with mock.patch.object(agent, "power", side_effect=lambda verb: powered.append(verb)):
+            agent.last_contact[0] = time.monotonic()
+            agent.handle({"action": "system.button", "args": {"screens": 1}})
+            agent.button_press()
+            state = agent.handle({"action": "system.button"})
+            self.assertTrue(state["open"])
+            self.assertGreater(state["left_s"], 29)
+            self.assertEqual(agent.handle({"action": "system.button.cancel"}), {"open": False})
+            self.assertFalse(agent.handle({"action": "system.button"})["open"])
+            agent.button_press()  # asks again after a cancel
+            agent.button_press()  # the second press shuts down
+            self.assertEqual(powered, ["poweroff"])
+            self.assertFalse(agent.handle({"action": "system.button"})["open"])
+            agent.last_contact[0] = time.monotonic() - 60
+            agent.button_press()  # no backend: at once
+            self.assertEqual(powered, ["poweroff", "poweroff"])
+
+    def test_a_refused_shutdown_is_reported(self):
+        with mock.patch.object(agent, "power", side_effect=agent.Refused("an update is running", "busy")):
+            agent.last_contact[0] = time.monotonic() - 60
+            agent.button_press()  # no exception: the button thread keeps running
+            self.assertEqual(agent.handle({"action": "system.button"})["refused"], "an update is running")
+            agent.button["refused_at"] = time.monotonic() - 60
+            self.assertIsNone(agent.handle({"action": "system.button"})["refused"])  # shown for a while
 
 
 if __name__ == "__main__":

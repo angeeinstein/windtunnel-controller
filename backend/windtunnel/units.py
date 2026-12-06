@@ -2,7 +2,7 @@
 can be shown in, and the unit a formula's result has, worked out from its inputs.
 
 A unit is a scale and powers of base units: hPa is 100 × kg·m⁻¹·s⁻². Units this table does not
-know (a node's "counts", someone's "rpm") are a base unit of their own, so they can be added to
+know (a node's "counts", a stepper's "steps") are a base unit of their own, so they can be added to
 themselves but not to anything else. Angles in degrees are a base of their own too: sin() wants
 radians, which have no unit (radians(aoa)).
 
@@ -41,6 +41,7 @@ class Unit:
 _KG_M_S = {"kg": 1, "m": -1, "s": -2}
 KNOWN: dict[str, Unit] = {
     "": Unit.of(1), "–": Unit.of(1), "%": Unit.of(0.01), "1/s": Unit.of(1, s=-1), "Hz": Unit.of(1, s=-1),
+    "rpm": Unit.of(1 / 60, s=-1),
     "m": Unit.of(1, m=1), "mm": Unit.of(1e-3, m=1), "m²": Unit.of(1, m=2), "m³": Unit.of(1, m=3), "s": Unit.of(1, s=1),
     "m/s": Unit.of(1, m=1, s=-1), "km/h": Unit.of(1 / 3.6, m=1, s=-1),
     "Pa": Unit.of(1, **_KG_M_S), "hPa": Unit.of(100, **_KG_M_S), "mbar": Unit.of(100, **_KG_M_S), "kPa": Unit.of(1000, **_KG_M_S),
@@ -53,7 +54,7 @@ KNOWN: dict[str, Unit] = {
 }
 # The name a result is given when several units fit: the first one listed here wins.
 PREFERRED = ["", "m/s", "Pa", "N", "N·m", "kg/m³", "m", "m²", "m³", "s", "1/s", "kg", "W", "V", "A", "°C", "K", "°", "%",
-             "hPa", "kPa", "mN", "N·mm", "mm", "mV", "mA", "km/h", "g/L", "g", "Hz", "mbar", "–"]
+             "hPa", "kPa", "mN", "N·mm", "mm", "mV", "mA", "km/h", "g/L", "g", "Hz", "rpm", "mbar", "–"]
 # Shown in another unit: units with the same base units, except across an offset (°C and K).
 NO_SHOW = {"°C": {"K"}, "K": {"°C"}, "": {"–", "%"}, "–": {"", "%"}, "%": {"", "–"}}
 
@@ -62,7 +63,7 @@ BASES = {"kg", "m", "s", "K", "A", "deg"}
 
 
 def _parse(name: str) -> Unit | None:
-    """A unit written as name_of() writes base units (m^2·s^-2, 0.01 kg·m^-1, [rpm]^2), or None."""
+    """A unit written as name_of() writes base units (m^2·s^-2, 0.01 kg·m^-1, [counts]^2), or None."""
     scale, _, rest = name.partition(" ") if name[:1].isdigit() else ("1", "", name)
     try:
         sc = float(scale)

@@ -23,7 +23,7 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 | Backend | 157 pytest tests: physics against the calibration data, formula parser, controller against the plant model (step, saturation, ramp), API incl. PIN flow, node handshake/adoption, config-hash compatibility with the firmware and template/catalogue compatibility, the balance calibration fit against the simulated balance (drag tilting the lift cells), and a full end-to-end run in demo mode with simulated nodes, the balance wizard included. ruff clean. |
 | Frontend | eslint + `tsc` + Vite build clean. Every screen and the main flows were clicked through in headless Chromium against the demo backend at 1920×1080 and 400×860 (the layout also at 360×740 to 2560×1440, phones in landscape included, with no page scrolling sideways; plot gestures with simulated touch): airspeed/fan control, slider live update, keypad, STOP, plots (pan/zoom/readout), runs, USB export (simulated), PIN, node configure/adopt/flash/OTA (simulated), sequences, formulas, calibration, theme/units. 1 h of 100 Hz data in two plots draws at about 20 ms per frame with 4× CPU slowdown. |
 | Firmware | Builds for the ESP32, S2, S3, C3, C5 and C6 with ESP-IDF 5.5.3 without warnings (59 to 71 % of an OTA slot); the release package of all six is made and checked locally, downloaded by the Pi's script and read by the backend. 1695 host unit-test checks, the pin rules of every chip included: validation, catalogue, batching, failsafe, decoding, and the config hash against the Python reference. |
-| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 29 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
+| Deployment | shellcheck, yamllint, ansible-lint (production profile), playbook syntax check, 39 agent unit tests, dry runs (`--check`) of both profiles on Ubuntu, CLI update/rollback in a throwaway clone, firmware release packaging against the real build. |
 
 ## On-site checklist (first install)
 
@@ -37,6 +37,7 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 8. **Safety behaviour:** STOP; pull the pitot node's power while running in airspeed mode (the fan must ramp down with an alarm); with the fan in fan power mode, check that the airspeed reads positive (swapped tubes read negative and airspeed mode refuses to start); close the browser while running (the fan must stop after 60 s).
 9. **Access point change:** on the System screen change the AP passphrase and do *not* confirm. After the revert time the old passphrase must work again, and both nodes must reconnect by themselves (they get the old credentials back 15 s before the revert). Then change it again and confirm, and check that the nodes follow.
 10. **Update path:** with internet over the phone, run *Check for updates* and *Install update* once from the System screen.
+11. **Power button (J2):** a short press shows the question on the touchscreen; *Cancel* closes it. A press and a second press shuts down (the fan output drops to 0 V first). With the service stopped (`sudo systemctl stop windtunnel`), a single press shuts down at once. Pressed again, the Pi starts.
 
 ## Known limitations / later
 
@@ -47,6 +48,10 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 * The `ads1115`, `bme280` and `as5600` drivers (firmware 1.0.8) and the measured ambient pressure,
   humidity and model angle (D59) are tested on the host and in demo mode only, not on the chips.
   An energy meter for the cabinet's three-phase supply is planned; the meter is still to be chosen.
+* The `pulse_counter` driver (firmware 1.0.10: the fan's speed in rpm from a hall or optical sensor
+  on the shaft, or any pulse source up to about 20 kHz) is tested on the host and in demo mode only
+  (the simulated node reports about 1500 rpm at full drive), not with a sensor on a chip. Channels
+  in rpm can be shown in Hz or 1/s.
 * Test matrix (airspeed × AoA) is a placeholder, as agreed.
 * Outputs on a node (a switch, the dimmable `pwm_out`, RGB LEDs, a servo) are controlled from
   the node cards and, where chosen in Configure, from the Tunnel screen; a servo moves the AoA

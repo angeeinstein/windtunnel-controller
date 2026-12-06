@@ -15,6 +15,7 @@ from windtunnel.physics import (
     moment_about,
 )
 from windtunnel.sim.plant import Plant
+from windtunnel.units import factor, infer, same_quantity, show_units, units_like
 
 
 def test_legacy_fit_matches_documented_coefficients():
@@ -157,3 +158,32 @@ def test_deeply_nested_formula_is_refused_not_crashing():
     assert Formula("((lift / (q * area)))").names == ["area", "lift", "q"]
     # a long flat sum is not nested, however many terms it has
     assert Formula("+".join(["q"] * 160)).evaluate({"q": 1.0}) == 160
+
+
+def test_rpm_is_a_rotation_rate_like_hz():
+    # A pulse_counter channel in rpm is the same quantity as Hz and 1/s, 60 rpm to the hertz.
+    assert same_quantity("rpm", "Hz") and same_quantity("rpm", "1/s")
+    assert factor("rpm", "Hz") == pytest.approx(1 / 60)
+    assert factor("Hz", "rpm") == pytest.approx(60)
+    assert {"Hz", "1/s"} <= set(show_units("rpm")) and show_units("rpm")[0] == "rpm"
+    assert "rpm" in show_units("Hz") and "rpm" in units_like("1/s")
+    # Values compute as stored: fan / 60 is still counted in rpm, a rotation rate (1/s)
+    found = infer(Formula("fan / 60"), {"fan": "rpm"})
+    assert found.quantity == "1/s" and found.unit == "rpm"
+    # ... so it can be labelled in 1/s or Hz, and a speed of rotation times a length is a speed.
+    assert "1/s" in units_like(found.unit) and "Hz" in units_like(found.unit)
+    assert infer(Formula("fan * 0.1"), {"fan": "rpm"}).quantity == "1/s"
+    assert infer(Formula("fan / 60 * r"), {"fan": "rpm", "r": "m"}).quantity == "m/s"
+
+
+def test_simulated_pulse_counter_follows_the_fan():
+    from windtunnel.sim.nodes import SimNode
+
+    node = SimNode("aoa", "ws://unused", "t", Plant(), "000001")
+    node.config = {"components": [{"id": "fan", "driver": "pulse_counter", "pins": {"pin": 27}}]}
+    assert node.rates(node.config["components"][0]) == {"rpm": 10.0}
+    assert dict(node.read_all()) == {"fan.rpm": 0.0}  # standing still
+    node.plant.drive = 100
+    assert dict(node.read_all())["fan.rpm"] == pytest.approx(1500, rel=0.02)
+    node.plant.drive = 40
+    assert dict(node.read_all())["fan.rpm"] == pytest.approx(600, rel=0.02)

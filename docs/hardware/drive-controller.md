@@ -71,6 +71,7 @@ Set the **setpoint to 0** first (potentiometer to zero, or **0 V on the BNC inpu
 * **Acceleration is limited by the current limit (27).** If the lamp (23) lights, the airspeed cannot follow the setpoint. Our PID must handle saturation (anti-windup). The cabinet's ramp time is not documented, so we need to identify the plant from a step response.
 * **Possible additional measurements (optional, later):**
   * **Fan speed from the tacho signal** (10 V per 1000 rpm), which gives RPM logging and better diagnostics. It must be tapped with an **isolated**, high-impedance measurement so that the drive's own speed loop is not disturbed.
+    The node firmware has two ways to measure it: the tacho voltage, isolated (an isolation amplifier) and divided down to the ADS1115's range, into an `ads1115` input, then scaled to rpm on the Channels screen (a scaled sensor; 10 V at the tacho = 1000 rpm); or, without touching the cabinet, a hall or optical sensor on the fan shaft read by the `pulse_counter` driver, which reports rpm directly (wiring in [firmware/README.md](../../firmware/README.md#wiring-a-pulse-sensor)).
   * The status lamps (drive on, zero speed, current limit, fault) could be read through optocouplers.
 
   Both require work inside a 380 V cabinet, so they should only be done by a qualified electrician.

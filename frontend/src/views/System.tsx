@@ -811,6 +811,7 @@ function TimeDialog({ close }: { close: Close }) {
 
 function AdminPanel() {
   const admin = useAdmin();
+  const powerSimulated = useLive((s) => s.system?.power_simulated ?? false);
   const until = useLive((s) => s.adminUntil);
   useNow(1000);
   const left = Math.max(0, Math.round((until - Date.now()) / 1000));
@@ -864,7 +865,7 @@ function AdminPanel() {
           className="btn danger"
           onClick={() =>
             requireAdmin(
-              () => confirmDialog('Shut down', 'The fan stops and the Pi powers off. Switch it back on at the power supply.', 'Shut down', () => power('shutdown'), 'danger'),
+              () => confirmDialog('Shut down', 'The fan stops and the Pi powers off. Press its power button to switch it back on.', 'Shut down', () => power('shutdown'), 'danger'),
               'Shutting down needs the admin PIN.',
             )
           }
@@ -872,6 +873,11 @@ function AdminPanel() {
           <Icon name="lock" />
           Shut down
         </button>
+        {powerSimulated ? (
+          <button className="btn" onClick={() => void api.post('/api/system/power/button', { body: { action: 'press' } }).catch((e) => toast(errorMessage(e), 'err'))}>
+            Press the power button (demo)
+          </button>
+        ) : null}
       </div>
     </section>
   );

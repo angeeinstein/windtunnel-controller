@@ -3,7 +3,7 @@
 import { api } from '../api/client';
 import type { Job } from '../api/models';
 import type { ClientMsg, ServerMsg } from '../api/ws';
-import { emitEvent, live, setChannels, setConn, setLive } from './live';
+import { emitEvent, live, powerButtonState, setChannels, setConn, setLive, type PowerButtonMsg } from './live';
 import { seriesStore } from './series';
 
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
@@ -148,6 +148,7 @@ class Connection {
           adminUntil: msg.admin_remaining > 0 ? Date.now() + msg.admin_remaining * 1000 : 0,
           // Jobs as the backend knows them now: one that ended with a backend restart is gone.
           jobs: Object.fromEntries(msg.jobs.map((j) => [j.id, j])),
+          powerButton: powerButtonState(msg.power_button),
         });
         seriesStore.connectionOpened();
         this.send({ t: 'subscribe', channels: this.subs });
@@ -197,6 +198,8 @@ class Connection {
       setLive({ pin: data as never });
     } else if (kind === 'constants.changed') {
       setLive({ constants: data as never });
+    } else if (kind === 'power.button') {
+      setLive({ powerButton: powerButtonState(data as unknown as PowerButtonMsg) });
     } else if (kind === 'setup.changed') {
       setLive({ setup: data as never });
     } else if (kind === 'controller.changed') {

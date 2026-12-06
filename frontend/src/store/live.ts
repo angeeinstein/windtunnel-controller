@@ -36,6 +36,9 @@ export interface LiveState {
   runsVersion: number;
   /** goes up when an output, its role or its place on the Tunnel screen changed (outputs.changed) */
   outputsVersion: number;
+  /** the question after a press of the Pi's power button: open, until (browser ms); refused: why
+      a shutdown by the button did not happen (an update running), for a few seconds */
+  powerButton: { open: boolean; until: number; refused: string | null; refusedAt: number };
 }
 
 export const DEFAULT_DISPLAY: Display = { theme: 'auto', vunit: 'm/s', decimal: '.' };
@@ -64,9 +67,24 @@ export const useLive = create<LiveState>()(() => ({
   jobs: {},
   runsVersion: 0,
   outputsVersion: 0,
+  powerButton: { open: false, until: 0, refused: null, refusedAt: 0 },
 }));
 
 export const live = () => useLive.getState();
+
+/** The power button's question from the backend's answer: `left_s` as a time on this browser's clock. */
+export const powerButtonState = (r: PowerButtonMsg) => ({
+  open: r.open,
+  until: Date.now() + r.left_s * 1000,
+  refused: r.refused ?? null,
+  // when this message brought the refusal: each one is shown once, also with the same reason
+  refusedAt: r.refused ? Date.now() : 0,
+});
+export interface PowerButtonMsg {
+  open: boolean;
+  left_s: number;
+  refused?: string | null;
+}
 export const setLive = (p: Partial<LiveState> | ((s: LiveState) => Partial<LiveState>)) => useLive.setState(p);
 
 /** The newest job of these kinds, by its start time (not by object order: JavaScript lists
