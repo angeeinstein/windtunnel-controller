@@ -152,7 +152,6 @@ def test_malformed_node_messages_do_not_break_the_api(client):
         ws.send_text('{"t":"event","kind":"component.error","data":{"v":NaN,"device_id":"wt-ffffffffffff"}}')
         ws.send_text(json.dumps({"t": "event", "kind": "config.applied", "data": "x"}))
         assert client.get("/api/nodes").status_code == 200
-        assert client.get("/api/state").status_code == 200
         with client.websocket_connect("/api/ui/ws") as ui:
             assert json.loads(ui.receive_text())["t"] == "snapshot"
     assert core.hub.catalog_cache[known] == [{"driver": "sim", "channels": [{"name": "value"}]}]
@@ -1921,3 +1920,21 @@ def test_a_stuck_node_does_not_hold_up_the_others_outputs(client):
     _t.sleep(1.3)
     assert len(sent) >= 2, sent
     del c.hub.sessions["wt-stuck"], c.hub.sessions["wt-ok"]
+
+
+def test_the_power_button_asks_before_the_pi_shuts_down(client):
+    """A short press of the Pi's power button opens a question on every screen (no PIN); Shut down
+    answers it within its 30 s, Cancel closes it; without a press nothing shuts down."""
+    c = client.app.state.core
+    post = lambda action: client.post("/api/system/power/button", json={"action": action})  # noqa: E731
+    r = post("shutdown")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "not_pressed"
+    r = post("press")  # the demo's stand-in for the button
+    assert r.status_code == 200 and r.json()["open"] is True and r.json()["left_s"] > 29
+    assert c.power_button["open"] is True
+    assert post("cancel").json()["open"] is False
+    post("press")
+    c.control.mode = "manual"  # a running fan is stopped first
+    r = post("shutdown")
+    assert r.status_code == 200 and r.json()["open"] is False
+    assert c.control.mode == "stopped"

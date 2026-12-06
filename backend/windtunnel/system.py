@@ -115,6 +115,8 @@ class SimulatedAgent:
         self.ap = {"ssid": "windtunnel", "channel": 6, "psk": "demo-passphrase"}
         self.ap_old: dict | None = None
         self.ap_deadline = 0.0
+        self.button_at: float | None = None  # a simulated press of the power button (demo)
+        self.button_presses = 0
 
     def _job(self, kind: str, title: str, lines: list[str]) -> dict:
         jid = f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}-{secrets.token_hex(2)}"
@@ -240,7 +242,20 @@ class SimulatedAgent:
         if action == "time.set":
             return {"time": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}
         if action in ("system.reboot", "system.shutdown"):
+            self.button_at = None
             return {"in_seconds": 3}  # demo: nothing happens
+        if action == "system.button":  # the real agent's answer: 30 s to answer a press
+            left = 30 - (time.monotonic() - self.button_at) if self.button_at is not None else 0
+            if left <= 0:
+                self.button_at, left = None, 0
+            return {"found": True, "presses": self.button_presses, "open": left > 0, "left_s": round(left, 1)}
+        if action == "system.button.cancel":
+            self.button_at = None
+            return {"open": False}
+        if action == "system.button.press":  # demo only: what the real agent reads from the button
+            self.button_presses += 1
+            self.button_at = time.monotonic()
+            return {"open": True}
         raise AgentError(f"unknown action {action}")
 
 

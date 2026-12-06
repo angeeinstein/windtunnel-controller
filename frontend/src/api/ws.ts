@@ -23,6 +23,8 @@ export interface SnapshotMsg {
   version: Record<string, unknown>;
   /** the backend's jobs (a restarted backend has none of the earlier ones) */
   jobs: Job[];
+  /** the question after a press of the Pi's power button (event power.button the same) */
+  power_button: { open: boolean; left_s: number };
 }
 
 /** 10 Hz. `nodes`, `run` and `system` only on every 10th frame; `admin_remaining` is null on the others. */

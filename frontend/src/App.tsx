@@ -9,6 +9,7 @@ import { connection } from './store/connection';
 import { noteStop, useLive } from './store/live';
 import { lockAdmin, requireAdmin } from './ui/dialogs';
 import { Overlays } from './ui/Overlays';
+import { PowerButtonQuestion } from './ui/PowerButton';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { toast } from './ui/overlay-store';
 import { TunnelView } from './views/Tunnel';
@@ -290,6 +291,7 @@ export function App() {
         </main>
       </div>
       <Overlays />
+      <PowerButtonQuestion />
     </>
   );
 }

@@ -223,3 +223,25 @@
     block: "{{ lookup('ansible.builtin.template', 'config.txt.j2') }}"
   notify: Flag restart
   when: wt_pi and base_config_txt.stat.exists
+
+# The Pi 5's power button (J2 header): a short press asks on the screens before it shuts down
+# (the agent holds logind's power-key lock and reads the button). When the agent does not run,
+# logind shuts down cleanly itself; the desktop's own handler is not running in the kiosk.
+- name: Create the directory for logind's settings
+  ansible.builtin.file:
+    path: /etc/systemd/logind.conf.d
+    state: directory
+    mode: "0755"
+  when: wt_pi
+
+- name: Let a short press of the power button shut down cleanly
+  ansible.builtin.copy:
+    dest: /etc/systemd/logind.conf.d/zz-windtunnel-power-button.conf
+    mode: "0644"
+    content: |
+      # Managed by the wind tunnel controller (ansible/roles/base). While the wind tunnel
+      # agent runs it takes the power key and asks on the screens first.
+      [Login]
+      HandlePowerKey=poweroff
+  notify: Flag restart
+  when: wt_pi

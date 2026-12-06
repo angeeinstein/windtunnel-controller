@@ -1298,6 +1298,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/power/button": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Power Button
+         * @description The answer to the question a press of the Pi's power button opens on the screens. No PIN:
+         *     whoever pressed it stands at the machine, and only the 30 s after a press accept it. `press`
+         *     stands in for the button in a demo.
+         */
+        post: operations["power_button_api_system_power_button_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/display": {
         parameters: {
             query?: never;
@@ -1610,6 +1632,14 @@ export interface components {
              * @default
              */
             name?: string;
+        };
+        /** ButtonBody */
+        ButtonBody: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "shutdown" | "cancel" | "press";
         };
         /** CalibrationBody */
         CalibrationBody: {
@@ -4749,6 +4779,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PowerBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    power_button_api_system_power_button_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ButtonBody"];
             };
         };
         responses: {

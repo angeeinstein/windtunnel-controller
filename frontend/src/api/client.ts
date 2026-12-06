@@ -90,6 +90,7 @@ interface ResponseMap {
   'post /api/system/update/check': M.UpdateInfo;
   'post /api/system/update/install': M.Job;
   'post /api/system/rollback': M.Job;
+  'post /api/system/power/button': { open: boolean; left_s: number };
   'post /api/system/repair': M.Job;
   'get /api/system/network': M.NetworkInfo;
   'put /api/system/ap': { changed: boolean; revert_in?: number };

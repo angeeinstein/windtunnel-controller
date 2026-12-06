@@ -331,6 +331,8 @@ export interface SystemFlags {
   https_port: number | null;
   /** USB sticks are simulated here (a demo): the screens offer to pretend one is plugged in */
   usb_simulated: boolean;
+  /** a demo: the System screen offers to press the simulated power button */
+  power_simulated: boolean;
   uplink: Uplink | null;
   update: UpdateInfo | null;
   usb: UsbDevice[] | null;

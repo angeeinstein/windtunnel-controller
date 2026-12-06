@@ -43,6 +43,10 @@ the access point change and revert, and an update from the UI (07-status, steps 
 * **SDP811** on SDA 16, SCL 5, 3.3 V. If the airspeed reads negative, the two tubes are swapped.
 * The status LED is on GPIO2. Espressif's own DevKitC has none (only a red power LED): then
   look at the Nodes screen instead.
+* **Power button** on the Pi 5's J2 header (marked PWR BUT). Off: a press starts the Pi.
+  On: a short press asks on the screen whether to shut down (a second press or *Shut down*
+  confirms; the fan stops first). Holding it down cuts the power without shutting down: only
+  when the Pi no longer responds.
 
 ## If something fails
 
