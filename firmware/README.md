@@ -745,7 +745,7 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 | `hx711` | `dout` (input), `sck` (output) | `gain` 128/64/32 (128), `avg` 1–64 (1), `rate_hz` 10/80 (10) | `raw` counts | – |
 | `servo_pwm` | `signal` (output) | `min_us`/`max_us` 500–2500 (1000/2000), `min_deg`/`max_deg` ±360 (−45/45), `max_rate_deg_s` 0–1000, 0 = none (30) | out `angle` deg, in `angle_cmd` deg | – |
 | `gpio_in` | `pin` (input) | `pull` none/up/down (none), `invert`, `debounce_ms` 0–1000 (10), `poll_hz` 1–1000 (100), `report_ms` 100–60000 (1000) | `state` 0/1 | – |
-| `pulse_counter` | `pin` (input) | `edge` rising/falling (rising), `pull` up/down/none (up), `pulses_per_rev` 1–1000 (1), `min_gap_us` 0–100000 (50), `timeout_ms` 100–60000 (2000), `rate_hz` 1–100 (10) | `rpm` rpm | – |
+| `pulse_counter` | `pin` (input) | `edge` rising/falling (rising), `pull` up/down/none (up), `pulses_per_rev` 1–1000 (1), `min_gap_us` 0–100000 (20, well below the 50 µs between pulses at 20 kHz, as the interrupt's own timing varies), `timeout_ms` 100–60000 (2000), `rate_hz` 1–100 (10) | `rpm` rpm | – |
 | `gpio_out` | `pin` (output) | `initial` (false), `invert`, `open_drain` | out `state`, in `state_cmd` | – |
 | `pwm_out` | `pin` (output) | `freq_hz` 1–40000 (1000), `invert`, `initial` 0–100 % (0), `max_rate_pct_s` 0–10000, 0 = at once (0) | out `duty` %, in `duty_cmd` % | – |
 | `rgb_led` | `data` (output) | `count` 1–300 (1), `order` grb/rgb/brg/rbg/gbr/bgr (grb), `limit_pct` 1–100 (100), `initial` 0–100 % (0) | out `level` %, `hue` deg, `sat` %; in `level_cmd` %, `hue_cmd` deg, `sat_cmd` % | – |

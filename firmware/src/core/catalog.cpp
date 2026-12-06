@@ -250,7 +250,7 @@ std::vector<DriverSpec> build() {
                 p_senum("pull", {"up", "down", "none"}, "up",
                         "Internal pull resistor (up for an open-collector hall sensor such as the A3144)"),
                 p_int("pulses_per_rev", 1, 1000, 1, "Pulses per revolution (magnets or marks on the shaft)"),
-                p_int("min_gap_us", 0, 100000, 50,
+                p_int("min_gap_us", 0, 100000, 20,
                       "Glitch filter in microseconds: an edge sooner than this after the last one does not count"),
                 p_int("timeout_ms", 100, 60000, 2000, "No pulse for this many milliseconds reads as 0 rpm"),
                 p_int("rate_hz", 1, 100, 10, "Samples per second")};

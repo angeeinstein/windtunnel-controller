@@ -14,15 +14,15 @@ export function PowerButtonQuestion() {
   const fanOn = useLive((s) => (s.control?.mode ?? 'stopped') !== 'stopped');
   const now = useNow(500);
   const [busy, setBusy] = useState(false);
-  const [seen, setSeen] = useState<string | null>(null);
-  if (pb.refused && !pb.open && seen !== pb.refused) {
+  const [seen, setSeen] = useState(0);
+  if (pb.refused && !pb.open && seen !== pb.refusedAt) {
     // A second press while an update runs: say why nothing happens, or the plug gets pulled.
     return (
       <Modal
         title="Not shutting down"
-        close={() => setSeen(pb.refused)}
+        close={() => setSeen(pb.refusedAt)}
         footer={
-          <button className="btn pri" onClick={() => setSeen(pb.refused)}>
+          <button className="btn pri" onClick={() => setSeen(pb.refusedAt)}>
             OK
           </button>
         }

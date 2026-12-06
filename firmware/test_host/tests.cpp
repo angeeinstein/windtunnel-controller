@@ -504,7 +504,7 @@ static void test_catalog() {
   CHECK_EQ(cJSON_GetObjectItem(ppr, "max")->valueint, 1000);
   CHECK_EQ(cJSON_GetObjectItem(ppr, "default")->valueint, 1);
   const cJSON* gap = find_by(pc_params, "name", "min_gap_us");
-  CHECK_EQ(cJSON_GetObjectItem(gap, "default")->valueint, 50);
+  CHECK_EQ(cJSON_GetObjectItem(gap, "default")->valueint, 20);
   CHECK_EQ(cJSON_GetObjectItem(gap, "max")->valueint, 100000);
   const cJSON* pto = find_by(pc_params, "name", "timeout_ms");
   CHECK_EQ(cJSON_GetObjectItem(pto, "min")->valueint, 100);
@@ -1391,6 +1391,14 @@ static void test_pulse_counter() {
   // for the middle of them.
   Edges e;
   for (int i = 0; i < 10; ++i) CHECK(count_edge(e, 1 * s + 3 * ms + i * 10 * ms, 50));
+  {
+    // 20 kHz with the interrupt's latency varying by 1 µs: the default filter (20 µs) keeps
+    // every pulse (one of 50 µs would drop every other one and read half).
+    Edges j;
+    for (int i = 0; i < 2000; ++i) CHECK(count_edge(j, 5 * s + i * 50 + (i % 2), 20));
+    CHECK_EQ(int(j.n), 2000);
+    CHECK(std::fabs(hz(j, 5 * s + 2000 * 50) - 20000.0) < 15.0);
+  }
   Edges p = take(e);
   CHECK_EQ(p.n, 10u);
   Reading r = reading(p, 1 * s + 100 * ms, timeout);
