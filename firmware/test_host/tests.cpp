@@ -29,6 +29,7 @@
 #include "config.hpp"
 #include "json_fmt.hpp"
 #include "json_limits.hpp"
+#include "pulse_counter.hpp"
 #include "sample.hpp"
 #include "sha256.hpp"
 #include "simgen.hpp"
@@ -335,7 +336,7 @@ static void test_catalog() {
   Json j(js);
   CHECK(cJSON_IsArray(j.p));
   for (const char* d : {"i2c_bus", "sdp8xx", "ads1115", "bme280", "as5600", "hx711", "servo_pwm", "gpio_in",
-                        "gpio_out", "pwm_out", "rgb_led", "adc", "sim"})
+                        "pulse_counter", "gpio_out", "pwm_out", "rgb_led", "adc", "sim"})
     CHECK(find_by(j.p, "driver", d) != nullptr);
 
   // hx711 entry in the shape of node-protocol.md
@@ -489,6 +490,27 @@ static void test_catalog() {
   CHECK_EQ(std::string(cJSON_GetObjectItem(zero, "type")->valuestring), std::string("float"));
   CHECK_EQ(cJSON_GetObjectItem(zero, "min")->valueint, -360);
   CHECK_EQ(cJSON_GetObjectItem(zero, "max")->valueint, 360);
+  // pulse_counter: one input pin, one channel in rpm
+  const cJSON* pc = find_by(j.p, "driver", "pulse_counter");
+  CHECK_EQ(unit(pc, "rpm"), std::string("rpm"));
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(pc, "channels")), 1);
+  const cJSON* pc_pin = find_by(cJSON_GetObjectItem(pc, "pins"), "name", "pin");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(pc_pin, "role")->valuestring), std::string("input"));
+  const cJSON* pc_params = cJSON_GetObjectItem(pc, "params");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(find_by(pc_params, "name", "edge"), "default")->valuestring), std::string("rising"));
+  CHECK_EQ(std::string(cJSON_GetObjectItem(find_by(pc_params, "name", "pull"), "default")->valuestring), std::string("up"));
+  const cJSON* ppr = find_by(pc_params, "name", "pulses_per_rev");
+  CHECK_EQ(cJSON_GetObjectItem(ppr, "min")->valueint, 1);
+  CHECK_EQ(cJSON_GetObjectItem(ppr, "max")->valueint, 1000);
+  CHECK_EQ(cJSON_GetObjectItem(ppr, "default")->valueint, 1);
+  const cJSON* gap = find_by(pc_params, "name", "min_gap_us");
+  CHECK_EQ(cJSON_GetObjectItem(gap, "default")->valueint, 50);
+  CHECK_EQ(cJSON_GetObjectItem(gap, "max")->valueint, 100000);
+  const cJSON* pto = find_by(pc_params, "name", "timeout_ms");
+  CHECK_EQ(cJSON_GetObjectItem(pto, "min")->valueint, 100);
+  CHECK_EQ(cJSON_GetObjectItem(pto, "max")->valueint, 60000);
+  CHECK_EQ(cJSON_GetObjectItem(pto, "default")->valueint, 2000);
+  CHECK(find_by(pc_params, "name", "rate_hz") != nullptr);
   const cJSON* adc = find_by(j.p, "driver", "adc");
   const cJSON* atten = find_by(cJSON_GetObjectItem(adc, "params"), "name", "atten");
   CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(atten, "values"), 1)->valuedouble, 2.5);
@@ -590,6 +612,17 @@ static void test_config_errors() {
   CHECK(has_issue(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":34}})").errors, "x", "pins.pin", "input-only"));
   CHECK(one(R"({"id":"x","driver":"pwm_out","pins":{"pin":25},"params":{"freq_hz":1,"invert":true,"initial":50,"max_rate_pct_s":20},"failsafe":{"action":"disable"}})").ok());
   CHECK(has_issue(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":35},"params":{"pull":"up"}})").errors, "x", "params.pull"));
+  // pulse_counter: pull resistors only where the pin has them, the parameters' ranges
+  CHECK(one(R"({"id":"fan","driver":"pulse_counter","pins":{"pin":27}})").ok());
+  CHECK(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":34},"params":{"pull":"none","edge":"falling","pulses_per_rev":2,"min_gap_us":0,"timeout_ms":100,"rate_hz":100}})").ok());
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":34}})").errors, "x", "params.pull", "no internal pull resistors"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":27},"params":{"edge":"both"}})").errors, "x", "params.edge", "rising, falling"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":27},"params":{"pulses_per_rev":0}})").errors, "x", "params.pulses_per_rev", "between 1 and 1000"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":27},"params":{"timeout_ms":50}})").errors, "x", "params.timeout_ms", "between 100 and 60000"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":27},"params":{"min_gap_us":100000,"timeout_ms":100}})").errors, "x", "params.timeout_ms", "longer than min_gap_us"));
+  CHECK(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":27},"params":{"min_gap_us":99999,"timeout_ms":100}})").ok());
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter"})").errors, "x", "pins.pin", "missing"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":6}})").errors, "x", "pins.pin", "flash"));
   // rgb_led: failsafe value in %, the catalogue's ranges and orders
   CHECK(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"count":300,"order":"bgr","limit_pct":1,"initial":100},"failsafe":{"action":"value","value":100}})").ok());
   CHECK(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"failsafe":{"action":"disable"}})").ok());
@@ -1341,6 +1374,92 @@ static void test_as5600() {
   CHECK(std::fabs(mean_deg(neg, 2) - 345) < 1e-9);
 }
 
+static void test_pulse_counter() {
+  using namespace pulse_counter;
+  constexpr int64_t ms = 1000, s = 1000000, timeout = 2 * s;
+  // Steady 100 Hz (6000 rpm at 1 pulse per revolution) in a 100 ms period
+  // that does not start on an edge: 10 edges, 9 intervals of 10 ms.
+  Edges e;
+  for (int i = 0; i < 10; ++i) CHECK(count_edge(e, 1 * s + 3 * ms + i * 10 * ms, 50));
+  Edges p = take(e);
+  CHECK_EQ(p.n, 10u);
+  CHECK(std::fabs(frequency_hz(p, 1 * s + 100 * ms, timeout) - 100) < 1e-9);
+  CHECK(std::fabs(rpm(frequency_hz(p, 1 * s + 100 * ms, timeout), 1) - 6000) < 1e-6);
+  CHECK(std::fabs(rpm(100, 4) - 1500) < 1e-9);  // 4 magnets on the shaft
+  CHECK_EQ(e.n, 0u);                            // the next period starts empty ...
+  CHECK_EQ(e.first_us, kNever);
+  CHECK_EQ(e.last_us, 1 * s + 93 * ms);  // ... and remembers the last two edges
+  CHECK_EQ(e.prev_us, 1 * s + 83 * ms);
+  // Not one edge per period length: 2 edges 99 ms apart in a 100 ms period is
+  // about 10.1 Hz, where counting edges per period would say 20 Hz.
+  Edges two;
+  count_edge(two, 0, 50);
+  count_edge(two, 99 * ms, 50);
+  CHECK(std::fabs(frequency_hz(take(two), 100 * ms, timeout) - 1e6 / 99e3) < 1e-9);
+
+  // Low speed, 1 pulse every 300 ms, read every 100 ms: periods with one edge
+  // or none give the last interval.
+  Edges slow;
+  count_edge(slow, 0, 50);
+  CHECK_EQ(frequency_hz(take(slow), 100 * ms, timeout), 0.0);  // one edge: no interval yet
+  count_edge(slow, 300 * ms, 50);
+  CHECK(std::fabs(frequency_hz(take(slow), 350 * ms, timeout) - 1e6 / 300e3) < 1e-9);
+  CHECK(std::fabs(frequency_hz(take(slow), 450 * ms, timeout) - 1e6 / 300e3) < 1e-9);  // none: still the last interval
+  CHECK(std::fabs(frequency_hz(take(slow), 550 * ms, timeout) - 1e6 / 300e3) < 1e-9);
+  count_edge(slow, 600 * ms, 50);
+  CHECK(std::fabs(frequency_hz(take(slow), 650 * ms, timeout) - 1e6 / 300e3) < 1e-9);
+  // The shaft stops: once no edge comes for longer than the last interval,
+  // at most one pulse in the time since the last edge, falling off to 0 at
+  // the timeout.
+  CHECK(std::fabs(frequency_hz(take(slow), 1000 * ms, timeout) - 1e6 / 400e3) < 1e-9);
+  CHECK(std::fabs(frequency_hz(take(slow), 1600 * ms, timeout) - 1.0) < 1e-9);
+  CHECK(frequency_hz(take(slow), 2599 * ms, timeout) > 0);
+  CHECK_EQ(frequency_hz(take(slow), 2600 * ms, timeout), 0.0);  // no edge for timeout_ms
+  CHECK_EQ(frequency_hz(take(slow), 60 * s, timeout), 0.0);
+  // It turns again: the first edge after the stop gives no speed (its interval
+  // spans the stop), the second one does.
+  count_edge(slow, 61 * s, 50);
+  CHECK_EQ(frequency_hz(take(slow), 61 * s + 50 * ms, timeout), 0.0);
+  count_edge(slow, 61 * s + 500 * ms, 50);
+  CHECK(std::fabs(frequency_hz(take(slow), 61 * s + 550 * ms, timeout) - 2.0) < 1e-9);
+  // Edges in a period but none for timeout_ms since (a long period): 0.
+  Edges stopped;
+  count_edge(stopped, 0, 50);
+  count_edge(stopped, 10 * ms, 50);
+  CHECK_EQ(frequency_hz(take(stopped), 10 * ms + timeout, timeout), 0.0);
+  // Nothing at all yet
+  Edges none;
+  CHECK_EQ(frequency_hz(take(none), 5 * s, timeout), 0.0);
+
+  // Glitch filter: an edge sooner than min_gap_us after the last counted one
+  // does not count, and does not move the last edge either.
+  Edges g;
+  CHECK(count_edge(g, 1000, 50));
+  CHECK(!count_edge(g, 1020, 50));  // ringing 20 us after the edge
+  CHECK(!count_edge(g, 1049, 50));
+  CHECK(count_edge(g, 1050, 50));
+  CHECK(!count_edge(g, 1050, 0));  // the same microsecond never counts twice
+  CHECK(count_edge(g, 1051, 0));
+  CHECK_EQ(g.n, 3u);
+  CHECK_EQ(g.last_us, int64_t(1051));
+  CHECK_EQ(g.prev_us, int64_t(1050));
+  // 1 kHz with ringing after each edge: still 1 kHz
+  Edges r;
+  for (int i = 0; i < 100; ++i) {
+    int64_t t = i * 1000;
+    count_edge(r, t, 50);
+    count_edge(r, t + 5, 50);
+    count_edge(r, t + 30, 50);
+  }
+  Edges rp = take(r);
+  CHECK_EQ(rp.n, 100u);
+  CHECK(std::fabs(frequency_hz(rp, 99 * ms + 500, timeout) - 1000) < 1e-9);
+  // 20 kHz, the most the node counts: every edge 50 us apart still counts
+  Edges fast;
+  for (int i = 0; i < 2000; ++i) CHECK(count_edge(fast, int64_t(i) * 50, 50));
+  CHECK(std::fabs(frequency_hz(take(fast), 100 * ms, timeout) - kMaxHz) < 1e-6);
+}
+
 static void test_ws_message() {
   using R = MessageAssembler::Result;
   MessageAssembler a(10);
@@ -1653,6 +1772,7 @@ int main(int argc, char** argv) {
       {"colour", test_colour},
       {"codecs", test_codecs},           {"simgen", test_simgen},
       {"ads1115", test_ads1115},         {"bme280", test_bme280},   {"as5600", test_as5600},
+      {"pulse_counter", test_pulse_counter},
       {"ws_message", test_ws_message},   {"json_limits", test_json_limits},
       {"boot_guard", test_boot_guard},
   };

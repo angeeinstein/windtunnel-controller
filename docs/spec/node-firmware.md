@@ -32,8 +32,8 @@ Status: **agreed draft** (decisions D21–D25, D28 in [06-decisions](../06-decis
 │  safe_mode crashes, brownouts in a row (RTC memory); after 3 / 5, no config   │
 │  registry  driver catalogue + factory: driver name → class                    │
 │  drivers/  hx711 · sdp8xx · ads1115 · bme280 · as5600 · i2c_bus · servo_pwm · │
-│            gpio_in · gpio_out · pwm_out · rgb_led · adc · sim · (stepper      │
-│            later)                                                             │
+│            gpio_in · pulse_counter · gpio_out · pwm_out · rgb_led · adc ·     │
+│            sim · (stepper later)                                              │
 │  sampler   per-channel lock-free ring buffers → batcher task → link           │
 │  actuate   setpoint intake, limits, rate limits, failsafe timers              │
 │  ota       esp_https_ota, verify, pending-verify confirm on welcome           │
@@ -94,6 +94,7 @@ entry is static data, and it is what the node reports to the server.
 | `hx711` | `raw` (counts) | Data-ready interrupt, gain 128/64/32, optional averaging. A missing DOUT edge gives a timeout status, not a hang. Raw counts; tare and scale are applied on the Pi. |
 | `servo_pwm` | out `angle`, in `angle_cmd` | LEDC 50 Hz, µs↔deg mapping, limits, rate limit, failsafe |
 | `gpio_in` / `gpio_out` | `state` | Pull-ups, debounce; outputs with failsafe |
+| `pulse_counter` | `rpm` (rpm) | Rotation speed from pulses on one pin (the fan's shaft with a hall or optical sensor, a vane anemometer, a flow meter). A GPIO interrupt stamps each pulse on the chosen edge, with a glitch filter (`min_gap_us`); each sample is (n − 1) pulses over the time from the first to the last since the sample before, or the last interval at low speed, 0 after `timeout_ms` without a pulse. `pulses_per_rev` turns it into rpm. For up to about 20 kHz of pulses. |
 | `pwm_out` | out `duty` (%), in `duty_cmd` (%) | LEDC at 1–40000 Hz, for an LED strip through a MOSFET or anything else driven by a duty cycle. Clamped to 0–100 %, optional fade (`max_rate_pct_s`), `invert`, failsafe |
 | `rgb_led` | out `level` (%), `hue` (°), `sat` (%); in `level_cmd`, `hue_cmd`, `sat_cmd` | Addressable RGB LEDs (WS2812, WS2812B, SK6812 RGB) on one data line, sent by the RMT; up to 300 LEDs, all the same colour. Brightness, hue and saturation; `order` of the colour bytes, `limit_pct` caps the brightness (and the current), a brightness curve (2.2) so 50 % looks half as bright. Changes show at once; failsafe `disable` turns the LEDs off and keeps the data line low |
 | `adc` | `raw`, `mv` | Oneshot ADC with calibration (`adc_cali`) |

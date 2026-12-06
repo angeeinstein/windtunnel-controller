@@ -15,6 +15,7 @@ std::unique_ptr<Driver> make_as5600();
 std::unique_ptr<Driver> make_hx711();
 std::unique_ptr<Driver> make_servo_pwm();
 std::unique_ptr<Driver> make_gpio_in();
+std::unique_ptr<Driver> make_pulse_counter();
 std::unique_ptr<Driver> make_gpio_out();
 std::unique_ptr<Driver> make_pwm_out();
 std::unique_ptr<Driver> make_rgb_led();

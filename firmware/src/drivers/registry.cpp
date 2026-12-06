@@ -20,9 +20,9 @@ struct Entry {
 const Entry kFactories[] = {
     {"i2c_bus", make_i2c_bus},     {"sdp8xx", make_sdp8xx},     {"ads1115", make_ads1115},
     {"bme280", make_bme280},       {"as5600", make_as5600},     {"hx711", make_hx711},
-    {"servo_pwm", make_servo_pwm}, {"gpio_in", make_gpio_in},   {"gpio_out", make_gpio_out},
-    {"pwm_out", make_pwm_out},     {"rgb_led", make_rgb_led},   {"adc", make_adc},
-    {"sim", make_sim},
+    {"servo_pwm", make_servo_pwm}, {"gpio_in", make_gpio_in},   {"pulse_counter", make_pulse_counter},
+    {"gpio_out", make_gpio_out},   {"pwm_out", make_pwm_out},   {"rgb_led", make_rgb_led},
+    {"adc", make_adc},             {"sim", make_sim},
 };
 
 }  // namespace

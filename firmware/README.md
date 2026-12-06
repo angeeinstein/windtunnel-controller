@@ -745,6 +745,7 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 | `hx711` | `dout` (input), `sck` (output) | `gain` 128/64/32 (128), `avg` 1–64 (1), `rate_hz` 10/80 (10) | `raw` counts | – |
 | `servo_pwm` | `signal` (output) | `min_us`/`max_us` 500–2500 (1000/2000), `min_deg`/`max_deg` ±360 (−45/45), `max_rate_deg_s` 0–1000, 0 = none (30) | out `angle` deg, in `angle_cmd` deg | – |
 | `gpio_in` | `pin` (input) | `pull` none/up/down (none), `invert`, `debounce_ms` 0–1000 (10), `poll_hz` 1–1000 (100), `report_ms` 100–60000 (1000) | `state` 0/1 | – |
+| `pulse_counter` | `pin` (input) | `edge` rising/falling (rising), `pull` up/down/none (up), `pulses_per_rev` 1–1000 (1), `min_gap_us` 0–100000 (50), `timeout_ms` 100–60000 (2000), `rate_hz` 1–100 (10) | `rpm` rpm | – |
 | `gpio_out` | `pin` (output) | `initial` (false), `invert`, `open_drain` | out `state`, in `state_cmd` | – |
 | `pwm_out` | `pin` (output) | `freq_hz` 1–40000 (1000), `invert`, `initial` 0–100 % (0), `max_rate_pct_s` 0–10000, 0 = at once (0) | out `duty` %, in `duty_cmd` % | – |
 | `rgb_led` | `data` (output) | `count` 1–300 (1), `order` grb/rgb/brg/rbg/gbr/bgr (grb), `limit_pct` 1–100 (100), `initial` 0–100 % (0) | out `level` %, `hue` deg, `sat` %; in `level_cmd` %, `hue_cmd` deg, `sat_cmd` % | – |
@@ -813,6 +814,30 @@ Driver behaviour:
   strong gives the angle with `st` 4. Each is the component's error in plain
   words ("no magnet", "magnet too far", "magnet too close") until the magnet
   is right.
+* **pulse_counter**: the speed of a shaft (the fan, from a hall or optical
+  sensor) or of any pulse source (a vane anemometer, a flow meter) from the
+  pulses on one pin. A GPIO interrupt on `edge` stamps each pulse
+  (esp_timer, 1 µs) and counts it, unless it comes less than `min_gap_us`
+  after the last counted one (a glitch filter against contact bounce and
+  ringing; such edges are counted as `ignored` in the component's state,
+  the counted ones as `pulses`). Each sample (every 1/`rate_hz`) takes the
+  pulses since the one before: with n ≥ 2 of them, the frequency is
+  (n − 1) / (time from the first to the last), not pulses per sample period,
+  which would be too coarse at low speed. With fewer, it is the last
+  interval (the edge before the last one to the last), as long as that
+  interval is shorter than `timeout_ms`, so a slow shaft with one pulse every
+  few samples still reads steadily; once no pulse has come for longer than
+  that interval, the shaft is slower than it says, and the reading is one
+  pulse in the time since the last one, so it falls off smoothly when the
+  shaft stops. No pulse for `timeout_ms` reads 0, as does the first pulse
+  after a stop. `rpm` = frequency × 60 / `pulses_per_rev`, stamped when the
+  sample is taken. The slowest speed it reads is one pulse per `timeout_ms`:
+  30 rpm with one magnet and the default 2 s. Every pulse is an interrupt of
+  a few microseconds, so this is meant for up to about 20 kHz of pulses (the
+  default `min_gap_us` of 50 is that limit too); above that, edges are lost
+  and the node gets busy. Pulses are also lost while the node writes its
+  flash (a config being saved, a firmware update): that sample reads a
+  little low.
 * **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
   module reads as timeout, not 0; pins without one, ESP32 GPIO 34–39 and
   ESP32-S2 GPIO 46, need an external one), 24 bits and the gain pulses per
@@ -878,6 +903,37 @@ Driver behaviour:
 * The AS5600 needs a diametrically magnetised magnet centred over the chip,
   about 0.5–3 mm away; `raw` with the model at 0° is the `zero_deg` to set.
 
+### Wiring a pulse sensor
+
+* The pin takes 3.3 V logic only. A sensor that puts out 5–24 V (many
+  industrial proximity and hall sensors do) needs a voltage divider (for
+  example 10 kOhm from the sensor to the pin and 3.3 kOhm from the pin to
+  GND for 12 V) or, better near the fan's drive, an optocoupler (a PC817
+  with its LED driven by the sensor through a resistor, its transistor
+  pulling the pin to GND, `pull` up; it turns the signal over, so the start
+  of a pulse is then a falling edge).
+* A hall switch with an open-collector output, such as the A3144: power it
+  from 5 V (it needs at least 4.5 V), its output straight to the pin with
+  `pull` up (the output only pulls to GND, so it never puts 5 V on the
+  pin). It switches
+  when a magnet's south pole passes; one magnet on the shaft is
+  `pulses_per_rev` 1, two opposite each other (balanced) 2. For long cables
+  or a noisy place, add an external 4.7–10 kOhm pull-up to 3.3 V, since the
+  internal one is weak (about 45 kOhm), and maybe 1–10 nF from the pin to
+  GND.
+* An optical (reflective) sensor such as a TCRT5000 module with a comparator
+  output, against a strip of white tape or a mark on the shaft: power the
+  module from 3.3 V so its output stays at 3.3 V; set its threshold so the
+  mark gives a clean edge. A slotted (fork) sensor with a slotted disc works
+  the same way, `pulses_per_rev` the number of slots.
+* ESP32 GPIO 34–39 (and ESP32-S2 GPIO 46) have no internal pull resistors:
+  use `pull` none and an external one there.
+* Keep the signal wire away from the motor's power cables, or use shielded
+  cable with the shield to GND at the node's end. If the reading jumps
+  above the real speed, raise `min_gap_us` (but keep it below the shortest
+  real time between two pulses: 60 000 000 / (highest rpm × `pulses_per_rev`)
+  microseconds); `ignored` in the component's state counts what it filters.
+
 ## Not tested here
 
 Built and host-tested only; nothing ran on an ESP32 yet, and none of the
@@ -909,7 +965,11 @@ known voltage, several inputs on one chip at their rates beside an SDP8xx at
 100 Hz, the error with the chip unplugged and its recovery), the BME280
 against a reference barometer, a BMP280 (no humidity, the note), a sensor
 power-cycled while running, the AS5600's angle, zero and direction on the
-model, and its magnet messages (no magnet, too far, too close), SNTP against
+model, and its magnet messages (no magnet, too far, too close), the
+`pulse_counter` against a known speed (a signal generator from 1 Hz to
+20 kHz, a hall sensor and an optical one on a shaft; the fall-off to 0 when
+it stops, the glitch filter with a bouncing contact, how busy the node gets
+at 20 kHz on a single-core chip), SNTP against
 chrony on the Pi, and safe mode (that the
 counts survive panic, watchdog and brownout resets, that `esp_reset_reason()`
 reports them as expected, that a stored config which crashes the node
