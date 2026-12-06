@@ -8,9 +8,11 @@
 #include "esp_private/esp_gpio_reserve.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "link.hpp"
 #include "sampler.hpp"
 #include "node_status.hpp"
+#include "tasks.hpp"
 
 namespace wt {
 
@@ -31,6 +33,33 @@ void release_pin(int gpio) {
   c.mode = GPIO_MODE_DISABLE;  // pulls and interrupt off
   gpio_config(&c);
   esp_gpio_revoke(1ULL << gpio);  // LEDC reserves the pins it drives
+}
+
+esp_err_t install_gpio_isr_service() {
+#if configNUMBER_OF_CORES > 1
+  // gpio_install_isr_service() allocates the interrupt on the core it runs
+  // on: run it in a short task on the acquisition core.
+  struct Job {
+    SemaphoreHandle_t done;
+    esp_err_t err;
+  } job{xSemaphoreCreateBinary(), ESP_FAIL};
+  if (!job.done) return ESP_ERR_NO_MEM;
+  auto run = [](void* arg) {
+    auto* j = static_cast<Job*>(arg);
+    j->err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+    xSemaphoreGive(j->done);
+    vTaskDelete(nullptr);
+  };
+  esp_err_t e = ESP_ERR_NO_MEM;
+  if (xTaskCreatePinnedToCore(run, "gpio_isr", 3072, &job, tasks::kPrioAcq, nullptr, tasks::kCoreAcq) == pdPASS) {
+    xSemaphoreTake(job.done, portMAX_DELAY);
+    e = job.err;
+  }
+  vSemaphoreDelete(job.done);
+#else
+  esp_err_t e = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+#endif
+  return e == ESP_ERR_INVALID_STATE ? ESP_OK : e;  // already installed
 }
 
 Status Driver::action(const std::string& name, const Params& args, cJSON* result) {

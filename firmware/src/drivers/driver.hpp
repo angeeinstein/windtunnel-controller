@@ -10,6 +10,7 @@
 
 #include "cJSON.h"
 #include "config.hpp"
+#include "esp_err.h"
 #include "sample.hpp"
 #include "status.hpp"
 
@@ -36,6 +37,15 @@ const char* health_name(Health h);
 // Used instead of gpio_reset_pin(), which turns the internal pull-up on and
 // could switch on a MOSFET gate or relay driver wired to the pin.
 void release_pin(int gpio);
+
+// Installs the GPIO interrupt service that hx711 and pulse_counter share
+// (once; later calls find it there and return ESP_OK). Call it before any
+// gpio_config() with an interrupt type: the first GPIO interrupt call decides
+// the core. It is allocated on the acquisition core, away from WiFi on the
+// dual-core chips, and in IRAM, so the interrupts keep running while the
+// flash is written (a config being saved, a firmware update); the handlers,
+// and everything they call, must be in IRAM.
+esp_err_t install_gpio_isr_service();
 
 class Driver {
  public:

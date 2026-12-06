@@ -37,6 +37,9 @@ class Hx711 : public Driver {
     rate_hz_ = cfg.params.integer("rate_hz");
     timeout_ms_ = std::max(100, 3000 / rate_hz_);
     period_us_ = 1000000 / rate_hz_;
+    // Before gpio_config() below: the first GPIO interrupt call decides the core.
+    if (install_gpio_isr_service() != ESP_OK)
+      return Status::Error(err::kHwError, "cannot install the GPIO interrupt service");
 
     gpio_config_t out = {};
     out.pin_bit_mask = 1ULL << sck_;
@@ -54,9 +57,6 @@ class Hx711 : public Driver {
     gpio_config(&in);
     gpio_intr_disable(dout_);
     pins_claimed_ = true;
-    esp_err_t e = gpio_install_isr_service(0);
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE)
-      return Status::Error(err::kHwError, "cannot install the GPIO interrupt service");
     if (gpio_isr_handler_add(dout_, isr, this) != ESP_OK)
       return Status::Error(err::kHwError, "cannot attach the DOUT interrupt");
     isr_added_ = true;
@@ -106,6 +106,8 @@ class Hx711 : public Driver {
   }
 
  private:
+  // Runs also while the flash is written (the GPIO interrupt service is in
+  // IRAM): it and what it calls (FreeRTOS) must stay in IRAM.
   static void IRAM_ATTR isr(void* arg) {
     auto* self = static_cast<Hx711*>(arg);
     BaseType_t woken = pdFALSE;

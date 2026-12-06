@@ -102,6 +102,14 @@ void check_pull(const ComponentConfig& c, const board::Chip& chip, std::vector<I
 void check_pulse_counter(const ComponentConfig& c, const board::Chip& chip, std::vector<Issue>& errors,
                          std::vector<Issue>& warnings) {
   check_pull(c, chip, errors, warnings);
+  // ESP32 errata 3.11: GPIO 36 and 39 see short false low pulses whenever the
+  // SAR ADC is switched on, and WiFi uses it; ESP-IDF warns against
+  // interrupts on them.
+  auto pin = c.pins.find("pin");
+  if (pin != c.pins.end() && std::string(chip.name) == "esp32" && (pin->second == 36 || pin->second == 39))
+    errors.push_back({c.id, "pins.pin",
+                      "GPIO " + std::to_string(pin->second) +
+                          " of the ESP32 sees false edges while the ADC is used (WiFi uses it); choose another pin"});
   // Two pulses at least min_gap_us apart must fit in the timeout to give a speed.
   if (int64_t(c.params.integer("timeout_ms")) * 1000 <= c.params.integer("min_gap_us"))
     errors.push_back({c.id, "params.timeout_ms",

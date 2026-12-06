@@ -830,14 +830,28 @@ Driver behaviour:
   that interval, the shaft is slower than it says, and the reading is one
   pulse in the time since the last one, so it falls off smoothly when the
   shaft stops. No pulse for `timeout_ms` reads 0, as does the first pulse
-  after a stop. `rpm` = frequency × 60 / `pulses_per_rev`, stamped when the
-  sample is taken. The slowest speed it reads is one pulse per `timeout_ms`:
-  30 rpm with one magnet and the default 2 s. Every pulse is an interrupt of
-  a few microseconds, so this is meant for up to about 20 kHz of pulses (the
-  default `min_gap_us` of 50 is that limit too); above that, edges are lost
-  and the node gets busy. Pulses are also lost while the node writes its
-  flash (a config being saved, a firmware update): that sample reads a
-  little low.
+  after a stop. `rpm` = frequency × 60 / `pulses_per_rev`. A sample from
+  new pulses is stamped at the middle of them (of the interval, with one
+  pulse); one without a new pulse at the time it is taken, since it says
+  what is known then; a sample is never stamped before the one before it.
+  The slowest speed it reads is one pulse per `timeout_ms`: 30 rpm with one
+  magnet and the default 2 s. Every edge is an interrupt of a few
+  microseconds, so this is meant for up to about 20 kHz of pulses.
+  `min_gap_us` decides only which edges count, not how many interrupts come:
+  noise on the line (an open input, a cable beside the motor's power wiring)
+  or a source far above 20 kHz could keep a core busy with interrupts alone,
+  starve WiFi and trip the watchdog. So after more than 2 × 20 000 /
+  `rate_hz` edges in one sample period, the interrupt switches itself off and
+  the input pauses for 1 s (twice as long each time it happens again, up to
+  30 s; back to 1 s once it ran without trouble as long as the last pause),
+  with `null` samples (`st` 3) and the error "too many edges on GPIO n:
+  electrical noise or more than 20000 pulses per second"; the error clears
+  once the edges are few enough again. The GPIO interrupt service (shared
+  with `hx711`) runs from IRAM on the acquisition core (core 1 on the
+  ESP32 and S3), so pulses are counted also while the node writes its flash
+  (a config being saved, a firmware update). On the ESP32, GPIO 36 and 39
+  are refused: they see short false low pulses whenever the chip's ADC is on,
+  which WiFi uses (errata 3.11).
 * **hx711**: data-ready interrupt on DOUT (internal pull-up, so a missing
   module reads as timeout, not 0; pins without one, ESP32 GPIO 34–39 and
   ESP32-S2 GPIO 46, need an external one), 24 bits and the gain pulses per
@@ -927,12 +941,17 @@ Driver behaviour:
   mark gives a clean edge. A slotted (fork) sensor with a slotted disc works
   the same way, `pulses_per_rev` the number of slots.
 * ESP32 GPIO 34–39 (and ESP32-S2 GPIO 46) have no internal pull resistors:
-  use `pull` none and an external one there.
+  use `pull` none and an external one there (of these, GPIO 36 and 39 of
+  the ESP32 cannot count pulses at all, see above).
 * Keep the signal wire away from the motor's power cables, or use shielded
   cable with the shield to GND at the node's end. If the reading jumps
-  above the real speed, raise `min_gap_us` (but keep it below the shortest
-  real time between two pulses: 60 000 000 / (highest rpm × `pulses_per_rev`)
-  microseconds); `ignored` in the component's state counts what it filters.
+  above the real speed from a few extra edges (bounce, ringing), raise
+  `min_gap_us` (but keep it below the shortest real time between two
+  pulses: 60 000 000 / (highest rpm × `pulses_per_rev`) microseconds);
+  `ignored` in the component's state counts what it filters. It only
+  decides what counts, not how many interrupts come: against real noise
+  (the input pausing with "too many edges") only the wiring helps: shielded
+  cable, a stronger pull-up, a small capacitor, an optocoupler.
 
 ## Not tested here
 
@@ -969,7 +988,9 @@ model, and its magnet messages (no magnet, too far, too close), the
 `pulse_counter` against a known speed (a signal generator from 1 Hz to
 20 kHz, a hall sensor and an optical one on a shaft; the fall-off to 0 when
 it stops, the glitch filter with a bouncing contact, how busy the node gets
-at 20 kHz on a single-core chip), SNTP against
+at 20 kHz on a single-core chip, the pause with noise or a 100 kHz–1 MHz
+signal, and counting through a config save and an update, also beside an
+HX711), SNTP against
 chrony on the Pi, and safe mode (that the
 counts survive panic, watchdog and brownout resets, that `esp_reset_reason()`
 reports them as expected, that a stored config which crashes the node

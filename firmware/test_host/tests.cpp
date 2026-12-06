@@ -622,6 +622,11 @@ static void test_config_errors() {
   CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":27},"params":{"min_gap_us":100000,"timeout_ms":100}})").errors, "x", "params.timeout_ms", "longer than min_gap_us"));
   CHECK(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":27},"params":{"min_gap_us":99999,"timeout_ms":100}})").ok());
   CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter"})").errors, "x", "pins.pin", "missing"));
+  // ESP32 errata 3.11: false edges on GPIO 36 and 39 while the ADC is on
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":36},"params":{"pull":"none"}})").errors, "x", "pins.pin",
+                  "GPIO 36 of the ESP32 sees false edges while the ADC is used"));
+  CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":39},"params":{"pull":"none"}})").errors, "x", "pins.pin", "false edges"));
+  CHECK(one(R"({"id":"x","driver":"gpio_in","pins":{"pin":36}})").ok());  // polled, not an interrupt
   CHECK(has_issue(one(R"({"id":"x","driver":"pulse_counter","pins":{"pin":6}})").errors, "x", "pins.pin", "flash"));
   // rgb_led: failsafe value in %, the catalogue's ranges and orders
   CHECK(one(R"({"id":"x","driver":"rgb_led","pins":{"data":25},"params":{"count":300,"order":"bgr","limit_pct":1,"initial":100},"failsafe":{"action":"value","value":100}})").ok());
@@ -727,6 +732,9 @@ static void test_config_chips() {
   CHECK(has_issue(on("esp32s2", R"({"id":"x","driver":"gpio_in","pins":{"pin":46},"params":{"pull":"up"}})").errors, "x",
                   "params.pull", "GPIO 46 has no internal pull resistors (GPIO 46 on the ESP32-S2)"));
   CHECK(on("esp32c3", R"({"id":"x","driver":"gpio_in","pins":{"pin":3},"params":{"pull":"up"}})").ok());
+  // GPIO 36 and 39 are refused for pulse_counter on the ESP32 only
+  CHECK(on("esp32s2", R"({"id":"x","driver":"pulse_counter","pins":{"pin":36}})").ok());
+  CHECK(on("esp32s2", R"({"id":"x","driver":"pulse_counter","pins":{"pin":39}})").ok());
   ValidationResult hx = on("esp32s2", R"({"id":"x","driver":"hx711","pins":{"dout":46,"sck":4}})");
   CHECK(hx.ok());
   CHECK(has_issue(hx.warnings, "x", "pins.dout", "pull-up"));
@@ -1377,14 +1385,18 @@ static void test_as5600() {
 static void test_pulse_counter() {
   using namespace pulse_counter;
   constexpr int64_t ms = 1000, s = 1000000, timeout = 2 * s;
+  auto hz = [](const Edges& e, int64_t now) { return reading(e, now, 2 * s).hz; };
   // Steady 100 Hz (6000 rpm at 1 pulse per revolution) in a 100 ms period
-  // that does not start on an edge: 10 edges, 9 intervals of 10 ms.
+  // that does not start on an edge: 10 edges, 9 intervals of 10 ms, standing
+  // for the middle of them.
   Edges e;
   for (int i = 0; i < 10; ++i) CHECK(count_edge(e, 1 * s + 3 * ms + i * 10 * ms, 50));
   Edges p = take(e);
   CHECK_EQ(p.n, 10u);
-  CHECK(std::fabs(frequency_hz(p, 1 * s + 100 * ms, timeout) - 100) < 1e-9);
-  CHECK(std::fabs(rpm(frequency_hz(p, 1 * s + 100 * ms, timeout), 1) - 6000) < 1e-6);
+  Reading r = reading(p, 1 * s + 100 * ms, timeout);
+  CHECK(std::fabs(r.hz - 100) < 1e-9);
+  CHECK_EQ(r.at_us, 1 * s + 48 * ms);
+  CHECK(std::fabs(rpm(r.hz, 1) - 6000) < 1e-6);
   CHECK(std::fabs(rpm(100, 4) - 1500) < 1e-9);  // 4 magnets on the shaft
   CHECK_EQ(e.n, 0u);                            // the next period starts empty ...
   CHECK_EQ(e.first_us, kNever);
@@ -1395,41 +1407,70 @@ static void test_pulse_counter() {
   Edges two;
   count_edge(two, 0, 50);
   count_edge(two, 99 * ms, 50);
-  CHECK(std::fabs(frequency_hz(take(two), 100 * ms, timeout) - 1e6 / 99e3) < 1e-9);
+  CHECK(std::fabs(hz(take(two), 100 * ms) - 1e6 / 99e3) < 1e-9);
 
-  // Low speed, 1 pulse every 300 ms, read every 100 ms: periods with one edge
-  // or none give the last interval.
+  // Low speed, 1 pulse every 300 ms, read every 100 ms: a period with one
+  // edge gives the interval before it, at its middle; one without gives it
+  // still, at the time of reading.
   Edges slow;
   count_edge(slow, 0, 50);
-  CHECK_EQ(frequency_hz(take(slow), 100 * ms, timeout), 0.0);  // one edge: no interval yet
+  r = reading(take(slow), 100 * ms, timeout);
+  CHECK_EQ(r.hz, 0.0);  // one edge: no interval yet
+  CHECK_EQ(r.at_us, 100 * ms);
   count_edge(slow, 300 * ms, 50);
-  CHECK(std::fabs(frequency_hz(take(slow), 350 * ms, timeout) - 1e6 / 300e3) < 1e-9);
-  CHECK(std::fabs(frequency_hz(take(slow), 450 * ms, timeout) - 1e6 / 300e3) < 1e-9);  // none: still the last interval
-  CHECK(std::fabs(frequency_hz(take(slow), 550 * ms, timeout) - 1e6 / 300e3) < 1e-9);
+  r = reading(take(slow), 350 * ms, timeout);
+  CHECK(std::fabs(r.hz - 1e6 / 300e3) < 1e-9);
+  CHECK_EQ(r.at_us, 150 * ms);
+  r = reading(take(slow), 450 * ms, timeout);
+  CHECK(std::fabs(r.hz - 1e6 / 300e3) < 1e-9);
+  CHECK_EQ(r.at_us, 450 * ms);
+  CHECK(std::fabs(hz(take(slow), 550 * ms) - 1e6 / 300e3) < 1e-9);
   count_edge(slow, 600 * ms, 50);
-  CHECK(std::fabs(frequency_hz(take(slow), 650 * ms, timeout) - 1e6 / 300e3) < 1e-9);
+  r = reading(take(slow), 650 * ms, timeout);
+  CHECK(std::fabs(r.hz - 1e6 / 300e3) < 1e-9);
+  CHECK_EQ(r.at_us, 450 * ms);
   // The shaft stops: once no edge comes for longer than the last interval,
   // at most one pulse in the time since the last edge, falling off to 0 at
   // the timeout.
-  CHECK(std::fabs(frequency_hz(take(slow), 1000 * ms, timeout) - 1e6 / 400e3) < 1e-9);
-  CHECK(std::fabs(frequency_hz(take(slow), 1600 * ms, timeout) - 1.0) < 1e-9);
-  CHECK(frequency_hz(take(slow), 2599 * ms, timeout) > 0);
-  CHECK_EQ(frequency_hz(take(slow), 2600 * ms, timeout), 0.0);  // no edge for timeout_ms
-  CHECK_EQ(frequency_hz(take(slow), 60 * s, timeout), 0.0);
+  r = reading(take(slow), 1000 * ms, timeout);
+  CHECK(std::fabs(r.hz - 1e6 / 400e3) < 1e-9);
+  CHECK_EQ(r.at_us, 1000 * ms);
+  CHECK(std::fabs(hz(take(slow), 1600 * ms) - 1.0) < 1e-9);
+  CHECK(hz(take(slow), 2599 * ms) > 0);
+  r = reading(take(slow), 2600 * ms, timeout);  // no edge for timeout_ms
+  CHECK_EQ(r.hz, 0.0);
+  CHECK_EQ(r.at_us, 2600 * ms);
+  CHECK_EQ(hz(take(slow), 60 * s), 0.0);
   // It turns again: the first edge after the stop gives no speed (its interval
   // spans the stop), the second one does.
   count_edge(slow, 61 * s, 50);
-  CHECK_EQ(frequency_hz(take(slow), 61 * s + 50 * ms, timeout), 0.0);
+  CHECK_EQ(hz(take(slow), 61 * s + 50 * ms), 0.0);
   count_edge(slow, 61 * s + 500 * ms, 50);
-  CHECK(std::fabs(frequency_hz(take(slow), 61 * s + 550 * ms, timeout) - 2.0) < 1e-9);
+  CHECK(std::fabs(hz(take(slow), 61 * s + 550 * ms) - 2.0) < 1e-9);
+  // Slowing down within a period: one edge, then longer without one than the
+  // interval before it: the lower bound.
+  Edges slower;
+  count_edge(slower, 0, 50);
+  count_edge(slower, 50 * ms, 50);
+  take(slower);
+  count_edge(slower, 100 * ms, 50);
+  r = reading(take(slower), 190 * ms, timeout);
+  CHECK(std::fabs(r.hz - 1e6 / 90e3) < 1e-9);
+  CHECK_EQ(r.at_us, 190 * ms);
   // Edges in a period but none for timeout_ms since (a long period): 0.
   Edges stopped;
   count_edge(stopped, 0, 50);
   count_edge(stopped, 10 * ms, 50);
-  CHECK_EQ(frequency_hz(take(stopped), 10 * ms + timeout, timeout), 0.0);
+  CHECK_EQ(hz(take(stopped), 10 * ms + timeout), 0.0);
   // Nothing at all yet
   Edges none;
-  CHECK_EQ(frequency_hz(take(none), 5 * s, timeout), 0.0);
+  CHECK_EQ(hz(take(none), 5 * s), 0.0);
+
+  // Timestamps never go back: one at or before the last comes just after it.
+  CHECK_EQ(after(450 * ms, kNever), 450 * ms);
+  CHECK_EQ(after(450 * ms, 550 * ms), 550 * ms + 1);
+  CHECK_EQ(after(450 * ms, 450 * ms), 450 * ms + 1);
+  CHECK_EQ(after(650 * ms, 550 * ms), 650 * ms);
 
   // Glitch filter: an edge sooner than min_gap_us after the last counted one
   // does not count, and does not move the last edge either.
@@ -1444,20 +1485,71 @@ static void test_pulse_counter() {
   CHECK_EQ(g.last_us, int64_t(1051));
   CHECK_EQ(g.prev_us, int64_t(1050));
   // 1 kHz with ringing after each edge: still 1 kHz
-  Edges r;
+  Edges rg;
   for (int i = 0; i < 100; ++i) {
     int64_t t = i * 1000;
-    count_edge(r, t, 50);
-    count_edge(r, t + 5, 50);
-    count_edge(r, t + 30, 50);
+    count_edge(rg, t, 50);
+    count_edge(rg, t + 5, 50);
+    count_edge(rg, t + 30, 50);
   }
-  Edges rp = take(r);
+  Edges rp = take(rg);
   CHECK_EQ(rp.n, 100u);
-  CHECK(std::fabs(frequency_hz(rp, 99 * ms + 500, timeout) - 1000) < 1e-9);
-  // 20 kHz, the most the node counts: every edge 50 us apart still counts
+  CHECK(std::fabs(hz(rp, 99 * ms + 500) - 1000) < 1e-9);
+
+  // Interrupt budget: twice kMaxHz, per sample period.
+  CHECK_EQ(irq_budget(10), 4000u);
+  CHECK_EQ(irq_budget(100), 400u);
+  CHECK_EQ(irq_budget(1), 40000u);
+  // 20 kHz, the most the node is meant for, at 10 samples per second: every
+  // edge counts, well within the budget.
   Edges fast;
-  for (int i = 0; i < 2000; ++i) CHECK(count_edge(fast, int64_t(i) * 50, 50));
-  CHECK(std::fabs(frequency_hz(take(fast), 100 * ms, timeout) - kMaxHz) < 1e-6);
+  for (int i = 0; i < 2000; ++i) CHECK(on_edge(fast, int64_t(i) * 50, 50, irq_budget(10)) == Edge::Counted);
+  CHECK(std::fabs(hz(take(fast), 100 * ms) - kMaxHz) < 1e-6);
+  // Noise at 1 MHz: ignored by the glitch filter, but every edge is an
+  // interrupt; after the budget the interrupt must go off.
+  Edges noise;
+  uint32_t budget = irq_budget(10), ignored = 0;
+  int i = 0;
+  Edge last = Edge::Counted;
+  for (; i < 100000; ++i) {
+    last = on_edge(noise, 1 * s + i, 50, budget);
+    if (last == Edge::TooMany) break;
+    if (last == Edge::Ignored) ++ignored;
+  }
+  CHECK(last == Edge::TooMany);
+  CHECK_EQ(uint32_t(i), budget);  // the budget's interrupts, then off
+  CHECK_EQ(noise.irqs, budget + 1);
+  CHECK_EQ(noise.n + ignored, budget);
+  CHECK_EQ(take(noise).irqs, budget + 1);
+  CHECK_EQ(noise.irqs, 0u);  // a new period, a new budget
+  CHECK(on_edge(noise, 2 * s, 50, budget) == Edge::Counted);
+
+  // The pause after too many edges: 1 s, doubling up to 30 s, back to 1 s
+  // once the input ran without trouble as long as the last pause.
+  Pause pz;
+  CHECK(!pz.paused());
+  CHECK(!pz.resume(0));
+  pz.too_many(10 * s);
+  CHECK(pz.paused());
+  CHECK_EQ(pz.length_us(), 1 * s);
+  CHECK(!pz.resume(10 * s + 999 * ms));
+  CHECK(pz.resume(11 * s));
+  CHECK(!pz.paused());
+  pz.too_many(11 * s + 100 * ms);  // at once again
+  CHECK_EQ(pz.length_us(), 2 * s);
+  CHECK(pz.resume(13 * s + 100 * ms));
+  for (int64_t want : {4 * s, 8 * s, 16 * s, 30 * s, 30 * s}) {
+    pz.too_many(20 * s);
+    CHECK_EQ(pz.length_us(), want);
+    CHECK(pz.resume(20 * s + want));
+  }
+  pz.fine(50 * s + 29 * s);  // fine, but not yet as long as the last pause
+  pz.too_many(80 * s);
+  CHECK_EQ(pz.length_us(), 30 * s);
+  CHECK(pz.resume(110 * s));
+  pz.fine(140 * s);  // 30 s without trouble
+  pz.too_many(141 * s);
+  CHECK_EQ(pz.length_us(), 1 * s);
 }
 
 static void test_ws_message() {
