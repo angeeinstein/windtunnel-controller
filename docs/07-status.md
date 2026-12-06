@@ -47,6 +47,10 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
 * The `ads1115`, `bme280` and `as5600` drivers (firmware 1.0.8) and the measured ambient pressure,
   humidity and model angle (D59) are tested on the host and in demo mode only, not on the chips.
   An energy meter for the cabinet's three-phase supply is planned; the meter is still to be chosen.
+* The `pulse_counter` driver (firmware 1.0.10: the fan's speed in rpm from a hall or optical sensor
+  on the shaft, or any pulse source up to about 20 kHz) is tested on the host and in demo mode only
+  (the simulated node reports about 1500 rpm at full drive), not with a sensor on a chip. Channels
+  in rpm can be shown in Hz or 1/s.
 * Test matrix (airspeed × AoA) is a placeholder, as agreed.
 * Outputs on a node (a switch, the dimmable `pwm_out`, RGB LEDs, a servo) are controlled from
   the node cards and, where chosen in Configure, from the Tunnel screen; a servo moves the AoA

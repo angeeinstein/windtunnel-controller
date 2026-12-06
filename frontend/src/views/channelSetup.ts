@@ -10,7 +10,7 @@ import { setLive, useLive } from '../store/live';
 export const PRESSURE_UNITS = ['Pa', 'hPa', 'kPa', 'mbar'];
 
 /** Units a scaled sensor can be scaled to (backend units.py KNOWN), most used first. */
-export const SCALED_UNITS = ['Pa', 'hPa', 'kPa', 'mbar', 'N', 'mN', 'N·m', 'N·mm', '°', '°C', 'K', '%', 'm/s', 'km/h', 'm', 'mm', 'kg', 'g', 'V', 'mV', 'A', 'mA', 'W', 'Hz', 'kg/m³'];
+export const SCALED_UNITS = ['Pa', 'hPa', 'kPa', 'mbar', 'N', 'mN', 'N·m', 'N·mm', '°', '°C', 'K', '%', 'm/s', 'km/h', 'm', 'mm', 'kg', 'g', 'V', 'mV', 'A', 'mA', 'W', 'Hz', 'rpm', 'kg/m³'];
 
 /** Units of the model constants as formulas see them (backend derive.py CONSTANT_UNITS). */
 export const CONSTANT_UNITS: Record<string, string> = { aoa: '°', area: 'm²', chord: 'm', span: 'm', pivot: 'm', ref_offset: 'm', p_amb: 'hPa' };
