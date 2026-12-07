@@ -1,7 +1,7 @@
 /* Automatic controller tuning (D62, docs/spec/tuning.md): the start dialog, the running view
    (it follows the job, also after the dialog was closed or the page reloaded), the report and
    the list of past reports on the Calibration screen. */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api/client';
 import type {
   ControllerSettings,
@@ -114,10 +114,16 @@ export const structureOf = (s: Pick<ControllerSettings, 'structure' | 'gain_tabl
 // ---------------------------------------------------------------- the job
 /** The run's length, as the job says it. */
 const lengthOf = (job: Job): TuningLength | null => (typeof job.meta?.length === 'string' ? (job.meta.length as TuningLength) : null);
-/** Reports already opened from this page: their "finished" note is not shown again. */
-const openedReports = new Set<number>();
 /** Runs whose view was opened already (by Start, or by itself once per job and page). */
 const shownRuns = new Set<string>();
+/** Runs seen running on this page: only their end brings the "finished" note. */
+const seenRunning = new Set<string>();
+/** Reports opened from this page: their "finished" note is not shown again. */
+const openedReports = new Set<number>();
+/** The run views and reports open now: each opens once, however often it is asked for (Start and
+    the job's first update both ask for the run view). */
+const openRunViews = new Set<string>();
+const openReportViews = new Set<number>();
 
 const reportOf = (job: Job | null | undefined): number | null => {
   const r = (job?.result as { report?: unknown } | null | undefined)?.report;
@@ -244,7 +250,9 @@ function TuningStart({ close }: { close: Close }) {
 
 // ---------------------------------------------------------------- running
 export function openTuningRun(jobId: string): void {
-  openOverlay((close) => <TuningRun close={close} jobId={jobId} />);
+  if (openRunViews.has(jobId)) return;
+  openRunViews.add(jobId);
+  openOverlay((close) => <TuningRun close={close} jobId={jobId} />, () => openRunViews.delete(jobId));
 }
 
 function TuningRun({ close, jobId }: { close: Close; jobId: string }) {
@@ -353,15 +361,15 @@ export function TuningPanel({ ctl }: { ctl: ControllerSettings | null }) {
   useEffect(() => onEvent('tuning.changed', reload), [reload]);
   useEffect(() => onEvent('controller.changed', reload), [reload]);
   // The running view opens by itself once per job when this screen is opened while it runs.
-  const autoOpened = useRef<string | null>(null);
   useEffect(() => {
-    if (running && job && autoOpened.current !== job.id && !shownRuns.has(job.id)) {
-      autoOpened.current = job.id;
+    if (running && job) seenRunning.add(job.id);
+    if (running && job && !shownRuns.has(job.id)) {
       shownRuns.add(job.id);
       openTuningRun(job.id);
     }
   }, [running, job]);
-  const finished = state === 'done' ? reportOf(job) : null;
+  // The note is for a run that ended while this page was open, not for every visit afterwards.
+  const finished = state === 'done' && job && seenRunning.has(job.id) ? reportOf(job) : null;
   const [, rerender] = useState(0);
   const open = (id: number) => {
     openedReports.add(id);
@@ -402,7 +410,9 @@ export function TuningPanel({ ctl }: { ctl: ControllerSettings | null }) {
       {state === 'failed' && job ? <div className="note crit">The last automatic tuning failed: {job.error}</div> : null}
       {finished !== null && !openedReports.has(finished) ? (
         <div className="note ok trow">
-          <span style={{ flex: 1 }}>The automatic tuning has finished.</span>
+          <span style={{ flex: 1 }}>
+            {reports.find((r) => r.id === finished)?.completed === false ? 'The automatic tuning stopped early.' : 'The automatic tuning has finished.'}
+          </span>
           <button className="btn sm pri" onClick={() => open(finished)}>
             Open the report
           </button>
@@ -455,7 +465,9 @@ function summaryText(r: TuningListItem): string {
 // ---------------------------------------------------------------- report
 export function openTuningReport(id: number): void {
   openedReports.add(id);
-  openOverlay((close) => <ReportDialog close={close} id={id} />);
+  if (openReportViews.has(id)) return;
+  openReportViews.add(id);
+  openOverlay((close) => <ReportDialog close={close} id={id} />, () => openReportViews.delete(id));
 }
 
 const SECTIONS: [id: string, title: string][] = [
@@ -644,7 +656,7 @@ function RecommendationSection({ r, ctl, applyButton }: { r: TuningReport; ctl: 
             <p style={{ margin: '2px 0 0' }}>{what}</p>
           </div>
           <div className="tw">
-            <table className="t">
+            <table className="t trec">
               <thead>
                 <tr>
                   <th />

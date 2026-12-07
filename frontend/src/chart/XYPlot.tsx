@@ -1,7 +1,7 @@
 /* A light x–y plot in SVG for results that are measured once (the tuning report): a few series
    as lines or dots, ± whiskers, one or two y axes, a legend above. Not for live data: that is
    TimeChart's (canvas, panning, the shared series buffers). */
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { fmt } from '../lib/format';
 
 export interface XYSeries {
@@ -109,7 +109,7 @@ function pathOf(s: XYSeries, X: (x: number) => number, Y: (y: number) => number,
     if (b !== a) out.push(`L${b[0].toFixed(1)},${b[1].toFixed(1)}`);
     lo = hi = null;
   };
-  const many = n > width * 2;
+  const many = !s.steps && n > width * 2; // a step line is drawn in full: thinning would reorder its corners
   for (let i = 0; i < n; i++) {
     const yv = s.y[i];
     if (yv === null || !Number.isFinite(yv) || !Number.isFinite(s.x[i])) {
@@ -140,6 +140,7 @@ function pathOf(s: XYSeries, X: (x: number) => number, Y: (y: number) => number,
 
 export function XYPlot({ series, x, y, y2, height = 240, xRange, yRange, y2Range, label, small }: XYPlotProps) {
   const [ref, w] = useWidth();
+  const uid = useId();
   const left = series.filter((s) => !s.right);
   const right = series.filter((s) => s.right);
   const vals = (ss: XYSeries[], err: boolean) => {
@@ -182,7 +183,7 @@ export function XYPlot({ series, x, y, y2, height = 240, xRange, yRange, y2Range
   const yt = ticks(yr, ny);
   const y2t = y2r ? ticks(y2r, ny) : null;
   const shown = series.filter((s) => !s.noLegend);
-  const clip = `xy-${label.replace(/[^A-Za-z0-9]/g, '')}-${Math.round(height)}`;
+  const clip = `xy${uid.replace(/[^A-Za-z0-9_-]/g, '')}`;
 
   return (
     <div className="xy">
