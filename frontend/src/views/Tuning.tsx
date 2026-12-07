@@ -579,7 +579,8 @@ const nothing = (what: string) => <p className="muted" style={{ margin: 0 }}>{wh
 
 // ---- summary
 function usableRange(r: TuningReport): [number, number] | null {
-  const vs = [...r.fan_curve.up, ...r.fan_curve.down].map(([, v]) => v).filter((v) => v > 0.3);
+  // as the backend finds it: from the first power that gives 2 m/s, below the limit
+  const vs = [...r.fan_curve.up, ...r.fan_curve.down].map(([, v]) => v).filter((v) => v >= 2);
   if (!vs.length) return null;
   return [Math.min(...vs), Math.min(Math.max(...vs), r.conditions.v_limit ?? Infinity)];
 }
