@@ -226,13 +226,13 @@ function TuningStart({ close }: { close: Close }) {
         <span style={{ flex: 1 }}>
           Highest fan power
           <small className="hint faint" style={{ display: 'block' }}>
-            The run also stays 1.5 {vunit() === 'm/s' ? 'm/s' : `m/s (${fmt(1.5 * 3.6, 1)} km/h)`} below the maximum airspeed.
+            At least 30 %. The run also stays 1.5 {vunit() === 'm/s' ? 'm/s' : `m/s (${fmt(1.5 * 3.6, 1)} km/h)`} below the maximum airspeed.
           </small>
         </span>
         <button
           className="btn num"
           aria-label="Highest fan power"
-          onClick={() => keypad({ title: 'Highest fan power', unit: '%', value: maxFan, min: 10, max: 100, dig: 0, onOk: (v) => setMaxFan(Math.round(v)) })}
+          onClick={() => keypad({ title: 'Highest fan power', unit: '%', value: maxFan, min: 30, max: 100, dig: 0, onOk: (v) => setMaxFan(Math.round(v)) })}
         >
           {fmt(maxFan, 0)} %
         </button>
@@ -782,9 +782,17 @@ function CompareSection({ r }: { r: TuningReport }) {
                     ).map(([k, x]) => (
                       <tr key={k} className={k === 'Recommended' ? 'sel' : ''}>
                         <td>{k}</td>
-                        <td className="r num">{pct(x.overshoot_pct)}</td>
-                        <td className="r num">{secs(x.settle_s)}</td>
-                        <td className="r num">{fmt(x.iae, 1)}</td>
+                        {x.stopped === 'overshoot' ? (
+                          <td className="r" colSpan={3}>
+                            Stopped early: the airspeed overshot to {speed(x.v_peak ?? null, 1)}, past the tuning's limit of {speed(r.conditions.v_limit, 1)}
+                          </td>
+                        ) : (
+                          <>
+                            <td className="r num">{pct(x.overshoot_pct)}</td>
+                            <td className="r num">{secs(x.settle_s)}</td>
+                            <td className="r num">{fmt(x.iae, 1)}</td>
+                          </>
+                        )}
                       </tr>
                     ))}
                   </tbody>

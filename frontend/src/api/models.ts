@@ -726,6 +726,14 @@ export interface TuningResponse {
   fan: number[];
 }
 
+/** a trial on the tunnel (verification) */
+export interface TuningTrial extends TuningResponse {
+  /** "overshoot": ended early because the airspeed passed the tuning's limit (then settle_s and iae are null) */
+  stopped: 'overshoot' | null;
+  /** the highest airspeed in the trial, m/s */
+  v_peak: number | null;
+}
+
 export interface TuningCandidate extends TuningResponse {
   name: string;
   structure: TuningStructure;
@@ -766,5 +774,5 @@ export interface TuningReport {
   /** the current settings first, then the best candidate of each structure */
   comparison: TuningCandidate[];
   /** null when the run stopped before it */
-  verification: { current: TuningResponse; proposed: TuningResponse } | null;
+  verification: { current: TuningTrial; proposed: TuningTrial } | null;
 }
