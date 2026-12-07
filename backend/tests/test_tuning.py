@@ -425,12 +425,24 @@ def test_the_air_temperature_is_typed_in_unless_a_sensor_gives_a_plausible_fresh
     assert d.air_temp() == 24.5
     # back to typed in
     assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 200
-    # holding an airspeed made from the density: the typed-in temperature stays
+    # holding an airspeed made from the density: the typed-in temperature and pressure stay
+    p_amb = d.constants["p_amb"]
     c.control.mode = "airspeed"
     try:
-        r = client.patch("/api/constants", json={"t_air": 18.0})
-        assert r.status_code == 409 and "holds an airspeed" in r.json()["error"]["message"]
-        assert client.patch("/api/constants", json={"t_air": 24.5}).status_code == 200  # unchanged is fine
+        for key, value in (("t_air", 18.0), ("p_amb", 990.0)):
+            r = client.patch("/api/constants", json={key: value})
+            assert r.status_code == 409 and r.json()["error"]["code"] == "holding_airspeed"
+            assert "holds an airspeed" in r.json()["error"]["message"]
+        assert client.patch("/api/constants", json={"t_air": 24.5, "p_amb": p_amb}).status_code == 200  # unchanged
+        assert client.patch("/api/constants", json={"chord": 0.12}).status_code == 200  # not a density input
     finally:
         c.control.mode = "stopped"
-    assert d.constants["t_air"] == 24.5
+    assert d.constants["t_air"] == 24.5 and d.constants["p_amb"] == p_amb
+    # holding an airspeed not made from the density (a channel of its own): both may change
+    c.store.define(Channel("vane.anemo.v", "Vane", "m/s", kind="node", max_age_ms=5000))
+    assert client.put("/api/setup/roles/airspeed", json={"key": "vane.anemo.v"}).status_code == 200
+    c.control.mode = "airspeed"
+    try:
+        assert client.patch("/api/constants", json={"t_air": 19.0, "p_amb": 990.0}).status_code == 200
+    finally:
+        c.control.mode = "stopped"

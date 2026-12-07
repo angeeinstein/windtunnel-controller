@@ -582,12 +582,16 @@ class Deriver:
         t = self.measured("temp")
         return t if t is not None else float(self.constants["t_air"])
 
-    def check_t_air(self, value: float) -> None:
-        """The typed-in temperature cannot change while the controller holds an airspeed made from
-        the air density (as its sensor cannot)."""
-        if float(value) != float(self.constants["t_air"]):
-            held = self._made_from(self.roles["airspeed"] or "airspeed")
-            self._not_while_holding(what="t_air" if held & self.SOURCE_FEEDS["temp"] else "")
+    TYPED_IN = {"t_air": "temp", "p_amb": "pressure"}  # typed-in constants and the source they stand in for
+
+    def check_typed_in(self, values: dict[str, Any]) -> None:
+        """The typed-in temperature and pressure cannot change while the controller holds an
+        airspeed made from what they feed (the air density; p_amb also in formulas), as their
+        sensors cannot."""
+        held = self._made_from(self.roles["airspeed"] or "airspeed")
+        for key, source in self.TYPED_IN.items():
+            if key in values and float(values[key]) != float(self.constants[key]):
+                self._not_while_holding(what=key if held & self.SOURCE_FEEDS[source] else "")
 
     def ambient(self) -> tuple[float, float | None]:
         """The ambient pressure in hPa and relative humidity in % the air density uses: from their

@@ -520,11 +520,10 @@ async def patch_constants(body: ConstantsBody, c: Core = Depends(core)) -> dict:
             if m["area"] <= 0:
                 raise fail(400, "invalid_model", "Another model needs a reference area more than 0.")
             values.update({"span": 0.0, "pivot": 0.0, "shape": {}})  # an airfoil's dimensions do not apply
-    if "t_air" in values:
-        try:
-            c.deriver.check_t_air(values["t_air"])
-        except FormulaError as e:
-            raise fail(409, "holding_airspeed", str(e)) from e
+    try:
+        c.deriver.check_typed_in(values)
+    except FormulaError as e:
+        raise fail(409, "holding_airspeed", str(e)) from e
     aoa_out = c.outputs.role("aoa") if "aoa" in values else None
     if aoa_out:  # the AoA has a servo (D57): once all else is checked it moves there; a refused angle is not stored
         try:
