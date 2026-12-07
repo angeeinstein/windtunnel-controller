@@ -137,12 +137,12 @@ function builtFrom(c: ChannelMeta, setup: ChannelSetup | null, channels: Record<
     case 'rho':
       return (
         <>
-          {ch(src?.pressure, 'typed-in pressure')}, {ch(src?.temp, 'no temperature chosen')}
+          {ch(src?.pressure, 'typed-in pressure')}, {ch(src?.temp, 'typed-in temperature')}
           {src?.humidity ? <>, {ch(src.humidity, '')} → moist air</> : ' → dry air'}
         </>
       );
     case 'tair':
-      return ch(src?.temp, 'no temperature chosen');
+      return ch(src?.temp, 'typed-in temperature');
     case 'lift':
     case 'drag':
       return '3 load cells → tare → calibration matrix';
@@ -221,11 +221,12 @@ function RoleRow({ role, what, none, admin }: { role: Role; what: string; none?:
 }
 
 // ---------------------------------------------------------------- constants
-type ConstKey = 'aoa' | 'p_amb';
+type ConstKey = 'aoa' | 'p_amb' | 't_air';
 
 function ConstantsPanel() {
   const M = useLive((s) => s.constants);
   const pressureSensor = useLive((s) => s.setup?.sources.pressure ?? null);
+  const tempSensor = useLive((s) => s.setup?.sources.temp ?? null);
   if (!M) return null;
   const patch = (body: Partial<Pick<Constants, ConstKey>>) =>
     void api.patch('/api/constants', { body }).then(
@@ -244,6 +245,11 @@ function ConstantsPanel() {
       `${fmt(M.p_amb, 1)} hPa`,
       ['p_amb', 'hPa', 800, 1100, 1],
     ],
+    [
+      tempSensor ? 'Air temperature (typed in, used while its sensor reports nothing plausible)' : 'Air temperature (typed in)',
+      `${fmt(M.t_air, 1)} °C`,
+      ['t_air', '°C', -30, 70, 1],
+    ],
     [airfoil ? 'Reference area A = c · b' : 'Reference area A', `${fmt(M.area ?? 0, 4)} m²`],
     [airfoil ? 'Chord c (reference length)' : 'Reference length c', `${fmt(M.chord, 3)} m`],
     ...(airfoil
@@ -259,7 +265,7 @@ function ConstantsPanel() {
       <div className="ph">
         <h2>Constants</h2>
         <span className="sp" />
-        <span className="faint cs-hint">The angle and the pressure can be changed by anyone; the model on the Model screen.</span>
+        <span className="faint cs-hint">The angle, the pressure and the temperature can be changed by anyone; the model on the Model screen.</span>
       </div>
       <div className="cs-uses">
         {tiles.map(([what, value, e]) => (
