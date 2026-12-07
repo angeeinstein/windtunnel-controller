@@ -269,14 +269,17 @@ class SimNode:
 
     def step_servo(self, comp: dict) -> None:
         p = comp.get("params", {})
-        timeout = (comp.get("failsafe") or {}).get("timeout_ms", 1000) / 1000
+        fs = comp.get("failsafe") or {}
         if self.servo["target"] is None:
             return
-        if time.time() - self.servo["lease"] > timeout:
-            return  # failsafe "hold"
-        cur = self.servo["angle"] if self.servo["angle"] is not None else self.servo["target"]
+        target = self.servo["target"]
+        if time.time() - self.servo["lease"] > fs.get("timeout_ms", 1000) / 1000:
+            if fs.get("action") != "value":
+                return  # "hold", and "disable" (a servo without pulses stays where it is)
+            target = float(fs.get("value", 0))  # moved there at its rate, like the firmware
+        cur = self.servo["angle"] if self.servo["angle"] is not None else target
         step = float(p.get("max_rate_deg_s", 10)) * 0.1
-        tgt = min(max(self.servo["target"], p.get("min_deg", -15)), p.get("max_deg", 25))
+        tgt = min(max(target, p.get("min_deg", -15)), p.get("max_deg", 25))
         self.servo["angle"] = cur + max(-step, min(step, tgt - cur))
 
 

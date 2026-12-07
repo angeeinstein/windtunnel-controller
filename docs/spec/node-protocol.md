@@ -263,6 +263,8 @@ when a batch fills up:
   * `disable`: stop driving the output.
 
   The node then emits `event` `actuator.failsafe`. A new `set` resumes normal operation.
+
+  It is set per output in the node's setup dialog (Nodes → Configure → *If no command arrives*): the wait (0.05 s to 10 min) and what the output does. The dialog always sends a failsafe for every output, the node's default (`hold` after 1000 ms) included, so the node never has to fall back on it. The node card shows it ("No command for 1 s: keeps its last value") and says when an output is in failsafe.
 * Setpoints count only within a session: a `set` that reaches the node before it has handled `welcome` is ignored (the next one is applied).
 * The server repeats the setpoints it holds every 0.5 s (and right after a node connects), so the lease runs out only when the server is gone (D57).
 * The fan is **not** a node actuator: it is driven directly by the Pi. Node actuators are things like the AoA servo, a dimmable LED strip (`pwm_out`), addressable RGB LEDs (`rgb_led`, with three outputs: `level`, `hue` and `sat`) or future steppers.

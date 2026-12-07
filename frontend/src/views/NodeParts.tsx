@@ -1,0 +1,289 @@
+// Parts of the node setup dialog (Nodes.tsx): an output's failsafe and adding a component.
+import { useState } from 'react';
+import type { DriverDesc } from '../api/models';
+import { fmt } from '../lib/format';
+import { Icon } from '../lib/icons';
+import { Modal } from '../ui/Modal';
+import { openOverlay, type Close } from '../ui/overlay-store';
+
+// ---------------------------------------------------------------- failsafe
+/* What an output does on its own when no command arrives from the tunnel computer for a while
+   (the connection dropped, or the computer stopped): the node's lease (firmware core/actuator).
+   The node keeps it; the tunnel computer repeats its commands well within the wait. */
+
+export type FailsafeAction = 'hold' | 'value' | 'disable';
+export interface Failsafe {
+  timeout_ms: number;
+  action: FailsafeAction;
+  value?: number;
+}
+
+/** The node's own default, used when a configuration gives none. */
+const DEFAULT: Failsafe = { timeout_ms: 1000, action: 'hold' };
+/** What the node accepts (firmware core/config.cpp). */
+const MIN_MS = 50;
+const MAX_MS = 600_000;
+
+/** Drivers that drive something, as the node card knows them without the driver list. */
+const OUTPUT_DRIVERS = new Set(['servo_pwm', 'gpio_out', 'pwm_out', 'rgb_led']);
+
+export const hasOutputs = (desc: DriverDesc | undefined): boolean => !!desc?.channels.some((c) => c.dir === 'out');
+
+/** A component's failsafe as the node runs it: its own, or the node's default. */
+export function failsafeOf(c: { failsafe?: Record<string, unknown> }): Failsafe {
+  const f = c.failsafe ?? {};
+  const t = typeof f.timeout_ms === 'number' ? f.timeout_ms : DEFAULT.timeout_ms;
+  if (f.action === 'value') return { timeout_ms: t, action: 'value', value: typeof f.value === 'number' ? f.value : 0 };
+  return { timeout_ms: t, action: f.action === 'disable' ? 'disable' : 'hold' };
+}
+
+/** What the failsafe's value means for a driver. */
+function valueSpec(driver: string, params: Record<string, unknown>): { unit: string; min: number; max: number; onOff: boolean } {
+  if (driver === 'gpio_out') return { unit: '', min: 0, max: 1, onOff: true };
+  if (driver === 'servo_pwm') {
+    const lo = typeof params.min_deg === 'number' ? params.min_deg : 0;
+    const hi = typeof params.max_deg === 'number' ? params.max_deg : 180;
+    return { unit: '°', min: lo, max: hi, onOff: false };
+  }
+  return { unit: '%', min: 0, max: 100, onOff: false }; // pwm_out duty, rgb_led brightness
+}
+
+/** "switches off", in what that means for each driver. */
+const OFF: Record<string, string> = {
+  servo_pwm: 'no pulses: most servos go limp, and a motor controller (ESC) stops',
+  pwm_out: 'no signal: the pin is let go, and its pull resistor decides',
+  gpio_out: 'the pin is let go (high impedance), and its pull resistor decides',
+  rgb_led: 'the LEDs go dark',
+};
+
+function valueText(driver: string, params: Record<string, unknown>, v: number | undefined): string {
+  const s = valueSpec(driver, params);
+  if (s.onOff) return v ? 'on' : 'off';
+  return `${fmt(v ?? 0, s.unit === '°' ? 1 : 0)} ${s.unit}`;
+}
+
+const secs = (ms: number) => `${fmt(ms / 1000, ms % 1000 ? (ms % 100 ? 2 : 1) : 0)} s`;
+
+/** One line for the node card: "No command for 1 s: keeps its last value". Null for components
+    without outputs. */
+export function failsafeText(c: { driver: string; params?: Record<string, unknown>; failsafe?: Record<string, unknown> }): string | null {
+  if (!c.failsafe && !OUTPUT_DRIVERS.has(c.driver)) return null;
+  const f = failsafeOf(c);
+  const what =
+    f.action === 'hold'
+      ? 'keeps its last value'
+      : f.action === 'value'
+        ? `goes to ${valueText(c.driver, c.params ?? {}, f.value)}`
+        : c.driver === 'gpio_out' || c.driver === 'pwm_out'
+          ? 'lets the pin go'
+          : 'switches off';
+  return `No command for ${secs(f.timeout_ms)}: ${what}`;
+}
+
+/** What is wrong with a failsafe, and in which field, or null. */
+function problemOf(c: { driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> }): { field: 'wait' | 'value'; text: string } | null {
+  const f = failsafeOf(c);
+  if (!Number.isFinite(f.timeout_ms) || f.timeout_ms < MIN_MS || f.timeout_ms > MAX_MS)
+    return { field: 'wait', text: `The wait must be between ${secs(MIN_MS)} and ${MAX_MS / 60000} min.` };
+  if (f.action === 'value') {
+    const s = valueSpec(c.driver, c.params);
+    if (!Number.isFinite(f.value) || (f.value ?? 0) < s.min || (f.value ?? 0) > s.max)
+      return { field: 'value', text: `The value must be between ${fmt(s.min, 0)} and ${fmt(s.max, 0)}${s.unit ? ` ${s.unit}` : ''}.` };
+  }
+  return null;
+}
+
+/** What is wrong with a failsafe, in words, or null. */
+export const failsafeProblem = (c: { driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> }): string | null =>
+  problemOf(c)?.text ?? null;
+
+/** The failsafe of one output component, in the setup dialog. */
+export function FailsafeEdit({
+  c,
+  onChange,
+}: {
+  c: { id: string; driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> };
+  onChange: (f: Failsafe) => void;
+}) {
+  const f = failsafeOf(c);
+  const bad = problemOf(c);
+  const problem = bad?.text;
+  const spec = valueSpec(c.driver, c.params);
+  const [waitText, setWaitText] = useState<string | null>(null); // while typing: what was typed
+  const set = (x: Partial<Failsafe>) => {
+    const next = { ...f, ...x };
+    if (next.action !== 'value') delete next.value;
+    else if (next.value === undefined) next.value = Math.max(spec.min, Math.min(spec.max, 0));
+    onChange(next);
+  };
+  const ids = { wait: `fs-wait-${c.id}`, act: `fs-act-${c.id}`, val: `fs-val-${c.id}` };
+  return (
+    <div className="fsedit">
+      <div className="fs-title">
+        <Icon name="shield" />
+        <b>If no command arrives</b>
+      </div>
+      <p className="hint muted" style={{ margin: 0 }}>
+        What this output does on its own when the tunnel computer cannot be reached, for example when the Wi-Fi drops. It goes back to normal with the
+        next command.
+      </p>
+      <div className="fs-row">
+        <div className={`field ${bad?.field === 'wait' ? 'bad' : ''}`}>
+          <label className="label" htmlFor={ids.wait}>
+            After
+          </label>
+          <span className="fs-unit">
+            <input
+              id={ids.wait}
+              aria-invalid={bad?.field === 'wait'}
+              type="number"
+              inputMode="decimal"
+              min={MIN_MS / 1000}
+              max={MAX_MS / 1000}
+              step={0.1}
+              value={waitText ?? String(f.timeout_ms / 1000)}
+              onChange={(e) => {
+                setWaitText(e.target.value);
+                const s = parseFloat(e.target.value);
+                if (Number.isFinite(s)) set({ timeout_ms: Math.round(s * 1000) });
+              }}
+              onBlur={() => setWaitText(null)}
+            />
+            <span>s</span>
+          </span>
+        </div>
+        <div className="field">
+          <label className="label" htmlFor={ids.act}>
+            The output
+          </label>
+          <select id={ids.act} value={f.action} onChange={(e) => set({ action: e.target.value as FailsafeAction })}>
+            <option value="hold">keeps its last value</option>
+            <option value="value">goes to a set value</option>
+            <option value="disable">switches off</option>
+          </select>
+        </div>
+        {f.action === 'value' ? (
+          <div className={`field ${bad?.field === 'value' ? 'bad' : ''}`}>
+            <label className="label" htmlFor={ids.val}>
+              Value
+            </label>
+            {spec.onOff ? (
+              <select id={ids.val} value={f.value ? '1' : '0'} onChange={(e) => set({ value: Number(e.target.value) })}>
+                <option value="0">off</option>
+                <option value="1">on</option>
+              </select>
+            ) : (
+              <span className="fs-unit">
+                <input
+                  id={ids.val}
+                  aria-invalid={bad?.field === 'value'}
+                  type="number"
+                  inputMode="decimal"
+                  min={spec.min}
+                  max={spec.max}
+                  step="any"
+                  value={String(f.value ?? 0)}
+                  onChange={(e) => set({ value: e.target.value === '' ? spec.min : parseFloat(e.target.value) })}
+                />
+                <span>{spec.unit}</span>
+              </span>
+            )}
+          </div>
+        ) : null}
+      </div>
+      {problem ? (
+        <span className="hint err-text">{problem}</span>
+      ) : f.action === 'disable' ? (
+        <span className="hint muted">Switched off: {OFF[c.driver] ?? 'the output stops'}.</span>
+      ) : f.action === 'hold' ? (
+        <span className="hint muted">It stays where it was last set{c.driver === 'servo_pwm' ? ', and a servo keeps holding its angle' : ''}.</span>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- add a component
+/** A name for a new component: the driver's short name, numbered when taken. */
+function suggestName(driver: string, taken: string[]): string {
+  const base = (driver.split('_')[0] || 'comp').toLowerCase();
+  if (!taken.includes(base)) return base;
+  for (let i = 2; ; i++) if (!taken.includes(`${base}${i}`)) return `${base}${i}`;
+}
+
+export function openAddComponent(drivers: DriverDesc[], taken: string[], onAdd: (driver: string, id: string) => void): void {
+  openOverlay((close) => <AddComponent close={close} drivers={drivers} taken={taken} onAdd={onAdd} />);
+}
+
+function AddComponent({ close, drivers, taken, onAdd }: { close: Close; drivers: DriverDesc[]; taken: string[]; onAdd: (driver: string, id: string) => void }) {
+  const [driver, setDriver] = useState('');
+  const [id, setId] = useState('');
+  const [named, setNamed] = useState(false); // typed by hand: a driver chosen later keeps it
+  const choose = (d: string) => {
+    setDriver(d);
+    if (!named) setId(suggestName(d, taken));
+  };
+  const clash = taken.includes(id);
+  const ok = !!driver && !!id && !clash;
+  const groups: [string, DriverDesc[]][] = [
+    ['Measures', drivers.filter((d) => !hasOutputs(d))],
+    ['Drives an output', drivers.filter((d) => hasOutputs(d))],
+  ];
+  const add = () => {
+    if (!ok) return;
+    onAdd(driver, id);
+    close();
+  };
+  return (
+    <Modal
+      title="Add a component"
+      close={close}
+      footer={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn pri" disabled={!ok} onClick={add}>
+            <Icon name="plus" />
+            Add
+          </button>
+        </>
+      }
+    >
+      <p style={{ margin: 0 }}>A component is one sensor or output wired to the node. Choose what it is; its pins and settings come next.</p>
+      {groups.map(([title, list]) =>
+        list.length ? (
+          <div key={title} className="addcomp">
+            <h3 className="tsub">{title}</h3>
+            <div className="addcomp-list" role="radiogroup" aria-label={title}>
+              {list.map((d) => (
+                <button key={d.driver} role="radio" aria-checked={driver === d.driver} className={driver === d.driver ? 'on' : ''} onClick={() => choose(d.driver)}>
+                  <b>{d.title}</b>
+                  <span className="mono muted">{d.driver}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null,
+      )}
+      <div className={`field ${clash ? 'bad' : ''}`}>
+        <label className="label" htmlFor="ac-id">
+          Name
+        </label>
+        <input
+          id="ac-id"
+          className="mono"
+          value={id}
+          placeholder="e.g. aoa"
+          onChange={(e) => {
+            setNamed(true);
+            setId(e.target.value.replace(/[^a-z0-9_]/gi, '').toLowerCase());
+          }}
+          onKeyDown={(e) => e.key === 'Enter' && add()}
+        />
+        <span className={`hint ${clash ? 'err-text' : 'muted'}`}>
+          {clash ? 'This node already has a component with this name.' : 'Lower-case letters, digits and _. It names the channels, e.g. aoa → node.aoa.angle.'}
+        </span>
+      </div>
+    </Modal>
+  );
+}

@@ -272,14 +272,18 @@ body.conn-lost .live-badge{visibility:hidden}
 .modal .mf{display:flex;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid var(--line-2);flex-wrap:wrap}
 .modal.wide{width:min(1500px,100%);height:min(900px,100%)}
 .modal.small{width:min(440px,100%)}
-/* short screens (the kiosk's 800 × 480, phones in landscape): a wide dialog takes all the room */
+/* the node setup dialog: room for its components, and its four buttons in one row */
+.modal.nodecfg{width:min(760px,100%)}
+/* short screens (the kiosk's 800 × 480, phones in landscape): dialogs use all the height, a wide
+   one all the room */
 @media (max-height:520px){
-  .scrim:has(.modal.wide){padding:calc(var(--top-h,68px) + 4px) 6px 6px}
-  .modal.wide{height:100%;max-height:100%}
-  .modal.wide .mh{padding:8px 14px}
-  .modal.wide .mh h2{font-size:18px}
-  .modal.wide .mb{padding:10px 14px}
-  .modal.wide .mf{padding:8px 14px}
+  .scrim{padding:calc(var(--top-h,68px) + 4px) 6px 6px}
+  .modal{max-height:100%}
+  .modal.wide{height:100%}
+  .modal .mh{padding:8px 14px}
+  .modal .mh h2{font-size:18px}
+  .modal .mb{padding:10px 14px}
+  .modal .mf{padding:8px 14px}
   .modal.wide .tjump{top:-10px}
 }
 .keypad .disp{font-family:var(--f-num);font-size:52px;font-weight:600;text-align:right;padding:8px 14px;border-radius:var(--r-sm);background:var(--panel-2);border:1px solid var(--line);min-height:76px;font-variant-numeric:tabular-nums}
@@ -350,6 +354,26 @@ a{color:var(--accent)}
 @keyframes ind{0%{margin-left:-35%}100%{margin-left:100%}}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .compedit{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+/* the node setup dialog: the list's heading with its Add button, one card per component */
+.comphead{display:flex;align-items:center;gap:10px;margin-top:4px}
+.comphead h3{margin:0;flex:1;font-size:15px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.compcard{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);overflow:hidden;min-width:0;scroll-margin:12px}
+.compcard>.ph{background:var(--panel-2);border-bottom:1px solid var(--line)}
+.compcard+.compcard{margin-top:6px}
+.compcard.added{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+/* an output's failsafe, a part of its card */
+.fsedit{grid-column:1/-1;display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px dashed var(--line)}
+.fs-title{display:flex;align-items:center;gap:8px;font-size:15px}
+.fs-title svg{width:18px;height:18px;color:var(--muted)}
+.fs-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.fs-unit{display:flex;align-items:center;gap:6px}
+.fs-unit input{flex:1;min-width:0}
+.fs-unit span{color:var(--muted)}
+/* adding a component: the drivers as a list to tap */
+.addcomp-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:6px}
+.addcomp-list button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:10px 12px;min-height:56px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2);color:var(--fg);cursor:pointer}
+.addcomp-list button span{font-size:13px}
+.addcomp-list button.on{border-color:var(--accent);background:var(--accent-soft)}
 .field input[type=checkbox]{min-height:0}
 @media (max-width:900px),(max-height:500px){
   .toasts{bottom:calc(84px + env(safe-area-inset-bottom,0px));left:16px;right:16px}
