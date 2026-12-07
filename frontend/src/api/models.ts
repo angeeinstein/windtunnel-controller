@@ -85,7 +85,12 @@ export interface ControlState {
   hold: string | null;
 }
 
+/** The controller's structure (D62): a PI, or a PI with a Smith predictor (a model of the tunnel
+    that makes up for its dead time). */
+export type ControllerStructure = 'pi' | 'smith';
+
 export interface ControllerSettings {
+  /** used for all speeds while gain_table is empty */
   kp: number;
   ki: number;
   feedforward: boolean;
@@ -95,6 +100,19 @@ export interface ControllerSettings {
   integ_band: number;
   slew_up: number;
   operator_timeout_s: number;
+  structure: ControllerStructure;
+  /** [airspeed m/s, Kp, Ki] sorted by airspeed: Kp and Ki interpolated at the setpoint, held flat
+      beyond the ends; empty: kp and ki for all speeds */
+  gain_table: [number, number, number][];
+  /** the tunnel model of the Smith predictor (no points: none) */
+  model: TunnelModel;
+  /** `created` (µs) of the tuning report these settings came from, or null */
+  tuned: number | null;
+}
+
+/** [airspeed m/s, gain m/s per %, dead time s, time constant s] per operating point */
+export interface TunnelModel {
+  points: [number, number, number, number][];
 }
 
 /** An output on a node (backend outputs.py, D57): kind decides the control (switch: on/off;
@@ -218,6 +236,8 @@ export interface Constants extends Omit<ModelDims, 'name'> {
   model_tag: string;
   aoa: number;
   p_amb: number;
+  /** the air temperature (°C) used while no sensor is chosen or it reports nothing plausible (D62) */
+  t_air: number;
   /** a different model was mounted since the balance was last zeroed: tare (D51) */
   tare_needed?: boolean;
 }
@@ -225,8 +245,8 @@ export interface Constants extends Omit<ModelDims, 'name'> {
 /** Channel setup (D60; backend derive.py): which channels feed the built-in values, what the
     tunnel uses, and the scaled sensors. */
 export interface ChannelSetup {
-  /** dp: pitot pressure; temp: air temperature; pressure, humidity: ambient air (null: typed-in
-      pressure, dry air); cells: the balance's load cells by place */
+  /** dp: pitot pressure; temp, pressure: air temperature and ambient pressure (null: the typed-in
+      value); humidity (null: dry air); cells: the balance's load cells by place */
   sources: { dp: string | null; temp: string | null; pressure: string | null; humidity: string | null; cells: Record<string, string> };
   /** airspeed: what the fan controller holds; aoa: the measured model angle */
   roles: { airspeed: string | null; aoa: string | null };
@@ -480,7 +500,7 @@ export interface CalibrationsResponse {
   /** null: not calibrated, the balance gives no forces */
   balance: BalanceCalibration | null;
   history: { id: number; kind: string; created: number; active: number }[];
-  sources: { dp: string; temp: string; cells: Record<string, string> };
+  sources: { dp: string; temp: string | null; cells: Record<string, string> };
 }
 
 export interface Storage {
@@ -590,4 +610,149 @@ export interface FanInfo {
   linearisation_measured: number | null;
   /** Last change of the correction, a removal included (µs). */
   linearisation_changed: number | null;
+}
+
+// ---------------------------------------------------------------- automatic tuning (D62)
+/** docs/spec/tuning.md: times in s from the start of the run, speeds in m/s, fan power in %. */
+export type TuningLength = 'quick' | 'standard' | 'thorough';
+/** pi: one Kp/Ki; pi_scheduled: Kp/Ki per speed; smith: Smith predictor with Kp/Ki per speed */
+export type TuningStructure = 'pi' | 'pi_scheduled' | 'smith';
+
+/** GET /api/control/tuning: one past tuning, newest first */
+export interface TuningListItem {
+  id: number;
+  created: number;
+  length: TuningLength;
+  completed: boolean;
+  applied: boolean;
+  summary: TuningSummary;
+}
+
+/** null where a stopped run did not get that far */
+export interface TuningSummary {
+  duration_s: number;
+  structure: TuningStructure | null;
+  kp: number | null;
+  ki: number | null;
+  dead_time_s: [number, number] | null;
+  time_constant_s: [number, number] | null;
+  v_range: [number, number] | null;
+}
+
+export interface TuningSteady {
+  fan: number;
+  v_mean: number;
+  v_std: number;
+  /** 1st to 99th percentile */
+  v_p2p: number;
+  drift_per_min: number;
+  /** dominant frequency of the fluctuation; null: no clear peak */
+  peak_hz: number | null;
+  t: number[];
+  v: number[];
+}
+
+/** a small step fitted with first order plus dead time */
+export interface TuningStep {
+  fan_from: number;
+  fan_to: number;
+  direction: 'up' | 'down';
+  v_from: number;
+  v_to: number;
+  /** m/s per % */
+  gain: number;
+  dead_time_s: number;
+  time_constant_s: number;
+  fit_rmse: number;
+  t: number[];
+  v: number[];
+  v_fit: number[];
+}
+
+export interface TuningParams {
+  gain: number;
+  dead_time_s: number;
+  time_constant_s: number;
+  /** how many steps were combined */
+  n: number;
+  spread: { gain: number; dead_time_s: number; time_constant_s: number };
+}
+
+export interface TuningOperatingPoint {
+  v: number;
+  fan: number;
+  up: TuningParams | null;
+  down: TuningParams | null;
+}
+
+export interface TuningLargeStep {
+  fan_from: number;
+  fan_to: number;
+  /** m/s² */
+  max_accel: number | null;
+  max_decel: number | null;
+  /** 10–90 % */
+  rise_s: number | null;
+  t: number[];
+  v: number[];
+  fan: number[];
+}
+
+export interface TuningRecommendation {
+  structure: TuningStructure;
+  kp: number;
+  ki: number;
+  /** [airspeed m/s, Kp, Ki] */
+  gain_table: [number, number, number][];
+  model: TunnelModel | null;
+  tolerance: number;
+  ramp: number;
+  notes: string[];
+}
+
+/** a closed-loop run along target steps: simulated (comparison) or real (verification) */
+export interface TuningResponse {
+  overshoot_pct: number | null;
+  /** null: did not settle */
+  settle_s: number | null;
+  /** integral of the absolute error, m/s · s */
+  iae: number | null;
+  t: number[];
+  target: number[];
+  v: number[];
+  fan: number[];
+}
+
+export interface TuningCandidate extends TuningResponse {
+  name: string;
+  structure: TuningStructure;
+  settings: { kp?: number; ki?: number; [k: string]: unknown };
+  /** stays stable with overshoot under 15 % with the dead time and gain 30 % off */
+  robust: boolean;
+}
+
+/** GET /api/control/tuning/{id} */
+export interface TuningReport {
+  id: number;
+  created: number;
+  length: TuningLength;
+  completed: boolean;
+  /** why it ended early, in words; null when completed */
+  stopped_reason: string | null;
+  duration_s: number;
+  run_id: number | null;
+  conditions: { tair: [number, number] | null; rho: [number, number] | null; max_fan: number; v_limit: number | null };
+  steady: TuningSteady[];
+  steps: TuningStep[];
+  operating_points: TuningOperatingPoint[];
+  large_steps: TuningLargeStep[];
+  /** [fan %, airspeed m/s] */
+  fan_curve: { up: [number, number][]; down: [number, number][] };
+  model_check: { rmse: number; r2: number; t: number[]; v: number[]; v_model: number[] } | null;
+  /** null: not enough was measured for one */
+  recommendation: TuningRecommendation | null;
+  /** the current settings first, then the best candidate of each structure */
+  comparison: TuningCandidate[];
+  /** null when the run stopped before it */
+  verification: { current: TuningResponse; proposed: TuningResponse } | null;
 }

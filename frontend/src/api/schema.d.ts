@@ -146,6 +146,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/control/tuning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tuning List */
+        get: operations["tuning_list_api_control_tuning_get"];
+        put?: never;
+        /** Tuning Start */
+        post: operations["tuning_start_api_control_tuning_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/control/tuning/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tuning Report */
+        get: operations["tuning_report_api_control_tuning__report_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/control/tuning/{report_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Tuning Apply */
+        post: operations["tuning_apply_api_control_tuning__report_id__apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/control/linearisation": {
         parameters: {
             query?: never;
@@ -1725,6 +1777,8 @@ export interface components {
             ref_offset?: number | null;
             /** P Amb */
             p_amb?: number | null;
+            /** T Air */
+            t_air?: number | null;
         };
         /** ControllerBody */
         ControllerBody: {
@@ -1744,6 +1798,10 @@ export interface components {
             integ_band?: number | null;
             /** Operator Timeout S */
             operator_timeout_s?: number | null;
+            /** Structure */
+            structure?: ("pi" | "smith") | null;
+            /** Gain Table */
+            gain_table?: number[][] | null;
         };
         /** DashboardBody */
         DashboardBody: {
@@ -2131,6 +2189,25 @@ export interface components {
         TimeBody: {
             /** Iso */
             iso: string;
+        };
+        /** TuningBody */
+        TuningBody: {
+            /**
+             * Length
+             * @default standard
+             * @enum {string}
+             */
+            length?: "quick" | "standard" | "thorough";
+            /**
+             * Max Fan
+             * @default 100
+             */
+            max_fan?: number;
+            /**
+             * Confirm Empty
+             * @default false
+             */
+            confirm_empty?: boolean;
         };
         /** UplinkBody */
         UplinkBody: {
@@ -5227,6 +5304,129 @@ export interface operations {
             header?: never;
             path: {
                 job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    tuning_list_api_control_tuning_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    tuning_start_api_control_tuning_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TuningBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    tuning_report_api_control_tuning__report_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    tuning_apply_api_control_tuning__report_id__apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: number;
             };
             cookie?: never;
         };
