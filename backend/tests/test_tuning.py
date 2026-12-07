@@ -241,8 +241,9 @@ class FastTunnel:
         if line:
             self.lines.append(line)
 
-    def run(self, length: str = "quick") -> dict:
-        tuning = Tuning(self.control, self.report, length, sleep=self.sleep, now=lambda: self.clock, offload=self.offload)
+    def run(self, length: str = "quick", max_fan: float = 100.0) -> dict:
+        tuning = Tuning(self.control, self.report, length, max_fan, sleep=self.sleep, now=lambda: self.clock,
+                        offload=self.offload)
         return asyncio.run(tuning.run())
 
 
@@ -296,6 +297,24 @@ def test_the_quick_program_measures_the_tunnel_and_recommends_settings(quick_rep
     assert any(line.startswith("Fan curve: ") and "min left" in line for line in tunnel.lines)
     assert all(0 <= f < 1 for f in tunnel.fractions) and tunnel.fractions[-1] > 0.9
     json.dumps(report)
+
+
+def test_the_fan_power_allowed_holds_in_every_phase(tmp_path):
+    """With 45 % allowed, the airspeed held in the trial must not take the fan above it either."""
+    tunnel = FastTunnel(tmp_path)
+    fans: list[float] = []
+    reading = tunnel.reading
+
+    def watched() -> None:
+        reading()
+        fans.append(tunnel.plant.u)  # what the fan got
+    tunnel.reading = watched
+    report = tunnel.run(max_fan=45.0)
+    assert report["completed"] and report["verification"]
+    assert max(fans) <= 45.0 + 1e-9
+    for trial in report["verification"].values():
+        assert max(trial["fan"]) <= 45.0 + 1e-9
+    assert tunnel.control.ctl.u_max == 100.0  # the full output is back afterwards
 
 
 def test_a_stop_part_way_keeps_what_was_measured(tmp_path):

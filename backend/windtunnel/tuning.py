@@ -1100,7 +1100,7 @@ class Tuning:
         ctl = self.ctl
         seq, end = plan["seq"], plan["end"]
         await self.hold(self.fan_for(seq[0][1]), min_s=10.0)
-        ctl.try_settings(cfg)
+        ctl.try_settings(cfg, self.max_fan)  # the fan power allowed holds here too
         ctl.set_target(seq[0][1])
         ctl.start("airspeed")
         self.expect = ("airspeed", ctl.target)

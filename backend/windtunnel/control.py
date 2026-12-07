@@ -262,6 +262,7 @@ class AirspeedController:
         self.integ = 0.0
         self.steady_for = 0.0
         self.limit_for = 0.0
+        self.u_max = 100.0  # the highest output; lower only while the tuning tries settings (D62)
         self.state = "stopped"
         self.v_prev: float | None = None
         self.dv = 0.0  # filtered rate of change of the airspeed, m/s²
@@ -341,11 +342,11 @@ class AirspeedController:
             e_i = max(-c.integ_band, min(c.integ_band, e))
         else:
             e_i = 0.0
-        if e_i and not ((u_raw >= 100 and e > 0) or (u_raw <= 0 and e < 0) or (at_limit and e > 0)):
+        if e_i and not ((u_raw >= self.u_max and e > 0) or (u_raw <= 0 and e < 0) or (at_limit and e > 0)):
             self.integ = max(-60.0, min(60.0, self.integ + ki * e_i * dt))
-        u = max(0.0, min(100.0, ff + kp * e + self.integ))
+        u = max(0.0, min(self.u_max, ff + kp * e + self.integ))
         u = min(u, u_prev + c.slew_up * dt)
-        self.limit_for = self.limit_for + dt if (u >= 95 and target - v > 0.3) else 0.0
+        self.limit_for = self.limit_for + dt if (u >= self.u_max - 5 and target - v > 0.3) else 0.0
         if self.limit_for > 2.0:
             self.state, self.steady_for = "at_fan_limit", 0.0
         elif abs(d) > 1e-6:
@@ -440,10 +441,10 @@ class ControlService:
         d.pop("ff_measured")
         return d
 
-    def try_settings(self, cfg: ControllerSettings | None) -> None:
-        """Control with `cfg` for a while without saving it (the tuning's verification, D62); None:
-        back to the saved settings. Only while the airspeed is not held: the controller starts
-        afresh with them."""
+    def try_settings(self, cfg: ControllerSettings | None, max_fan: float = 100.0) -> None:
+        """Control with `cfg`, and the output at most `max_fan` %, for a while without saving it
+        (the tuning's verification, D62); None: back to the saved settings and the full output.
+        Only while the airspeed is not held: the controller starts afresh with them."""
         if self.mode == "airspeed":
             raise ValueError("Switch to fan power first: the controller starts afresh with other settings.")
         if cfg is None:
@@ -453,6 +454,7 @@ class ControlService:
             self.saved_cfg = self.saved_cfg or self.cfg
             self.cfg = cfg
         self.ctl.cfg = self.cfg
+        self.ctl.u_max = 100.0 if cfg is None else max(0.0, min(100.0, max_fan))
 
     # --- the fan curve and the output linearisation (Calibration, "Fan") -------------------
     def fan_info(self) -> dict:
