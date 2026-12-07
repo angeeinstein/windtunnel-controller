@@ -37,12 +37,20 @@ export function failsafeOf(c: { failsafe?: Record<string, unknown> }): Failsafe 
   return { timeout_ms: t, action: f.action === 'disable' ? 'disable' : 'hold' };
 }
 
-/** What the failsafe's value means for a driver. */
-function valueSpec(driver: string, params: Record<string, unknown>): { unit: string; min: number; max: number; onOff: boolean } {
+/** A number parameter as the node runs it: the configured one, or the driver's default (a stored
+    configuration may leave it out). */
+function paramNum(params: Record<string, unknown>, desc: DriverDesc | undefined, name: string): number | null {
+  const v = params[name] ?? desc?.params.find((p) => p.name === name)?.default;
+  return typeof v === 'number' ? v : null;
+}
+
+/** What the failsafe's value means for a driver. desc: the driver's description, for the defaults
+    of what the configuration leaves out (without it, the range is not known). */
+function valueSpec(driver: string, params: Record<string, unknown>, desc?: DriverDesc): { unit: string; min: number; max: number; onOff: boolean } {
   if (driver === 'gpio_out') return { unit: '', min: 0, max: 1, onOff: true };
   if (driver === 'servo_pwm') {
-    const lo = typeof params.min_deg === 'number' ? params.min_deg : 0;
-    const hi = typeof params.max_deg === 'number' ? params.max_deg : 180;
+    const lo = paramNum(params, desc, 'min_deg') ?? -Infinity;
+    const hi = paramNum(params, desc, 'max_deg') ?? Infinity;
     return { unit: '°', min: lo, max: hi, onOff: false };
   }
   return { unit: '%', min: 0, max: 100, onOff: false }; // pwm_out duty, rgb_led brightness
@@ -81,12 +89,15 @@ export function failsafeText(c: { driver: string; params?: Record<string, unknow
 }
 
 /** What is wrong with a failsafe, and in which field, or null. */
-function problemOf(c: { driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> }): { field: 'wait' | 'value'; text: string } | null {
+function problemOf(
+  c: { driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> },
+  desc: DriverDesc | undefined,
+): { field: 'wait' | 'value'; text: string } | null {
   const f = failsafeOf(c);
   if (!Number.isFinite(f.timeout_ms) || f.timeout_ms < MIN_MS || f.timeout_ms > MAX_MS)
     return { field: 'wait', text: `The wait must be between ${secs(MIN_MS)} and ${MAX_MS / 60000} min.` };
   if (f.action === 'value') {
-    const s = valueSpec(c.driver, c.params);
+    const s = valueSpec(c.driver, c.params, desc);
     if (!Number.isFinite(f.value) || (f.value ?? 0) < s.min || (f.value ?? 0) > s.max)
       return { field: 'value', text: `The value must be between ${fmt(s.min, 0)} and ${fmt(s.max, 0)}${s.unit ? ` ${s.unit}` : ''}.` };
   }
@@ -94,21 +105,25 @@ function problemOf(c: { driver: string; params: Record<string, unknown>; failsaf
 }
 
 /** What is wrong with a failsafe, in words, or null. */
-export const failsafeProblem = (c: { driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> }): string | null =>
-  problemOf(c)?.text ?? null;
+export const failsafeProblem = (
+  c: { driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> },
+  desc: DriverDesc | undefined,
+): string | null => problemOf(c, desc)?.text ?? null;
 
 /** The failsafe of one output component, in the setup dialog. */
 export function FailsafeEdit({
   c,
+  desc,
   onChange,
 }: {
   c: { id: string; driver: string; params: Record<string, unknown>; failsafe?: Record<string, unknown> };
+  desc: DriverDesc | undefined;
   onChange: (f: Failsafe) => void;
 }) {
   const f = failsafeOf(c);
-  const bad = problemOf(c);
+  const bad = problemOf(c, desc);
   const problem = bad?.text;
-  const spec = valueSpec(c.driver, c.params);
+  const spec = valueSpec(c.driver, c.params, desc);
   const [waitText, setWaitText] = useState<string | null>(null); // while typing: what was typed
   const set = (x: Partial<Failsafe>) => {
     const next = { ...f, ...x };
@@ -179,11 +194,11 @@ export function FailsafeEdit({
                   aria-invalid={bad?.field === 'value'}
                   type="number"
                   inputMode="decimal"
-                  min={spec.min}
-                  max={spec.max}
+                  min={Number.isFinite(spec.min) ? spec.min : undefined}
+                  max={Number.isFinite(spec.max) ? spec.max : undefined}
                   step="any"
                   value={String(f.value ?? 0)}
-                  onChange={(e) => set({ value: e.target.value === '' ? spec.min : parseFloat(e.target.value) })}
+                  onChange={(e) => set({ value: e.target.value === '' ? Math.max(spec.min, Math.min(spec.max, 0)) : parseFloat(e.target.value) })}
                 />
                 <span>{spec.unit}</span>
               </span>

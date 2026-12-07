@@ -639,7 +639,7 @@ function ConfigDialog({
   const problems = drivers ? configProblems(comps, cat, n.pins, chip) : new Map<string, string>();
   if (drivers)
     comps.forEach((c, i) => {
-      const bad = hasOutputs(cat(c.driver)) ? failsafeProblem(c) : null;
+      const bad = hasOutputs(cat(c.driver)) ? failsafeProblem(c, cat(c.driver)) : null;
       if (bad) problems.set(`${i}.failsafe`, bad);
     });
   const dismiss = useDismiss(close);
@@ -828,6 +828,7 @@ function ConfigDialog({
                     {hasOutputs(desc) ? (
                       <FailsafeEdit
                         c={c}
+                        desc={desc}
                         onChange={(f) => upd(i, (x) => ({ ...x, failsafe: { ...f } }))}
                       />
                     ) : null}
