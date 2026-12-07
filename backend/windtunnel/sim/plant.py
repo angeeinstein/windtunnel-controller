@@ -1,13 +1,18 @@
 """Plant model of the tunnel for demo mode: drive cabinet, fan, flow, sensors and model forces.
 
 Numbers follow the legacy calibration data (fan % → airspeed, saturating near 20 m/s) and the
-mockup. It is deliberately simple; tune it against real recordings when they exist.
+mockup. The flow behaves like a closed-return tunnel, so the controller tuning (D62) finds
+something meaningful in a demo: the drive ramps its output, the air needs a while to get round
+the circuit (a dead time, longer at low speed), then follows with a lag that is longer at low
+speed and longer when slowing down (the fan coasts), and the flow fluctuates slowly. Tune it
+against real recordings when they exist.
 """
 
 from __future__ import annotations
 
 import math
 import random
+from collections import deque
 from dataclasses import dataclass, field
 
 from ..physics import BALANCE_OUTPUTS, AirspeedCalibration, _solve, air_density, calibration_load
@@ -56,12 +61,51 @@ class Plant:
     # physics.calibration_load. Set by the capture endpoint in demo mode only.
     test_load: tuple[str, float, float] | None = None
 
+    time: float = 0.0          # s since the plant was made
+    fluct: float = 0.0         # slow fluctuation of the flow, relative to the airspeed
+    phase: float = 0.0         # of the return circuit's surge
+    history: deque = field(default_factory=deque)  # (time, drive): the dead time reads from it
+
+    DRIVE_UP = 8.0             # %/s: the cabinet's ramp
+    DRIVE_DOWN = 5.0           # %/s: slower, the fan coasts down
+    FLUCT = 0.006              # rms of the slow fluctuation, relative
+    FLUCT_S = 6.0              # its correlation time
+    SURGE = 0.003              # amplitude of the surge, relative ...
+    SURGE_HZ = 0.8             # ... and its frequency
+
+    def dead_time(self) -> float:
+        """The time the air takes to get round the circuit to the pitot, s: about 1.2 s at 20 m/s,
+        1.6 s at 5 m/s."""
+        return min(2.2, 0.9 + 8.0 / (self.v + 6.0))
+
+    def lag(self, rising: bool) -> float:
+        """Time constant of the airspeed, s: longer at low speed and when slowing down."""
+        base = 1.4 + 14.0 / (self.v + 6.0)
+        return base if rising else 1.7 * base
+
     def step(self, dt: float) -> None:
-        self.drive += max(-10 * dt, min(6 * dt, self.u - self.drive))
-        vss = interp(FAN_MAP, self.drive)
-        tau = 2.2 if vss > self.v else 3.6
-        self.v += (vss - self.v) * dt / tau
+        self.time += dt
+        self.drive += max(-self.DRIVE_DOWN * dt, min(self.DRIVE_UP * dt, self.u - self.drive))
+        h = self.history
+        h.append((self.time, self.drive))
+        while len(h) > 2 and h[1][0] < self.time - 3.0:
+            h.popleft()
+        due = self.time - self.dead_time()
+        delayed = h[0][1]
+        for t, d in h:
+            if t > due:
+                break
+            delayed = d
+        vss = interp(FAN_MAP, delayed)
+        self.v += (vss - self.v) * min(1.0, dt / self.lag(vss > self.v))
+        a = math.exp(-dt / self.FLUCT_S)
+        self.fluct = a * self.fluct + math.sqrt(1 - a * a) * self.FLUCT * self.gauss()
+        self.phase = (self.phase + 2 * math.pi * self.SURGE_HZ * dt) % (2 * math.pi)
         self.t_air += ((21.3 + self.drive * 0.012) - self.t_air) * dt / 600
+
+    def airspeed(self) -> float:
+        """The airspeed at the pitot: the mean flow with its slow fluctuation and surge."""
+        return self.v * (1 + self.fluct + self.SURGE * math.sin(self.phase))
 
     @property
     def rho(self) -> float:
@@ -72,7 +116,7 @@ class Plant:
 
     def sdp_reading(self) -> tuple[float, float]:
         """(raw SDP reading in 'sensor Pa', temperature °C), as the flow-through sensor reports it."""
-        v = max(0.0, self.v * (1 + 0.012 * self.gauss()) + 0.03 * self.gauss())
+        v = max(0.0, self.airspeed() * (1 + 0.004 * self.gauss()) + 0.02 * self.gauss())
         dp = 0.5 * self.rho * v * v
         c1, c2 = self.sensor_cal.coeffs[1], self.sensor_cal.coeffs[2]
         disc = c1 * c1 + 4 * c2 * dp

@@ -182,6 +182,23 @@ export function AirDensitySetup({ close }: { close: Close }) {
           (e: unknown) => toast(e instanceof Error ? e.message : String(e), 'err'),
         ),
     });
+  const editTemp = () =>
+    keypad({
+      title: 'Air temperature (typed in)',
+      unit: '°C',
+      value: constants?.t_air,
+      min: -30,
+      max: 70,
+      dig: 1,
+      onOk: (t_air) =>
+        void api.patch('/api/constants', { body: { t_air } }).then(
+          (c: Constants) => {
+            setLive({ constants: c });
+            toast('Saved');
+          },
+          (e: unknown) => toast(e instanceof Error ? e.message : String(e), 'err'),
+        ),
+    });
   const ro = !admin;
   return (
     <SetupModal
@@ -193,12 +210,12 @@ export function AirDensitySetup({ close }: { close: Close }) {
       }
       close={close}
       unsaved={changed ? unsavedText('the air density') : null}
-      footer={<SetupFooter admin={admin} changed={changed} canSave={!!temp && !L.problem} onSave={save} dismiss={dismiss} />}
+      footer={<SetupFooter admin={admin} changed={changed} canSave={!L.problem} onSave={save} dismiss={dismiss} />}
     >
       <LockNote admin={admin} />
       <UsedBy keys={OUTPUTS.air} />
       <Rail>
-        <Stage n={1} layer="Source" title="Ambient pressure" right={pressure ? <LiveVal k={pressure} /> : <TypedIn v={constants?.p_amb} />}>
+        <Stage n={1} layer="Source" title="Ambient pressure" right={pressure ? <LiveVal k={pressure} /> : <TypedIn v={constants?.p_amb} unit="hPa" />}>
           <div className="cs-sg">
             <SourceField id="ad-p" label="Measured by" what="pressure" value={pressure} set={setPressure} none="Not measured: the typed-in pressure" disabled={ro} />
             <div className="field">
@@ -214,10 +231,24 @@ export function AirDensitySetup({ close }: { close: Close }) {
             </div>
           </div>
         </Stage>
-        <Stage n={2} layer="Source" title="Air temperature" right={<LiveVal k={temp} />}>
+        <Stage n={2} layer="Source" title="Air temperature" right={temp ? <LiveVal k={temp} /> : <TypedIn v={constants?.t_air} unit="°C" />}>
           <div className="cs-sg">
-            <SourceField id="ad-t" label="Measured by" what="temp" value={temp} set={setTemp} disabled={ro} />
+            <SourceField id="ad-t" label="Measured by" what="temp" value={temp} set={setTemp} none="Not measured: the typed-in temperature" disabled={ro} />
+            <div className="field">
+              <span className="cs-lab">{temp ? 'Typed in, used while the sensor reports nothing plausible' : 'Typed in'}</span>
+              <div className="cs-row" style={{ marginTop: 0 }}>
+                <span className="num cs-big">{fmt(constants?.t_air, 1)} °C</span>
+                <button className="btn sm" onClick={editTemp} aria-label="Change the typed-in air temperature">
+                  <Icon name="edit" />
+                  Change
+                </button>
+              </div>
+              <small className="hint faint">Anyone can change it, as the ambient pressure.</small>
+            </div>
           </div>
+          <span className="cs-used">
+            The pitot sensor’s own temperature is that of its box, which warms up; a sensor in the airstream (BME280) or the typed-in value is better.
+          </span>
         </Stage>
         <Stage n={3} layer="Source" title="Humidity" right={humidity ? <LiveVal k={humidity} /> : <span className="cs-key">dry air</span>}>
           <div className="cs-sg">
@@ -244,11 +275,11 @@ export function AirDensitySetup({ close }: { close: Close }) {
   );
 }
 
-function TypedIn({ v }: { v: number | undefined }) {
+function TypedIn({ v, unit }: { v: number | undefined; unit: string }) {
   return (
     <span className="cs-live">
       <span className="num">{fmt(v, 1)}</span>
-      <small>hPa typed in</small>
+      <small>{unit} typed in</small>
     </span>
   );
 }

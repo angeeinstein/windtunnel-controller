@@ -25,11 +25,13 @@ log = logging.getLogger("windtunnel.derive")
 # The model in the test section (D50, D51): its name, library number ("" when it is not from the
 # library), kind (airfoil or other) and section shape (for drawings), the angle of attack (°), its
 # dimensions (m: an airfoil's chord, span and rod position; another model's reference area (m²),
-# reference length as `chord` and moment reference point behind the mount), and the ambient
-# pressure (hPa). The reference values the formulas use come from library.reference().
+# reference length as `chord` and moment reference point behind the mount), the ambient pressure
+# (hPa) and the air temperature (°C, D62), typed in for when no sensor gives them. The reference
+# values the formulas use come from library.reference().
 DEFAULT_CONSTANTS: dict[str, Any] = {
     "model": "NACA 0012", "model_tag": "", "kind": "airfoil", "shape": {},
-    "aoa": 0.0, "chord": 0.10, "span": 0.20, "pivot": 0.025, "area": 0.0, "ref_offset": 0.0, "p_amb": 975.0}
+    "aoa": 0.0, "chord": 0.10, "span": 0.20, "pivot": 0.025, "area": 0.0, "ref_offset": 0.0, "p_amb": 975.0,
+    "t_air": 20.0}
 TEXT_CONSTANTS = {"model", "model_tag", "kind"}
 DEFAULT_FORMULAS = [
     {"key": "ld", "label": "L/D", "unit": "", "expression": "lift / drag", "digits": 1},
@@ -39,11 +41,11 @@ DEFAULT_FORMULAS = [
 ]
 # The channels the built-in values are made from (D60), each chosen on the Channels screen:
 #   dp: the pitot tube's differential pressure → airspeed and q
-#   temp: the air temperature → air density (and the tair channel)
-#   pressure, humidity: the ambient pressure and relative humidity → air density; None: the typed-in
-#     pressure (constant p_amb) and dry air
+#   temp, pressure, humidity: the air temperature, ambient pressure and relative humidity → air
+#     density (and the tair channel); None: the typed-in temperature (constant t_air; the SDP8xx's
+#     own temperature is that of its warm box, D62) and pressure (constant p_amb), and dry air
 #   cells: the force balance's load cells by their place → lift, drag, moment
-SOURCES: dict[str, Any] = {"dp": "pitot.sdp.dp", "temp": "pitot.sdp.temp", "pressure": None, "humidity": None,
+SOURCES: dict[str, Any] = {"dp": "pitot.sdp.dp", "temp": None, "pressure": None, "humidity": None,
                            "cells": {"lift_front": "balance.lift_front.raw", "lift_rear": "balance.lift_rear.raw",
                                      "drag": "balance.drag.raw"}}
 # The quantity each source must measure (the unit of its channel, at any scale).
@@ -52,9 +54,9 @@ SOURCE_UNIT = {"dp": "Pa", "temp": "°C", "pressure": "hPa", "humidity": "%"}
 # controller holds, and the model's angle as a sensor measures it (shown beside the AoA).
 ROLES: dict[str, str | None] = {"airspeed": "airspeed", "aoa": None}
 ROLE_UNIT = {"airspeed": "m/s", "aoa": "°"}
-# A measured value outside these is not used (a garbled reading; the typed-in pressure must be in
-# the same range): the typed-in pressure, or dry air, instead.
-PLAUSIBLE = {"pressure": (500.0, 1200.0), "humidity": (0.0, 100.0)}
+# A measured value outside these is not used (a garbled reading; the typed-in values must be in the
+# same range): the typed-in pressure or temperature, or dry air, instead.
+PLAUSIBLE = {"pressure": (500.0, 1200.0), "humidity": (0.0, 100.0), "temp": (-30.0, 70.0)}
 NAME_RE = r"[A-Za-z_][A-Za-z0-9_]{0,63}"  # chosen names have no dots: node keys (a.b.c) do
 SOURCE_TEXT = {"dp": "pitot pressure", "temp": "air temperature", "pressure": "ambient pressure", "humidity": "humidity",
                "cells": "force balance's cell"}
@@ -159,7 +161,8 @@ class Deriver:
         d(Channel("q", "Dynamic pressure", "Pa", 1, "derived", "Flow", color="--q", max_age_ms=500,
                   description="Calibrated pitot Δp"), rate_hz=100)
         d(Channel("tair", "Air temperature", "°C", 1, "derived", "Flow", color="--temp", max_age_ms=1000,
-                  description="Pitot node sensor temperature"), rate_hz=100)
+                  description="The temperature the air density uses: measured (Channels screen) or typed in"),
+          rate_hz=100)
         d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
                   description="Dry air: 100 · p_amb / (R · T), p_amb in hPa (measured or typed in), T in K; "
                               "with a humidity sensor, moist air (lighter by the water vapour)"), rate_hz=100)
@@ -437,6 +440,8 @@ class Deriver:
 
     # The fan controller holds an airspeed (set by the app): what it is made from cannot change then.
     holding_airspeed: Any = staticmethod(lambda: False)
+    # Shows a warning (code, message) or ends it (code, None); set by the app (ControlService.warn).
+    warn: Any = staticmethod(lambda code, message: None)
 
     def _made_from(self, key: str, seen: set[str] | None = None) -> set[str]:
         """Every channel `key` is made from, itself included."""
@@ -474,7 +479,7 @@ class Deriver:
         if what not in SOURCE_UNIT:
             return f"Unknown input {what}."
         if key is None:
-            return None if what in ("pressure", "humidity") else f"The {SOURCE_TEXT[what]} needs a channel."
+            return None if what in ("temp", "pressure", "humidity") else f"The {SOURCE_TEXT[what]} needs a channel."
         if not isinstance(key, str):
             return f"The {SOURCE_TEXT[what]} takes one channel."
         ch = self.store.channels.get(key)
@@ -563,15 +568,37 @@ class Deriver:
         return {**self.constants, "area": env["area"], "ref_offset": env["ref_offset"], "tare_needed": self.tare_needed}
 
     def measured(self, what: str) -> float | None:
-        """What the channel chosen as `what` (pressure in hPa, humidity in %) measures now, if it
-        reports a plausible value."""
+        """What the channel chosen as `what` (temp in °C, pressure in hPa, humidity in %) measures
+        now, if it reports a fresh and plausible value."""
         key = self.sources.get(what)
         s = self.store.current(key) if key else None
         if s is None or s[1] is None:
             return None
-        v = float(s[1]) * factor(self.store.channels[key].unit, "hPa" if what == "pressure" else "%")
+        v = float(s[1]) * factor(self.store.channels[key].unit, SOURCE_UNIT[what])
         lo, hi = PLAUSIBLE.get(what, (-math.inf, math.inf))
         return v if lo <= v <= hi else None
+
+    def air_temp(self) -> float:
+        """The air temperature in °C the air density uses: from its sensor while that reports a
+        fresh, plausible value, else the typed-in one. Standing in for a chosen sensor is warned
+        about (the airspeed may step a little), until the sensor is back."""
+        t = self.measured("temp")
+        typed = float(self.constants["t_air"])
+        self.warn("air_temp_typed_in", None if t is not None or not self.sources.get("temp") else
+                  f"The air temperature sensor gives no fresh, plausible value: the air density uses the typed-in "
+                  f"{typed:g} °C until it is back. Check the sensor.")
+        return t if t is not None else typed
+
+    TYPED_IN = {"t_air": "temp", "p_amb": "pressure"}  # typed-in constants and the source they stand in for
+
+    def check_typed_in(self, values: dict[str, Any]) -> None:
+        """The typed-in temperature and pressure cannot change while the controller holds an
+        airspeed made from what they feed (the air density; p_amb also in formulas), as their
+        sensors cannot."""
+        held = self._made_from(self.roles["airspeed"] or "airspeed")
+        for key, source in self.TYPED_IN.items():
+            if key in values and float(values[key]) != float(self.constants[key]):
+                self._not_while_holding(what=key if held & self.SOURCE_FEEDS[source] else "")
 
     def ambient(self) -> tuple[float, float | None]:
         """The ambient pressure in hPa and relative humidity in % the air density uses: from their
@@ -581,9 +608,9 @@ class Deriver:
 
     def run_constants(self) -> dict[str, Any]:
         """What a run keeps of the setup: the constants, and the air the density used at its start
-        (the typed-in p_amb among the constants may not be it)."""
+        (the typed-in p_amb and t_air among the constants may not be it)."""
         p, rh = self.ambient()
-        return {**self.constants_dict(), "air": {"p_amb": p, "humidity": rh}}
+        return {**self.constants_dict(), "air": {"p_amb": p, "t_air": self.air_temp(), "humidity": rh}}
 
     def constant_env(self) -> dict[str, float]:
         """The constants formulas can use: aoa, chord (the reference length), span, area (the
@@ -613,16 +640,12 @@ class Deriver:
                 self.store.channels[key].max_age_ms = max(500, ch.max_age_ms)
                 x0, k = sc["x0"], sc["k"]
                 self.store.add(key, [(t, None if v is None else (v - x0) * k, st) for t, v, st in samples])
-        if ch.key == self.sources["temp"]:
-            self._follow_freshness(ch, ("tair",), 1000)
-            self.store.add("tair", samples)
         if ch.key != self.sources["dp"]:
             return
         self._follow_freshness(ch, ("airspeed", "q"), 500)
-        self._follow_freshness(ch, ("rho",), 1000)
+        self._follow_freshness(ch, ("rho", "tair"), 1000)
         to_pa = factor(ch.unit, "Pa")  # the pitot pressure may be a scaled sensor in hPa or kPa
-        temp = self.store.current(self.sources["temp"]) if self.sources["temp"] else None
-        t_c = temp[1] if temp else 20.0
+        t_c = self.air_temp()
         p_hpa, rh = self.ambient()
         rho = air_density(p_hpa, t_c, rh)
         out_q, out_v, out_r = [], [], []
@@ -639,6 +662,7 @@ class Deriver:
         self.store.add("airspeed", out_v)
         if out_r:
             self.store.add("rho", [out_r[-1]])
+            self.store.add("tair", [(out_r[-1][0], t_c, out_r[-1][2])])  # what the density uses
 
     def _missing_status(self, key: str, now: int) -> int:
         """Why a channel has no usable value now: the error status of its latest sample (e.g.

@@ -108,6 +108,7 @@ class Core:
         self.control = ControlService(self.store, self.db, fan, self.ui.event,
                                       airspeed_key=lambda: self.deriver.roles["airspeed"] or "airspeed")
         self.deriver.holding_airspeed = lambda: self.control.mode == "airspeed"
+        self.deriver.warn = self.control.warn
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).
         self.runs = RunService(self.db, self.deriver.run_constants)
         self.library = ModelLibrary(self.db)
@@ -131,6 +132,7 @@ class Core:
         self.tasks: list[asyncio.Task] = []
         self.ap_restore_task: asyncio.Task | None = None
         self.console_job: str | None = None  # the agent job reading a new node's console (Add node)
+        self.tuning_job: Any = None  # the controller tuning's job (D62): settings stay as they are while it runs
         # Starting and stopping that reading take turns: a stop waits for a start under way, then ends it.
         self.console_lock = asyncio.Lock()
         self._fw_cache: tuple[float, dict] = (0.0, {})

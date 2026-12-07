@@ -1578,8 +1578,9 @@ def test_the_air_density_takes_its_inputs_from_chosen_channels(client):
     assert bad.status_code == 400 and "needs a channel in hPa" in bad.json()["error"]["message"]
     assert put("pressure", "airspeed").status_code == 400  # computed, not a sensor
     assert put("wind", None).status_code == 400
-    # A run keeps the air the density used, beside the typed-in pressure.
-    assert c.deriver.run_constants()["air"] == {"p_amb": 1003.0, "humidity": 60.0}
+    # A run keeps the air the density used, beside the typed-in pressure (and, D62, the
+    # temperature: typed in here, as no sensor is chosen for it).
+    assert c.deriver.run_constants()["air"] == {"p_amb": 1003.0, "t_air": 20.0, "humidity": 60.0}
     assert c.deriver.run_constants()["p_amb"] == 975.0
     # A garbled reading is not used: the typed-in pressure instead (it would make the density 0).
     c.store.add("room.env.pressure", [(t + 1, 0.0, 0)])
@@ -1777,8 +1778,9 @@ def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):
     assert mixed["unit"] is None and "hPa" in mixed["show_units"]  # the person chooses
     assert client.post("/api/formulas", json={"name": "pm", "label": "P", "unit": None, "expression": "q / 100 + p_amb", "digits": 1}).status_code == 400
     assert client.post("/api/formulas", json={"name": "pm", "label": "P", "unit": "hPa", "expression": "q / 100 + p_amb", "digits": 1}).status_code == 200
-    # The pitot pressure and the temperature cannot be none; a dict is no channel.
-    assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 400
+    # The pitot pressure cannot be none (the temperature can, D62: typed in); a dict is no channel.
+    assert client.put("/api/setup/sources/dp", json={"key": None}).status_code == 400
+    assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 200
     assert client.put("/api/setup/sources/dp", json={"key": {"a": "b"}}).status_code == 400
     # A formula's unit must be the quantity it gives.
     bad = client.post("/api/formulas", json={"name": "x", "label": "X", "unit": "m/s", "expression": "L * 2", "digits": 1})
