@@ -1,5 +1,6 @@
 """The controller tuning (D62): the analysis on synthetic data, the controller's gain table and
-Smith predictor, the whole program against a fast simulated plant, and its API."""
+Smith predictor, the whole program against a fast simulated plant, its API, and the typed-in air
+temperature."""
 
 import asyncio
 import json
@@ -391,3 +392,45 @@ def test_reports_are_listed_shown_and_applied(client, quick_report):
     r = client.put("/api/control/settings", json={"kp": new["kp"] + 1, "structure": "pi", "gain_table": []})
     assert r.status_code == 200 and r.json()["gain_table"] == [] and r.json()["tuned"] is None
 
+
+# ---------------------------------------------------------------- air temperature
+def test_the_air_temperature_is_typed_in_unless_a_sensor_gives_a_plausible_fresh_one(client):
+    from windtunnel.channels import Channel
+    from windtunnel.physics import air_density
+
+    c = client.app.state.core
+    d = c.deriver
+    assert d.sources["temp"] is None and d.constants["t_air"] == 20.0 and d.air_temp() == 20.0
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    assert client.patch("/api/constants", json={"t_air": 24.5}).json()["t_air"] == 24.5
+    assert client.patch("/api/constants", json={"t_air": 90}).status_code == 422
+    assert d.air_temp() == 24.5 and d.run_constants()["air"]["t_air"] == 24.5
+    # the density and the tair channel use it (computed with each pitot sample)
+    c.store.define(Channel("pitot.sdp.dp", "dp", "Pa", kind="node", max_age_ms=5000))
+    c.store.add("pitot.sdp.dp", [(now_us(), 60.0, 0)])
+    assert c.store.value("tair") == 24.5
+    p, rh = d.ambient()
+    assert c.store.value("rho") == pytest.approx(air_density(p, 24.5, rh))
+    # a sensor: used while it is fresh and plausible
+    c.store.define(Channel("room.env.temp", "Room", "°C", kind="node", max_age_ms=5000))
+    assert client.put("/api/setup/sources/temp", json={"key": "room.env.temp"}).status_code == 200
+    t = now_us()
+    c.store.add("room.env.temp", [(t, 22.0, 0)])
+    assert d.air_temp() == 22.0
+    c.store.add("pitot.sdp.dp", [(now_us(), 60.0, 0)])
+    assert c.store.value("tair") == 22.0
+    c.store.add("room.env.temp", [(t + 1, 150.0, 0)])  # not plausible
+    assert d.air_temp() == 24.5
+    c.store.latest["room.env.temp"] = (t - 60_000_000, 22.0, 0)  # not fresh
+    assert d.air_temp() == 24.5
+    # back to typed in
+    assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 200
+    # holding an airspeed made from the density: the typed-in temperature stays
+    c.control.mode = "airspeed"
+    try:
+        r = client.patch("/api/constants", json={"t_air": 18.0})
+        assert r.status_code == 409 and "holds an airspeed" in r.json()["error"]["message"]
+        assert client.patch("/api/constants", json={"t_air": 24.5}).status_code == 200  # unchanged is fine
+    finally:
+        c.control.mode = "stopped"
+    assert d.constants["t_air"] == 24.5
