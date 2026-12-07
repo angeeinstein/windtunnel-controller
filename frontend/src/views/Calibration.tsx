@@ -12,6 +12,7 @@ import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { ModelDrawing, type Mark } from '../ui/ModelDrawing';
 import { modelTitle } from '../lib/model';
+import { GainTable, STRUCTURE, structureOf, TuningPanel } from './Tuning';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const cellName = (c: string) => (c.charAt(0).toUpperCase() + c.slice(1)).replace(/_/g, ' ');
@@ -20,6 +21,7 @@ const RHO = 1.2;
 const vOf = (dp: number) => Math.sqrt((2 * Math.max(0, dp)) / RHO);
 /** An airspeed in the selected unit, e.g. "10.8 km/h". */
 const speed = (v: number, dig: number) => `${fmt(vconv(v), dig)} ${vunit()}`;
+const PIN_TUNE = 'Controller tuning needs the admin PIN.';
 const discardPoints = (n: number) => (n ? `Discard ${n} captured ${n === 1 ? 'point' : 'points'}?` : null);
 
 /** Least squares y = a·x + b·x² (through the origin), as the backend fits it. */
@@ -117,7 +119,7 @@ export function CalibrationView() {
             ) : null}
             <Curve cal={A} now={pitotPa(cal.sources.dp, values)} />
             <div className="code">
-              {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ)      (v in m/s)\nρ = 100 · p_amb / (287.05 · T)      (p_amb in hPa, measured or typed in; × 100 gives Pa; T in K; moist air with a humidity sensor)`}
+              {`Δp_true = ${fmt(c1, 3)} · s ${c2 < 0 ? '−' : '+'} ${fmt(Math.abs(c2), 5)} · s²      (s = sensor reading in Pa, after zero)\nv = √(2 · Δp_true / ρ)      (v in m/s)\nρ = 100 · p_amb / (287.05 · T)      (p_amb in hPa, measured or typed in; × 100 gives Pa; T: air temperature in K, measured or typed in; moist air with a humidity sensor)`}
             </div>
             <dl className="kv">
               <dt>Calibrated</dt>
@@ -142,51 +144,63 @@ export function CalibrationView() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <BalancePanel cal={cal} onSaved={reload} />
           <FanPanel />
-          <section className="panel">
-            <div className="ph">
-              <h2>Airspeed controller</h2>
-              <span className="sp" />
-              <button
-                className="btn sm"
-                onClick={() =>
-                  requireAdmin(
-                    () => openOverlay((close) => <TuneDialog close={close} initial={ctl} onChanged={reloadCtl} />),
-                    'Controller tuning needs the admin PIN.',
-                  )
-                }
-              >
-                <Icon name="lock" />
-                Tune
-              </button>
-            </div>
-            <div className="pb">
-              {ctl ? (
-                <dl className="kv">
-                  <dt>Structure</dt>
-                  <dd>PI + feedforward from the fan map, anti-windup</dd>
-                  <dt>Gains</dt>
-                  <dd className="num">
-                    Kp {fmt(ctl.kp, 2)} %/(m/s) · Ki {fmt(ctl.ki, 2)} %/(m·s⁻¹·s)
-                  </dd>
-                  <dt>Feedforward</dt>
-                  <dd>{ctl.feedforward ? 'on' : 'off'}</dd>
-                  <dt>Setpoint ramp</dt>
-                  <dd className="num">{speed(ctl.ramp, 1)} per s</dd>
-                  <dt>Max airspeed</dt>
-                  <dd className="num">{speed(ctl.max_airspeed, 1)}</dd>
-                  <dt>Steady within</dt>
-                  <dd className="num">±{speed(ctl.tolerance, 2)}</dd>
-                  <dt>No screen</dt>
-                  <dd>{ctl.operator_timeout_s > 0 ? `the fan stops after ${fmt(ctl.operator_timeout_s, 0)} s without a connected screen` : 'the fan keeps running'}</dd>
-                </dl>
-              ) : (
-                <span className="muted">Loading…</span>
-              )}
-            </div>
-          </section>
+          <ControllerPanel ctl={ctl} reloadCtl={reloadCtl} />
+          <TuningPanel ctl={ctl} />
         </div>
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- airspeed controller
+/** The controller's settings, the automatic tuning (D62) and the tuning by hand. */
+function ControllerPanel({ ctl, reloadCtl }: { ctl: ControllerSettings | null; reloadCtl: () => void }) {
+  const structure = ctl ? structureOf(ctl) : null;
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Airspeed controller</h2>
+        <span className="sp" />
+        <button className="btn sm" onClick={() => requireAdmin(() => openOverlay((close) => <TuneDialog close={close} initial={ctl} onChanged={reloadCtl} />), PIN_TUNE)}>
+          <Icon name="lock" />
+          Tune by hand
+        </button>
+      </div>
+      <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {ctl && structure ? (
+          <>
+            <dl className="kv">
+              <dt>Structure</dt>
+              <dd>
+                {STRUCTURE[structure][0]}
+                <div className="muted" style={{ fontSize: 14 }}>
+                  {STRUCTURE[structure][1]} Anti-windup and a limited rate of change, as always.
+                </div>
+              </dd>
+              <dt>Gains</dt>
+              <dd className="num">
+                {ctl.gain_table.length ? 'per speed, below' : `Kp ${fmt(ctl.kp, 2)} %/(m/s) · Ki ${fmt(ctl.ki, 2)} %/(m·s⁻¹·s)`}
+              </dd>
+              <dt>Feedforward</dt>
+              <dd>{ctl.feedforward ? 'on' : 'off'}</dd>
+              <dt>Setpoint ramp</dt>
+              <dd className="num">{speed(ctl.ramp, 1)} per s</dd>
+              <dt>Max airspeed</dt>
+              <dd className="num">{speed(ctl.max_airspeed, 1)}</dd>
+              <dt>Steady within</dt>
+              <dd className="num">±{speed(ctl.tolerance, 2)}</dd>
+              <dt>No screen</dt>
+              <dd>{ctl.operator_timeout_s > 0 ? `the fan stops after ${fmt(ctl.operator_timeout_s, 0)} s without a connected screen` : 'the fan keeps running'}</dd>
+              <dt>Tuned</dt>
+              <dd>{ctl.tuned ? `automatically, on ${dateTime(ctl.tuned / 1e6)}` : 'by hand, or not yet'}</dd>
+            </dl>
+            {ctl.gain_table.length ? <GainTable table={ctl.gain_table} /> : null}
+          </>
+        ) : (
+          <span className="muted">Loading…</span>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -227,7 +241,8 @@ function FanPanel() {
         ) : null}
         <div className="muted" style={{ fontSize: 14 }}>
           Done once on the tunnel, and again after a change to the fan or the drive. The airspeed controller uses the fan curve to know roughly
-          which power gives which speed; measure the output voltage first, if at all.
+          which power gives which speed; measure the output voltage first, if at all. The automatic tuning (Airspeed controller) measures the fan
+          curve too, so measuring it on its own is only needed without a tuning.
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
@@ -247,7 +262,7 @@ function FanPanel() {
             onClick={() => requireAdmin(() => openOverlay((close) => <MeasureFanDialog close={close} onSaved={reload} />), 'Measuring the fan needs the admin PIN.')}
           >
             <Icon name="lock" />
-            Measure the fan curve
+            Measure the fan curve only
           </button>
           {fan?.measured ? (
             <button
@@ -1326,7 +1341,7 @@ function TuneDialog({ close, initial, onChanged }: { close: Close; initial: Cont
       const r = await api.put('/api/control/settings', { body });
       setS(r);
       onChanged();
-    }, 'Controller tuning needs the admin PIN.');
+    }, PIN_TUNE);
   // [key, name, unit, min, max, decimals, an airspeed (m/s, shown in the selected unit)]
   const rows: [TuneKey, string, string, number, number, number, boolean][] = [
     ['kp', 'Kp', '%/(m/s)', 0, 50, 2, false],
@@ -1366,6 +1381,24 @@ function TuneDialog({ close, initial, onChanged }: { close: Close; initial: Cont
             <input type="checkbox" checked={s.feedforward} onChange={(e) => put({ feedforward: e.target.checked })} style={{ width: 20, height: 20 }} /> Feedforward
             from fan map
           </label>
+          {s.gain_table.length ? (
+            <div className="note warn" style={{ fontSize: 14 }}>
+              <p style={{ margin: '0 0 8px' }}>
+                {s.structure === 'smith' ? 'The Smith predictor and Kp and Ki per speed' : 'Kp and Ki per speed'} from the automatic tuning are in use, so Kp
+                and Ki here have no effect. To tune by hand, use one Kp and Ki for all speeds (a plain PI).
+              </p>
+              <button className="btn sm" onClick={() => put({ structure: 'pi', gain_table: [] })}>
+                Use one Kp and Ki for all speeds
+              </button>
+            </div>
+          ) : s.structure === 'smith' ? (
+            <div className="note" style={{ fontSize: 14 }}>
+              The Smith predictor from the automatic tuning is in use: it changes how Kp and Ki act. To tune by hand, a plain PI is easier.{' '}
+              <button className="btn sm" onClick={() => put({ structure: 'pi' })}>
+                Use a plain PI
+              </button>
+            </div>
+          ) : null}
           <div className="note" style={{ fontSize: 14 }}>
             Tip: change one gain at a time and watch the airspeed plot after a setpoint step. Changes apply immediately.
             {vunit() !== 'm/s' ? ' Kp and Ki are per m/s, whatever airspeed unit is selected.' : ''}
