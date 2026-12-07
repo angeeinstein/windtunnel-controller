@@ -192,55 +192,12 @@ def test_no_airflow_warning_in_fan_power_mode_ends_with_its_cause(tmp_path):
     assert c.alarm is None
 
 
-class _FakeControl:
-    """Just enough of ControlService for measure_fan: the airspeed follows the fan at once."""
-
-    def __init__(self) -> None:
-        self.mode, self.manual, self.stops = "stopped", 0.0, []
-
-    def airspeed_now(self):
-        return 0.0 if self.mode == "stopped" else min(20.0, 0.25 * self.manual)
-
-    def set_manual(self, u):
-        self.manual = float(u)
-
-    def start(self, mode):
-        self.mode = mode
-
-    def stop(self, reason="user"):
-        self.mode = "stopped"
-        self.stops.append(reason)
+REC = {"structure": "pi", "kp": 3.0, "ki": 1.2, "gain_table": [], "model": {"points": []}, "tolerance": 0.2, "ramp": 2.0}
 
 
-def test_measure_fan_records_the_settled_airspeed_per_step():
-    import asyncio
-
-    from windtunnel.control import measure_fan
-
-    ctl, lines = _FakeControl(), []
-    pts = asyncio.run(measure_fan(ctl, lambda p, line: lines.append(line), steps=(20, 40, 60), min_wait=0.03,
-                                  max_wait=1.0, average=0.03, poll=0.01))
-    assert [u for u, _ in pts] == [20, 40, 60]
-    assert [round(v, 2) for _, v in pts] == [5.0, 10.0, 15.0]
-    assert ctl.mode == "stopped" and ctl.stops == ["fan_measured"]
-
-
-def test_measure_fan_ends_when_stopped():
-    import asyncio
-
-    from windtunnel.control import MeasurementStopped, measure_fan
-
-    ctl = _FakeControl()
-
-    async def run():
-        task = asyncio.create_task(measure_fan(ctl, lambda p, line: None, steps=(20, 40), min_wait=0.5, max_wait=1.0,
-                                               average=0.05, poll=0.01))
-        await asyncio.sleep(0.1)
-        ctl.stop("user")  # STOP on the screen
-        await task
-
-    with pytest.raises(MeasurementStopped):
-        asyncio.run(run())
+def _use_curve(c, points) -> None:
+    """A fan curve measured on the tunnel, as applying a tuning report sets it (D62)."""
+    c.apply_tuning(REC, points, 1_796_000_000_000_000)
 
 
 def test_fan_curve_and_linearisation(tmp_path):
@@ -248,13 +205,12 @@ def test_fan_curve_and_linearisation(tmp_path):
     c = core.control
     assert c.fan_info()["measured"] is None
     # the tunnel saturates near 20 m/s: the flat end is left out of the feedforward table
-    c.set_fan_curve([(10, 0.5), (30, 5.0), (50, 11.0), (70, 16.5), (80, 19.8), (90, 19.85)])
+    _use_curve(c, [(10, 0.5), (30, 5.0), (50, 11.0), (70, 16.5), (80, 19.8), (90, 19.85)])
     info = c.fan_info()
-    assert info["measured"] and [p[0] for p in info["curve"]] == [10, 30, 50, 70, 80]
+    assert info["measured"] == 1_796_000_000_000_000 and [p[0] for p in info["curve"]] == [10, 30, 50, 70, 80]
     with pytest.raises(ValueError):
-        c.set_fan_curve([(10, 0.0), (20, 0.1), (30, 0.1)])
-    c.reset_fan_curve()
-    assert c.fan_info()["measured"] is None
+        _use_curve(c, [(10, 0.0), (20, 0.1), (30, 0.1)])
+    assert [p[0] for p in c.fan_info()["curve"]] == [10, 30, 50, 70, 80]  # a refused curve changes nothing
     c.fan.lin = None  # as on the tunnel: PwmSysfs keeps the table in .lin
     c.set_linearisation([(50, 4.0), (90, 8.0)])  # 50 % gives 4 V: the output is too low
     lin = c.fan_info()["linearisation"]
@@ -282,7 +238,7 @@ def test_overspeed_stops_and_a_low_airspeed_only_warns(tmp_path):
         c.tick(0.05)
     assert c.mode == "stopped" and c.alarm["code"] == "overspeed"
     # too low: only with a measured curve, and only a warning
-    c.set_fan_curve([(10, 0.5), (30, 5.0), (50, 11.0), (70, 16.5)])
+    _use_curve(c, [(10, 0.5), (30, 5.0), (50, 11.0), (70, 16.5)])
     c.alarm = None
     c.manual = 50.0
     c.start("manual")
@@ -302,7 +258,7 @@ def test_two_warnings_do_not_replace_each_other(tmp_path):
 
     core = _core(tmp_path)
     c = core.control
-    c.set_fan_curve([(10, 0.5), (30, 5.0), (50, 11.0), (70, 16.5)])
+    _use_curve(c, [(10, 0.5), (30, 5.0), (50, 11.0), (70, 16.5)])
     raised = []
     c.events = lambda kind, data: raised.append(kind)
     c.manual = 60.0
@@ -311,21 +267,6 @@ def test_two_warnings_do_not_replace_each_other(tmp_path):
         core.store.add("airspeed", [(now_us(), 0.05, 0)])
         c.tick(0.05)
     assert raised.count("alarm.raised") == 1
-
-
-def test_measurement_stays_below_the_maximum_and_restores_the_preset():
-    import asyncio
-    from types import SimpleNamespace
-
-    from windtunnel.control import measure_fan
-
-    ctl = _FakeControl()
-    ctl.cfg = SimpleNamespace(max_airspeed=12.0)
-    ctl.manual = 35.0  # what the Tunnel screen had
-    pts = asyncio.run(measure_fan(ctl, lambda p, line: None, steps=(20, 40, 50, 60, 80), min_wait=0.03,
-                                  max_wait=1.0, average=0.03, poll=0.05))
-    assert [u for u, _ in pts] == [20, 40, 50]  # 50 % gives 12.5 m/s: no further step
-    assert ctl.mode == "stopped" and ctl.manual == 35.0
 
 
 def test_lowering_the_maximum_while_running_is_not_an_overspeed(tmp_path):
@@ -348,7 +289,7 @@ def test_impossible_fan_curves_are_refused(tmp_path):
     c = _core(tmp_path).control
     for pts in ([(-500, 1), (400, 6), (900, 9)], [(100, 1), (100, 2), (100, 3)], [(10, 1), (20, 2), (30, 500)]):
         with pytest.raises(ValueError):
-            c.set_fan_curve(pts)
+            _use_curve(c, pts)
     c.manual = 30.0
     c.start("manual")
     with pytest.raises(ValueError, match="Stop the fan"):

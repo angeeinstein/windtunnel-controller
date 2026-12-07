@@ -456,20 +456,14 @@ class ControlService:
 
     # --- the fan curve and the output linearisation (Calibration, "Fan") -------------------
     def fan_info(self) -> dict:
-        """The fan curve the feedforward uses (fan % → settled airspeed), whether it was measured on
-        the tunnel, and the output linearisation (0–10 V setpoint % → PWM duty %). `linearisation_
-        changed`: the last change of the correction, a removal included (a fan curve measured
-        before it is out of date)."""
+        """The fan curve the feedforward uses (fan % → settled airspeed), when it was measured on
+        the tunnel (by the controller tuning, D62; None: the model's), and the output linearisation
+        (0–10 V setpoint % → PWM duty %). `linearisation_changed`: the last change of the
+        correction, a removal included (a fan curve measured before it is out of date)."""
         lin = self.db.get_setting("pwm_linearisation") or []
         return {"curve": [[u, v] for v, u in self.cfg.ff_table], "measured": self.cfg.ff_measured,
                 "linearisation": [list(p) for p in lin], "linearisation_measured": self.db.get_setting("pwm_linearisation_measured"),
                 "linearisation_changed": self.db.get_setting("pwm_linearisation_changed")}
-
-    def set_fan_curve(self, points: list[tuple[float, float]]) -> None:
-        """Use a measured fan curve [(fan %, airspeed m/s)] for the feedforward."""
-        self._not_trying()
-        self.cfg.ff_table, self.cfg.ff_measured = self._fan_table(points), now_us()
-        self._save_cfg("control.fan_curve", {"points": [list(p) for p in points]})
 
     @staticmethod
     def _fan_table(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -487,11 +481,6 @@ class ControlService:
         if len(table) < 3:
             raise ValueError("The fan curve needs at least 3 points with rising airspeed")
         return table
-
-    def reset_fan_curve(self) -> None:
-        self._not_trying()
-        self.cfg.ff_table, self.cfg.ff_measured = list(FF_TABLE), None
-        self._save_cfg("control.fan_curve", {"reset": True})
 
     def set_linearisation(self, points: list[tuple[float, float]] | None) -> None:
         """From measured pairs (fan power %, volts at the drive's setpoint input): the table that
@@ -804,10 +793,7 @@ class ControlService:
             self.sd.notify("WATCHDOG=1")
 
 
-# ---------------------------------------------------------------- fan measurement
-FAN_STEPS = (10, 20, 30, 40, 50, 60, 70, 80, 90)
-
-
+# ---------------------------------------------------------------- measuring (the controller tuning)
 class MeasurementStopped(RuntimeError):
     pass
 
@@ -816,65 +802,3 @@ def is_settled(values: list[float], n: int) -> bool:
     """The airspeed has settled: the means of the last n readings (1 s) and of the n readings 2 s
     before them differ by less than SETTLED_MS."""
     return len(values) >= 3 * n and abs(sum(values[-n:]) / n - sum(values[-3 * n:-2 * n]) / n) < SETTLED_MS
-
-
-async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] = FAN_STEPS, min_wait: float = 6.0,
-                      max_wait: float = 40.0, average: float = 3.0, poll: float = 0.25) -> list[tuple[float, float]]:
-    """Step the fan power and record the settled airspeed at each step: the fan curve
-    [(fan %, airspeed m/s)] for the feedforward. Runs in fan power mode; STOP, another mode or a
-    hand-set value ends it. The fan is stopped at the end. `report(fraction, line)` shows progress."""
-    if ctl.mode != "stopped":
-        raise ValueError("Stop the fan first: the measurement starts from standstill.")
-    if ctl.airspeed_now() is None:
-        raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
-    points: list[tuple[float, float]] = []
-    preset = ctl.manual  # the fan power set on the Tunnel screen comes back afterwards
-    limit = getattr(getattr(ctl, "cfg", None), "max_airspeed", math.inf) - 1.5
-
-    def still_ours(u: float) -> None:
-        alarm = getattr(ctl, "alarm", None) or {}
-        if alarm.get("code") == "no_airflow":
-            raise MeasurementStopped("No airflow: check that the drive cabinet is on external setpoint and that the "
-                                     "pitot tubes are connected.")
-        if ctl.mode != "manual" or abs(ctl.manual - u) > 1e-9:
-            why = f" ({alarm['message']})" if alarm.get("message") else " (STOP, or the fan was changed by hand)"
-            raise MeasurementStopped(f"The measurement was stopped{why}.")
-
-    try:
-        ctl.set_manual(steps[0])
-        ctl.start("manual")
-        for i, u in enumerate(steps):
-            ctl.set_manual(u)
-            report(i / len(steps), f"Fan {u} %: waiting for the airspeed to settle…")
-            t, history = 0.0, []
-            n = max(1, int(1.0 / poll))  # one second of readings
-            while True:  # settled: the 1 s means 2 s apart differ by less than 0.1 m/s
-                await asyncio.sleep(poll)
-                t += poll
-                still_ours(u)
-                v = ctl.airspeed_now()
-                if v is None:
-                    raise MeasurementStopped("The airspeed reading was lost.")
-                history.append(v)
-                if t >= min_wait and is_settled(history, n):
-                    break
-                if t >= max_wait:
-                    break
-            values = []
-            for _ in range(max(1, int(average / poll))):
-                await asyncio.sleep(poll)
-                still_ours(u)
-                v = ctl.airspeed_now()
-                if v is not None:
-                    values.append(v)
-            mean = sum(values) / len(values)
-            points.append((float(u), mean))
-            report((i + 1) / len(steps), f"Fan {u} %: measured")  # the values are in the result (shown in the display unit)
-            if mean >= limit:  # the next step could pass the maximum airspeed: the curve ends here
-                report(1.0, f"Stopped at {u} %: the next step could exceed the maximum airspeed.")
-                break
-    finally:
-        if ctl.mode == "manual":
-            ctl.stop("fan_measured")
-        ctl.set_manual(preset)
-    return points

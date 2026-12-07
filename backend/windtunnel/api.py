@@ -24,7 +24,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
-from .control import measure_fan
 from .derive import FLOW_NAMES, Q_MIN_PA
 from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, make_writer, preview, write_csv
 from .formula import FormulaError
@@ -268,42 +267,6 @@ async def apply_tuning(report_id: RowId, c: Core = Depends(core)) -> dict:
 # ---------------------------------------------------------------- fan curve and output voltage
 @router.get("/control/fan")
 def fan_info(c: Core = Depends(core)) -> dict:
-    return c.control.fan_info()
-
-
-@router.post("/control/fan/measure", dependencies=ADMIN)
-async def fan_measure(c: Core = Depends(core)) -> dict:
-    """Measure the fan curve (a job): the fan steps from 10 to 90 % and the settled airspeed of
-    each step is recorded. Nothing is changed until the result is saved (PUT /control/fan)."""
-    if c.control.mode != "stopped" or c.sequences.active:
-        raise fail(409, "tunnel_running", "Stop the fan first: the measurement starts from standstill.")
-    if c.control.hold:
-        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
-    if c.control.airspeed_now() is None:
-        raise fail(409, "no_airspeed", "No current airspeed reading. Check that the Pitot node is online.")
-
-    async def run(job: Any) -> dict:
-        points = await measure_fan(c.control, lambda p, line: c.jobs.update(job, p, line))
-        return {"points": [list(p) for p in points]}
-
-    return c.jobs.start("fan_measure", "Measure the fan", run).as_dict()
-
-
-class FanCurveBody(Body):
-    points: list[tuple[float, float]] | None = Field(None, min_length=3, max_length=50)  # (fan %, m/s); None: the model's
-
-
-@router.put("/control/fan", dependencies=ADMIN)
-async def put_fan_curve(body: FanCurveBody, c: Core = Depends(core)) -> dict:
-    if _tuning_running(c):
-        raise fail(409, "busy", "The controller tuning is running. Change the fan curve when it is done.")
-    try:
-        if body.points is None:
-            c.control.reset_fan_curve()
-        else:
-            c.control.set_fan_curve(body.points)
-    except ValueError as e:
-        raise fail(400, "invalid_curve", str(e)) from e
     return c.control.fan_info()
 
 
