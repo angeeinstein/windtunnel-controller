@@ -6,7 +6,7 @@ import type { AirspeedCalibration, BalanceFit, BalanceLoad, BalancePoint, Calibr
 import { cssVar, dateTime, fmt, vconv, vunit } from '../lib/format';
 import { useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { newestJob, noteStop, onEvent, setLive, stopsSoFar, useLive } from '../store/live';
+import { noteStop, onEvent, setLive, stopsSoFar, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
@@ -221,7 +221,7 @@ function FanPanel() {
           <dl className="kv">
             <dt>Fan curve</dt>
             <dd>
-              {fan.measured ? `measured ${dateTime(fan.measured / 1e6)}` : 'from the model, not measured on this tunnel yet'}
+              {fan.measured ? `measured ${dateTime(fan.measured / 1e6)}` : 'from the model: not measured on this tunnel yet (the automatic tuning measures it)'}
               <div className="muted num" style={{ fontSize: 13 }}>
                 {curveText(fan.curve)} {vunit()}
               </div>
@@ -237,12 +237,11 @@ function FanPanel() {
           <span className="muted">Loading…</span>
         )}
         {fan?.measured && fan.linearisation_changed && fan.linearisation_changed > fan.measured ? (
-          <div className="note warn">The output voltage correction was changed after the fan curve was measured, so the curve is out of date. Measure the fan curve again.</div>
+          <div className="note warn">The output voltage correction was changed after the fan curve was measured, so the curve is out of date. Run the automatic tuning again and apply its report.</div>
         ) : null}
         <div className="muted" style={{ fontSize: 14 }}>
-          Done once on the tunnel, and again after a change to the fan or the drive. The airspeed controller uses the fan curve to know roughly
-          which power gives which speed; measure the output voltage first, if at all. The automatic tuning (Airspeed controller) measures the fan
-          curve too, so measuring it on its own is only needed without a tuning.
+          The airspeed controller uses the fan curve to know roughly which power gives which speed. The automatic tuning (below) measures it,
+          and applying a tuning report makes it the controller’s. Measure the output voltage before the tuning, if at all.
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
@@ -257,183 +256,9 @@ function FanPanel() {
             <Icon name="lock" />
             Measure output voltage
           </button>
-          <button
-            className="btn"
-            onClick={() => requireAdmin(() => openOverlay((close) => <MeasureFanDialog close={close} onSaved={reload} />), 'Measuring the fan needs the admin PIN.')}
-          >
-            <Icon name="lock" />
-            Measure the fan curve only
-          </button>
-          {fan?.measured ? (
-            <button
-              className="btn"
-              onClick={() =>
-                confirmDialog('Use the model’s fan curve?', 'The measured fan curve is replaced by the curve from the model.', 'Use the model’s curve', () =>
-                  adminAction(async () => {
-                    await api.put('/api/control/fan', { body: { points: null } });
-                    reload();
-                    toast('The fan curve is the model’s again');
-                  }, 'Changing the fan curve needs the admin PIN.'),
-                )
-              }
-            >
-              Back to the model’s curve
-            </button>
-          ) : null}
         </div>
       </div>
     </section>
-  );
-}
-
-/** Measures the fan curve as a job on the tunnel computer: the fan steps from 10 to 90 % and the
-    settled airspeed of each step is recorded. Nothing changes until "Use this curve". */
-/** Which measured points the controller uses: the same rule as the backend's set_fan_curve,
-    where the airspeed must keep rising (the tunnel's limit near 20 m/s is left out). */
-function usedPoints(points: [number, number][]): boolean[] {
-  let last = -Infinity;
-  return points.map(([, v]) => {
-    const ok = v > 0.2 && v > last + 0.1;
-    if (ok) last = v;
-    return ok;
-  });
-}
-
-/** Measurements whose curve was used or discarded: not offered again when the dialog reopens. */
-const settledMeasurements = new Set<string>();
-
-function MeasureFanDialog({ close, onSaved }: { close: Close; onSaved: () => void }) {
-  const jobs = useLive((s) => s.jobs);
-  // A measurement started earlier (the dialog was closed, or the page reloaded) is picked up again.
-  const [jobId, setJobId] = useState<string | null>(() => {
-    const last = newestJob(useLive.getState().jobs, ['fan_measure']);
-    return last && last.state !== 'failed' && !settledMeasurements.has(last.id) ? last.id : null;
-  });
-  const [saved, setSaved] = useState(false);
-  const job = jobId ? jobs[jobId] : null;
-  const running = job?.state === 'running';
-  const points = job?.state === 'done' ? ((job.result as { points: [number, number][] }).points ?? []) : [];
-  const used = usedPoints(points);
-  // Closing the dialog while the fan is being stepped stops the measurement (and the fan). The
-  // job is looked up in the store, not in the last render: a start that has just answered may
-  // not be rendered yet.
-  const jobRef = useRef(jobId);
-  if (jobId) jobRef.current = jobId;
-  const pointsRef = useRef(points.length);
-  pointsRef.current = points.length;
-  const startingRef = useRef(false); // a start still on its way: stopped as soon as its job exists
-  const closedRef = useRef(false);
-  const stopMeasurement = () => void api.post('/api/control/stop').then((c) => setLive({ control: c }), () => undefined);
-  useEffect(() => {
-    closedRef.current = false;
-    return () => {
-      closedRef.current = true;
-      // StrictMode (development) unmounts and mounts again at once: only act on a real close
-      queueMicrotask(() => {
-        if (!closedRef.current) return;
-        const id = jobRef.current;
-        const state = id ? useLive.getState().jobs[id]?.state : undefined;
-        // fail safe: unless the measurement is known to be over, STOP
-        if (startingRef.current || (id && state !== 'done' && state !== 'failed')) stopMeasurement();
-        // a finished result closed with Discard (or after Use) is not offered again
-        else if (id && pointsRef.current) settledMeasurements.add(id);
-      });
-    };
-  }, []);
-  const start = () =>
-    adminAction(async () => {
-      startingRef.current = true;
-      try {
-        const j = await api.post('/api/control/fan/measure');
-        useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
-        jobRef.current = j.id; // before the render, so a close right now finds it
-        if (closedRef.current) {
-          settledMeasurements.add(j.id); // closed meanwhile: stop it, and don't offer it again
-          stopMeasurement();
-          return;
-        }
-        setJobId(j.id);
-      } finally {
-        startingRef.current = false;
-      }
-    }, 'Measuring the fan needs the admin PIN.');
-  const stopNow = () => void api.post('/api/control/stop').then((c) => setLive({ control: c }), fail);
-  const use = () =>
-    adminAction(async () => {
-      await api.put('/api/control/fan', { body: { points } });
-      setSaved(true);
-      close();
-      onSaved();
-      toast('The airspeed controller now uses the measured fan curve');
-    }, 'Changing the fan curve needs the admin PIN.');
-  const dismiss = useDismiss(close);
-  return (
-    <Modal
-      title="Measure the fan curve"
-      close={close}
-      unsaved={running ? 'The measurement is still running. Stop it and close?' : points.length && !saved ? 'Discard the measured fan curve?' : null}
-      footer={
-        <>
-          <button className="btn" onClick={dismiss}>
-            {points.length ? 'Discard' : 'Close'}
-          </button>
-          {running ? (
-            <button className="btn danger" onClick={stopNow}>
-              <Icon name="stop" />
-              Stop measurement
-            </button>
-          ) : points.length ? (
-            <button className="btn pri" onClick={use}>
-              Use this curve
-            </button>
-          ) : (
-            <button className="btn pri" onClick={start}>
-              <Icon name="play" />
-              {job ? 'Measure again' : 'Start'}
-            </button>
-          )}
-        </>
-      }
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <p style={{ margin: 0 }}>
-          The fan runs at 10, 20 … 90 % in turn (it stops earlier where the next step could pass the maximum airspeed). At each step the tunnel computer
-          waits until the airspeed has settled and averages it for 3 s. This takes about 2–4 minutes. The test section must be empty or hold a model that
-          may see full speed; STOP ends the measurement at any time. Where the airspeed stops rising (the tunnel's limit), the points are kept for
-          reference but not used by the controller.
-        </p>
-        {job ? (
-          <div>
-            <div className={`bar ${running && !job.progress ? 'ind' : ''}`}>
-              <i style={{ width: `${Math.round((job.progress ?? 0) * 100)}%` }} />
-            </div>
-            <div className="muted" style={{ fontSize: 14, marginTop: 6 }} role="status">
-              {job.state === 'failed' ? <span className="err-text">{job.error}</span> : (job.log[job.log.length - 1] ?? 'Starting…')}
-            </div>
-          </div>
-        ) : null}
-        {points.length ? (
-          <table className="t">
-            <thead>
-              <tr>
-                <th className="r">Fan power</th>
-                <th className="r">Airspeed</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {points.map(([u, v], i) => (
-                <tr key={u} className={used[i] ? '' : 'muted'}>
-                  <td className="r num">{fmt(u, 0)} %</td>
-                  <td className="r num">{speed(v, 1)}</td>
-                  <td>{used[i] ? '' : 'not used: the airspeed no longer rises'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : null}
-      </div>
-    </Modal>
   );
 }
 
@@ -505,7 +330,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
           points are enough; four over the range are better. The fan runs while you measure.
         </p>
         {curveMeasured ? (
-          <div className="note warn">Saving or removing a correction changes which fan power gives which airspeed: measure the fan curve again afterwards.</div>
+          <div className="note warn">Saving or removing a correction changes which fan power gives which airspeed: run the automatic tuning again afterwards.</div>
         ) : null}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 40, 60, 80].map((u) => (

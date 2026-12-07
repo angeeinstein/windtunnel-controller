@@ -37,16 +37,16 @@ const rel = (t: number[]) => t.map((x) => x - (t[0] ?? 0));
 
 // ---------------------------------------------------------------- words
 const LENGTHS: Record<TuningLength, { name: string; about: string; minutes: number; what: string }> = {
-  quick: { name: 'Quick', about: 'about 10 min', minutes: 10, what: 'for a first look' },
-  standard: { name: 'Standard', about: 'about 45 min', minutes: 45, what: 'good for normal use' },
-  thorough: { name: 'Thorough', about: 'about 2 h', minutes: 120, what: 'best result, with a check of the model' },
+  quick: { name: 'Quick', about: 'about 20 min', minutes: 20, what: 'for a first look, less precise' },
+  standard: { name: 'Standard', about: 'about 40 min', minutes: 40, what: 'good for normal use' },
+  thorough: { name: 'Thorough', about: 'about 1 h 40 min', minutes: 100, what: 'best result, with a check of the model' },
 };
 
-type PhaseKey = 'warmup' | 'fan_curve' | 'steady' | 'steps' | 'large_steps' | 'prbs' | 'verify';
+type PhaseKey = 'warmup' | 'fan_curve' | 'steady' | 'steps' | 'large_steps' | 'prbs' | 'analysis' | 'verify';
 const PHASES: { key: PhaseKey; name: string; what: string; plan: Record<TuningLength, string | null> }[] = [
   {
     key: 'warmup',
-    name: 'Warm-up',
+    name: 'Warming up',
     what: 'The fan runs at half power while the drive and the air settle.',
     plan: { quick: '1 min', standard: '5 min', thorough: '10 min' },
   },
@@ -81,8 +81,14 @@ const PHASES: { key: PhaseKey; name: string; what: string; plan: Record<TuningLe
     plan: { quick: null, standard: null, thorough: '2 × 4 min' },
   },
   {
+    key: 'analysis',
+    name: 'Analysis',
+    what: 'The tunnel computer works out a model of the tunnel and the best settings for it.',
+    plan: { quick: 'about 20 s', standard: 'about 20 s', thorough: 'about 20 s' },
+  },
+  {
     key: 'verify',
-    name: 'Final check',
+    name: 'Trying the settings',
     what: 'Target steps with the airspeed controller: first the current settings, then the proposed ones.',
     plan: { quick: '1 sequence', standard: '1 sequence', thorough: '2 sequences' },
   },
@@ -118,17 +124,11 @@ const reportOf = (job: Job | null | undefined): number | null => {
 /** The running tuning job, or the one that finished last, as the live store knows it. */
 const useTuningJob = (): Job | null => useLive((s) => newestJob(s.jobs, ['tuning']));
 
-/** Which phase the run is in, from its progress lines: the newest line that names one. */
+/** Which phase the run is in: its progress lines start with the phase's name ("Small steps: …"). */
 function phaseOf(job: Job): PhaseKey | null {
   for (let i = job.log.length - 1; i >= 0; i--) {
-    const line = job.log[i].toLowerCase();
-    // the more specific names first ("large steps" before "steps")
-    for (const p of ['large_steps', 'fan_curve', 'warmup', 'steady', 'prbs', 'verify', 'steps'] as PhaseKey[]) {
-      const ph = PHASES.find((x) => x.key === p)!;
-      const words = [p.replace('_', ' '), p, ph.name.toLowerCase()];
-      if (p === 'warmup') words.push('warm-up', 'warm up');
-      if (words.some((w) => line.includes(w))) return p;
-    }
+    const p = PHASES.find((x) => job.log[i].startsWith(`${x.name}:`));
+    if (p) return p.key;
   }
   return null;
 }
@@ -327,7 +327,7 @@ function TuningRun({ close, jobId }: { close: Close; jobId: string }) {
               <span>
                 <span className="tph-name">
                   {p.name}
-                  {length ? <span className="muted"> · {p.plan[length]}</span> : null}
+                  {length ? <span className="muted"> · {p.plan[length]}</span> : p.key === 'prbs' ? <span className="muted"> · Thorough only</span> : null}
                 </span>
                 {i === cur || cur < 0 ? <small>{p.what}</small> : null}
               </span>
@@ -350,10 +350,8 @@ export function TuningPanel({ ctl }: { ctl: ControllerSettings | null }) {
   const job = useTuningJob();
   const state = job?.state;
   const running = state === 'running';
-  // A new report appears when a job ends; "applied" changes with the settings.
-  useEffect(() => {
-    if (state && state !== 'running') reload();
-  }, [state, job?.id, reload]);
+  // A report was added or applied (tuning.changed); a change by hand ends "in use" (controller.changed).
+  useEffect(() => onEvent('tuning.changed', reload), [reload]);
   useEffect(() => onEvent('controller.changed', reload), [reload]);
   // The running view opens by itself once per job when this screen is opened while it runs.
   const autoOpened = useRef<string | null>(null);
@@ -728,10 +726,10 @@ const secs = (v: number | null) => (v === null ? 'did not settle' : `${fmt(v, 0)
 /** The target and two responses to it, in one plot. */
 function responsePlot(a: TuningResponse, aName: string, b: TuningResponse | null, bName: string, label: string) {
   const s: XYSeries[] = [
-    { label: 'Target', x: a.t, y: speeds(a.target), color: '--set', dashed: true, steps: true },
-    { label: aName, x: a.t, y: speeds(a.v), color: '--faint' },
+    { label: 'Target', x: rel(a.t), y: speeds(a.target), color: '--set', dashed: true, steps: true },
+    { label: aName, x: rel(a.t), y: speeds(a.v), color: '--faint' },
   ];
-  if (b) s.push({ label: bName, x: b.t, y: speeds(b.v), color: '--accent' });
+  if (b) s.push({ label: bName, x: rel(b.t), y: speeds(b.v), color: '--accent' });
   return <XYPlot series={s} x="Time [s]" y={`Airspeed [${vunit()}]`} label={label} height={260} />;
 }
 
@@ -945,12 +943,16 @@ function StepPlot({ s, small }: { s: TuningReport['steps'][number]; small?: bool
 }
 
 const stepNumbers = (s: TuningReport['steps'][number]) =>
-  `gain ${fmt(vconv(s.gain), 3)} ${vunit()} per % · dead time ${fmt(s.dead_time_s, 1)} s · time constant ${fmt(s.time_constant_s, 1)} s`;
+  s.gain === null
+    ? 'could not be fitted: the airspeed did not follow the step clearly'
+    : `gain ${fmt(vconv(s.gain), 3)} ${vunit()} per % · dead time ${fmt(s.dead_time_s, 1)} s · time constant ${fmt(s.time_constant_s, 1)} s`;
 
 function StepsSection({ r }: { r: TuningReport }) {
   const steps = r.steps;
-  // a few spread over the range, up and down
-  const few = steps.length <= 4 ? steps.map((_, i) => i) : [0, Math.floor(steps.length / 3), Math.floor((2 * steps.length) / 3), steps.length - 1];
+  // a few of the fitted ones, spread over the range, up and down
+  const fitted = steps.flatMap((s, i) => (s.gain !== null ? [i] : []));
+  const n = fitted.length;
+  const few = n <= 4 ? fitted : [0, Math.floor(n / 3), Math.floor((2 * n) / 3), n - 1].map((k) => fitted[k]);
   const [sel, setSel] = useState<number | null>(null);
   const one = sel !== null ? steps[sel] : null;
   return (

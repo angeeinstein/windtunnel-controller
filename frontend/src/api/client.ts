@@ -29,9 +29,7 @@ interface ResponseMap {
   'put /api/control/mode': M.ControlState;
   'get /api/control/settings': M.ControllerSettings;
   'get /api/control/fan': M.FanInfo;
-  'put /api/control/fan': M.FanInfo;
   'put /api/control/linearisation': M.FanInfo;
-  'post /api/control/fan/measure': M.Job;
   'post /api/control/tuning': M.Job;
   'get /api/control/tuning': { reports: M.TuningListItem[] };
   'get /api/control/tuning/{report_id}': M.TuningReport;

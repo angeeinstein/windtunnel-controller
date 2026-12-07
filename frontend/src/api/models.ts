@@ -652,18 +652,19 @@ export interface TuningSteady {
   v: number[];
 }
 
-/** a small step fitted with first order plus dead time */
+/** a small step fitted with first order plus dead time; the fit's fields are null (and the series
+    empty) when it could not be fitted */
 export interface TuningStep {
   fan_from: number;
   fan_to: number;
   direction: 'up' | 'down';
-  v_from: number;
-  v_to: number;
+  v_from: number | null;
+  v_to: number | null;
   /** m/s per % */
-  gain: number;
-  dead_time_s: number;
-  time_constant_s: number;
-  fit_rmse: number;
+  gain: number | null;
+  dead_time_s: number | null;
+  time_constant_s: number | null;
+  fit_rmse: number | null;
   t: number[];
   v: number[];
   v_fit: number[];

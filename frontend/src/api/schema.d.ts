@@ -107,45 +107,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/control/fan": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Fan Info */
-        get: operations["fan_info_api_control_fan_get"];
-        /** Put Fan Curve */
-        put: operations["put_fan_curve_api_control_fan_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/control/fan/measure": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Fan Measure
-         * @description Measure the fan curve (a job): the fan steps from 10 to 90 % and the settled airspeed of
-         *     each step is recorded. Nothing is changed until the result is saved (PUT /control/fan).
-         */
-        post: operations["fan_measure_api_control_fan_measure_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/control/tuning": {
         parameters: {
             query?: never;
@@ -153,11 +114,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Tuning List */
-        get: operations["tuning_list_api_control_tuning_get"];
+        /** Tuning Reports */
+        get: operations["tuning_reports_api_control_tuning_get"];
         put?: never;
-        /** Tuning Start */
-        post: operations["tuning_start_api_control_tuning_post"];
+        /**
+         * Start Tuning
+         * @description Runs the controller tuning (a job, spec tuning.md). Its result is {"report": id}; nothing is
+         *     changed until the report is applied.
+         */
+        post: operations["start_tuning_api_control_tuning_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -190,8 +155,29 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Tuning Apply */
-        post: operations["tuning_apply_api_control_tuning__report_id__apply_post"];
+        /**
+         * Apply Tuning
+         * @description Uses the report's recommendation: structure, Kp/Ki, gain table, model, the fan curve as the
+         *     feedforward table, tolerance and ramp. Returns the new controller settings.
+         */
+        post: operations["apply_tuning_api_control_tuning__report_id__apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/control/fan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fan Info */
+        get: operations["fan_info_api_control_fan_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1801,7 +1787,12 @@ export interface components {
             /** Structure */
             structure?: ("pi" | "smith") | null;
             /** Gain Table */
-            gain_table?: number[][] | null;
+            gain_table?: [
+                number,
+                number,
+                number
+            ][] | null;
+            model?: components["schemas"]["TunnelModelBody"] | null;
         };
         /** DashboardBody */
         DashboardBody: {
@@ -1873,14 +1864,6 @@ export interface components {
             layout?: "frames" | "samples";
             /** Device */
             device?: string | null;
-        };
-        /** FanCurveBody */
-        FanCurveBody: {
-            /** Points */
-            points?: [
-                number,
-                number
-            ][] | null;
         };
         /** FlashBody */
         FlashBody: {
@@ -2209,6 +2192,16 @@ export interface components {
              */
             confirm_empty?: boolean;
         };
+        /** TunnelModelBody */
+        TunnelModelBody: {
+            /** Points */
+            points: [
+                number,
+                number,
+                number,
+                number
+            ][];
+        };
         /** UplinkBody */
         UplinkBody: {
             /** Ssid */
@@ -2447,7 +2440,7 @@ export interface operations {
             };
         };
     };
-    fan_info_api_control_fan_get: {
+    tuning_reports_api_control_tuning_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2469,7 +2462,7 @@ export interface operations {
             };
         };
     };
-    put_fan_curve_api_control_fan_put: {
+    start_tuning_api_control_tuning_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2478,7 +2471,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["FanCurveBody"];
+                "application/json": components["schemas"]["TuningBody"];
             };
         };
         responses: {
@@ -2504,7 +2497,73 @@ export interface operations {
             };
         };
     };
-    fan_measure_api_control_fan_measure_post: {
+    tuning_report_api_control_tuning__report_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_tuning_api_control_tuning__report_id__apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fan_info_api_control_fan_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -5304,129 +5363,6 @@ export interface operations {
             header?: never;
             path: {
                 job_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    tuning_list_api_control_tuning_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    tuning_start_api_control_tuning_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TuningBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    tuning_report_api_control_tuning__report_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                report_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    tuning_apply_api_control_tuning__report_id__apply_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                report_id: number;
             };
             cookie?: never;
         };
