@@ -1,7 +1,7 @@
 # Automatic controller tuning (D62)
 
 The tuning program finds out how the tunnel responds to the fan, and from that the controller
-settings. It runs once on site: 10 minutes to about 2 hours, test section empty. It replaces
+settings. It runs once on site: 20 minutes to about 1 h 40 min, test section empty. It replaces
 measuring the fan curve and tuning Kp/Ki by hand. This file is the contract between the backend
 (`backend/windtunnel/tuning.py`, `control.py`, `api.py`) and the screens
 (`frontend/src/views/Calibration.tsx` and the tuning views).
@@ -15,17 +15,21 @@ the end. A stopped run keeps what it has measured: it is analysed as far as poss
 
 The run never asks for a fan power above `max_fan` (from the request), and never for one whose
 airspeed would exceed the controller's `max_airspeed` − 1.5 m/s. The fan curve phase finds that
-limit: it stops stepping up at the first step that settles above it, and the later phases stay
-below it.
+limit: it stops stepping up at the first step that settles above it, when the next step would
+(going on as the last one did) come within 0.5 m/s of `max_airspeed`, when the airspeed passes
+`max_airspeed` − 0.5 m/s during a step (that step is left out), or when the airspeed no longer
+rises (two steps of less than 0.15 m/s: the tunnel saturates). The later phases stay in the
+usable range it found: from the first power that gives 2 m/s to the last one where the airspeed
+still rises, below the limit. An airspeed above `max_airspeed` + 0.5 m/s ends the run.
 
 | # | Phase (`phase` key) | quick | standard | thorough | What for |
 |---|---|---|---|---|---|
-| 1 | `warmup`: fan at 50 % of the usable range | 1 min | 5 min | 10 min | the drive and the air settle; drift |
+| 1 | `warmup`: fan at 50 % of the allowed range (5 % to `max_fan`), reached in 5 % steps every 2 s, or less once the airspeed reaches half the limit | 1 min | 5 min | 10 min | the drive and the air settle; drift |
 | 2 | `fan_curve`: steps up from 5 %, then down; settled mean at each step | 10 % steps | 5 % steps | 5 % steps, twice | feedforward table, up/down difference |
 | 3 | `steady`: hold several powers | 3 levels × 30 s | 4 × 90 s | 6 × 180 s | normal fluctuation: spread, drift, dominant frequency |
-| 4 | `steps`: ±5 % steps around each level, up and down | 3 levels × 1 | 4 × 2 | 6 × 4 | gain, dead time, time constant, per speed and direction |
+| 4 | `steps`: 5 % up from each level and back down (one repeat: a step up and a step down) | 3 levels × 1 | 4 × 2 | 6 × 4 | gain, dead time, time constant, per speed and direction |
 | 5 | `large_steps`: e.g. 20↔60 %, 30↔80 % | 1 pair | 2 pairs | 2 pairs × 2 | how fast the drive lets the fan accelerate and slow down |
-| 6 | `prbs`: ±3 % pseudo-random switching around 2 levels | – | – | 2 × 4 min | checks the fitted model on data it was not fitted to |
+| 6 | `prbs`: ±3 % pseudo-random switching (a 7-bit maximal-length sequence, one bit per half the dead time plus time constant, 1–5 s) around 2 levels | – | – | 2 × 4 min | checks the fitted model on data it was not fitted to |
 | 7 | `verify`: closed-loop target steps, current settings, then the proposed ones | 1 sequence | 1 | 2 | the real result of the recommendation |
 
 **How a step is held.** A step is held until the airspeed has settled: the 1 s means 2 s apart
@@ -36,11 +40,16 @@ and the maximum is 120 s. Each step is recorded at the airspeed's full rate.
 
 | Length | Duration |
 |---|---|
-| `quick` | about 10 min |
-| `standard` | about 45 min |
-| `thorough` | about 2 h |
+| `quick` | about 20 min |
+| `standard` | about 40 min |
+| `thorough` | about 1 h 40 min |
 
-Progress reports the phase, the step and an estimate of the time left.
+These were measured against the demo's simulated tunnel. Every step holds at least 20 s, so the
+fan curve alone takes a third of a quick run.
+
+Progress reports the phase, the step and an estimate of the time left: the job's progress
+fraction, and a log line per step such as "Fan curve: 35 % gives 7.41 m/s (pass 1 of 1). About
+20 min left."
 
 **Recording.** The whole program is recorded as a normal run named
 `Controller tuning <date>` (`runs`), so the raw data can be exported.
@@ -70,36 +79,58 @@ The fit does a grid search over dead time and time constant, with gain and offse
 The result reports `fit_rmse` and the samples (`t`, `v`, `v_fit`, downsampled to at most 300 points).
 
 Repeats at the same level and direction are combined in `operating_points`, which gives the
-median and spread of each parameter per level, for up and for down.
+median and spread (half the range) of each parameter per level, for up and for down; `fan` and
+`v` are the middle of the level's steps. Steps whose airspeed changed by less than 0.2 m/s are
+left out. Each entry of `steps` also has its `level` (0, 1, …).
 
-**Large steps.** `max_accel` and `max_decel` (m/s², from the 1 s smoothed derivative) and `rise_s`
-(10–90 %).
+**Large steps.** One entry per step: `max_accel` on the way up, `max_decel` (positive) on the
+way down (m/s², from the 1 s smoothed derivative), and `rise_s` (10–90 % of the change, either
+way).
 
 **Model of the tunnel.** The fan curve (up and down averaged) is the static map. Gain, dead time
 and time constant are interpolated over the airspeed from the operating points (up and down
-separately). The drive's rate limits come from the large steps. With PRBS data, the model's
-simulated response on it gives `model_check` (`rmse`, `r2`).
+separately). The drive's rate limits come from the large steps (the airspeed cannot change faster
+than the largest `max_accel` and `max_decel` measured). With PRBS data, the model's simulated
+response on it gives `model_check` (`rmse`, `r2`; r² around each level's own mean).
 
 **Recommendation.**
 1. Candidates are simulated on that model with the real controller code (`AirspeedController`)
-   on a reference sequence (target steps through the usable range, up and down), with sensor
-   noise like the measured `v_std`.
+   on a reference sequence (target steps through the usable range, up and down: 30, 70, 45, 85
+   and 20 % of it, with 55, 25, 75, 40 and 90 % added for `thorough`; each held 8 × (dead time
+   + time constant), 20–60 s), with sensor noise like the measured `v_std`. They use the
+   measured fan curve as the feedforward table, as applying them would.
 2. The candidates are:
-   - `pi`: one Kp/Ki for all speeds;
-   - `pi_scheduled`: Kp/Ki per speed;
+   - `pi`: one Kp/Ki for all speeds (the smallest of the per-speed values);
+   - `pi_scheduled`: Kp/Ki per speed (`kp`/`ki`: their median);
    - `smith`: Smith predictor with scheduled Kp/Ki.
    Each is computed with the SIMC rule (Kc = T / (K · (τc + L)), Ti = min(T, 4 (τc + L)),
-   Ki = Kc / Ti). τc goes from 0.5 L to 3 L.
+   Ki = Kc / Ti), per speed with the larger gain and dead time and the shorter time constant of
+   up and down; for `smith` with L = 0, as the predictor takes the dead time out of the loop.
+   τc goes from 0.5 L to 3 L (0.5, 0.75, 1, 1.5, 2, 3). The integral time is also tried 2 and
+   4 times longer: the feedforward already does most of the work on a target change, and with
+   SIMC's Ti the integral of the lag while the airspeed follows makes every candidate overshoot
+   by 10–25 % (found on the simulated tunnel).
 3. Each candidate is also simulated with the dead time 30 % longer and shorter and the gain 30 %
    higher and lower: a candidate must stay stable, with overshoot under 15 %, in all of them.
+   The gain is changed around the operating point (where the feedforward puts the fan), so the
+   feedforward stays right and only the loop gain changes. Stable: in the last third of each
+   target the airspeed swings by less than the tolerance (its range less its net change, so a
+   slow creep towards the target is no swing).
 4. Of the robust ones, the lowest integral of absolute error (IAE) with overshoot ≤ 5 % wins. A
    `smith` result is chosen only if it is clearly better (IAE at least 15 % lower) than
-   `pi_scheduled`, because it depends more on the model.
+   `pi_scheduled`, because it depends more on the model. `pi_scheduled` is chosen over `pi` only
+   with an IAE at least 1 % lower. Without such a candidate: the robust one with the least
+   overshoot; without a robust one, the most cautious `pi`, with a note saying so.
+   Overshoot is in % of the target step (the largest), `settle_s` the longest time until the
+   airspeed stays within the tolerance (null: one did not settle within its hold), IAE over the
+   target steps in m/s · s; on the tunnel (verification) all three on the 1 s mean.
 5. Also recommended:
    - `tolerance` = max(0.1, 2 × the largest `v_std`), rounded to 0.05;
-   - `ramp` = 0.5 × the smallest of `max_accel` and `max_decel`, between 0.5 and 5 m/s per s.
+   - `ramp` = 0.5 × the smallest of `max_accel` and `max_decel`, between 0.5 and 5 m/s per s
+     (the current ramp without large steps). A ramp slower than the current one makes the
+     proposed settings' IAE larger than the current ones'; a note says so.
 6. `comparison` lists the current settings and the best candidate of each structure, with their
-   simulated series.
+   simulated series. `settings` holds `kp`, `ki` and, for gains per speed, `gain_table`.
 
 ## 3. Controller (control.py)
 
@@ -109,16 +140,17 @@ simulated response on it gives `model_check` (`rmse`, `r2`).
 |---|---|
 | `structure` | `"pi"` (default) or `"smith"` |
 | `gain_table` | `[[v, kp, ki], …]`, sorted by v. Empty: `kp` and `ki` for all speeds. Otherwise Kp and Ki are interpolated linearly at the current setpoint, and held flat beyond the ends. |
-| `model` | `{"points": [[v, gain, dead_time_s, time_constant_s], …]}`, for the Smith predictor |
-| `tuned` | µs of the tuning report the settings came from, or null |
+| `model` | `{"points": [[v, gain, dead_time_s, time_constant_s], …]}`, for the Smith predictor (default `{"points": []}`) |
+| `tuned` | `created` (µs) of the tuning report the settings came from, or null; a change by hand to Kp, Ki, `structure`, `gain_table` or `model` sets it to null |
 
 **Smith predictor.** The controller keeps an internal model:
 - `vm` follows the fan curve's airspeed for the current output with the model's time constant at
   `vm`, without a delay;
-- `vmd` is `vm` delayed by the model's dead time, kept in a ring buffer of the last outputs.
+- `vmd` is `vm` delayed by the model's dead time at `vm`, kept in a buffer of the last 10 s of `vm`.
 
 The PI then works on `v_meas − vmd + vm` instead of `v_meas`. On a bumpless start the model starts
-at the measured airspeed. The integral separation, anti-windup and slew limit apply as before.
+at the measured airspeed. The integral separation, anti-windup and slew limit apply as before;
+the rate of change that tells whether the airspeed has settled is that of `v_meas − vmd + vm`.
 
 The ramp, feedforward, watchdogs and safety stops are unchanged.
 
@@ -131,8 +163,12 @@ All writes need the admin PIN (🔒).
 | 🔒 `POST /api/control/tuning` `{length: "quick"\|"standard"\|"thorough", max_fan: 10–100 (100), confirm_empty: true}` | Starts the program as a job (`Job`, kind `tuning`; title "Controller tuning"; progress fraction and lines). It is refused unless the fan is stopped, there is an airspeed reading and `confirm_empty` is true. When it ends, the job's result is `{"report": <id>}`. |
 | `GET /api/control/tuning` | `{"reports": [{id, created, length, completed, applied, summary}]}`, newest first. `summary` is `{duration_s, structure, kp, ki, dead_time_s: [min, max], time_constant_s: [min, max], v_range: [min, max]}`. |
 | `GET /api/control/tuning/{id}` | The full report (section 5). |
-| 🔒 `POST /api/control/tuning/{id}/apply` | Applies the recommendation (structure, Kp/Ki, gain table, model, fan curve as the feedforward table with `ff_measured`, tolerance, ramp) and returns the new `ControllerSettings`. |
-| `GET /api/control` (the controller settings, as today) | Also returns `structure`, `gain_table`, `model` and `tuned`. |
+| 🔒 `POST /api/control/tuning/{id}/apply` | Applies the recommendation (structure, Kp/Ki, gain table, model, fan curve as the feedforward table with `ff_measured` = the report's `created`, tolerance, ramp) and returns the new `ControllerSettings`. Refused (409) without a recommendation, while the airspeed is held, or while a tuning runs. |
+| `GET /api/control/settings` (the controller settings, as today) | Also returns `structure`, `gain_table`, `model` and `tuned`. 🔒 `PUT` takes them too, and is refused (409) while a tuning runs. |
+
+Starting is also refused while an update, repair or rollback runs or another tuning runs (409
+`busy`), and while a program runs (409 `tunnel_running`). Events: `tuning.changed` (a report was
+added or applied), `controller.changed`.
 
 Reports are stored in the calibrations table as `kind = "tuning"`, so they are versioned and kept.
 `active` marks the applied one.
@@ -174,7 +210,9 @@ Times are in seconds from the start of the run; speeds in m/s; fan in %.
 }
 ```
 
-`verification` is null when the run stopped before it.
+`verification` is null when the run stopped before it; `recommendation` (and `model_check`) is
+null, and `comparison` empty, when the run stopped before it measured enough (the fan curve and
+at least one small step). The fit fields of a step that could not be fitted are null.
 
 **The `structure` of the recommendation:**
 

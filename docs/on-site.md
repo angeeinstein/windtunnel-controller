@@ -19,7 +19,7 @@ the full list of what has not been tried on the hardware yet is in [07-status.md
   cable, two **data** USB cables for the ESP32s (not charge-only), the phone for tethering or
   the USB Wi-Fi stick, a multimeter, a laptop, the PCE-PDA handheld.
 
-## On site, in this order (about 1 hour)
+## On site, in this order (about 1½ hours)
 
 | Time | Step | It is right when |
 |---|---|---|
@@ -29,10 +29,11 @@ the full list of what has not been tried on the hardware yet is in [07-status.md
 | 33–38 | **Fan output, BNC still unplugged, multimeter on the module's output.** System → Calibration → Fan → *Measure output voltage*. Then fan power 50 % on the Tunnel screen and `sudo systemctl kill -s KILL windtunnel`. | The voltage follows the fan power. After the kill it drops to **0 V** within a few seconds and the service starts again by itself. |
 | 38–45 | Nodes → *Add node* for each ESP32 on the Pi's USB, then adopt: *Pitot node* and *Force-balance node*. | Both show *online*. The pitot node shows Δp near 0 Pa; each load cell changes when its cell is pressed by hand (note which is which). About 10 samples/s per load cell. |
 | 45–50 | Plug the BNC in, drive to **external setpoint**, drive on. Fan power 20 % (fan power mode). | Airspeed reads **positive** and rises with the fan. STOP stops it. |
-| 50–55 | Stop the fan, wait for still air: *Zero* (airspeed) and *Tare* (balance). Then *Measure the fan curve* (about 3 min, test section empty). | Zero and tare are accepted. The fan curve is saved. |
-| 55–60 | Airspeed mode: 5 → 10 → 15 m/s. Pull the pitot node's power while it runs. | It settles without large overshoot. Without the pitot node the fan ramps down with an alarm. |
+| 50–55 | Stop the fan, wait for still air: *Zero* (airspeed) and *Tare* (balance). Type in the air temperature from a thermometer (Channels → Air temperature). | Zero and tare are accepted. |
+| 55–80 | Test section empty: System → Calibration → Airspeed controller → automatic tuning, *quick* (about 20 min). Read the report and apply it. | It runs to the end; the dead time is a second or two, and the trial with the proposed settings is not worse than the simulation shows. |
+| 80–85 | Airspeed mode: 5 → 10 → 15 m/s. Pull the pitot node's power while it runs. | It settles without large overshoot. Without the pitot node the fan ramps down with an alarm. |
 
-Left for later, if time is short: the controller tuning, the comparison with the PCE-PDA,
+Left for later, if time is short: a *standard* controller tuning (about 40 min), the comparison with the PCE-PDA,
 the access point change and revert, and an update from the UI (07-status, steps 6, 8 and 9).
 
 ## Wiring
