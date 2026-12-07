@@ -131,6 +131,7 @@ class Core:
         self.tasks: list[asyncio.Task] = []
         self.ap_restore_task: asyncio.Task | None = None
         self.console_job: str | None = None  # the agent job reading a new node's console (Add node)
+        self.tuning_job: Any = None  # the controller tuning's job (D62): settings stay as they are while it runs
         # Starting and stopping that reading take turns: a stop waits for a start under way, then ends it.
         self.console_lock = asyncio.Lock()
         self._fw_cache: tuple[float, dict] = (0.0, {})

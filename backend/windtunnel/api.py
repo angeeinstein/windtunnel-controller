@@ -33,6 +33,7 @@ from .nodes import NodeError, chip_name
 from .outputs import OutputError
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
+from .tuning import Tuning, summary
 from .units import factor, units_like
 
 if TYPE_CHECKING:
@@ -132,6 +133,10 @@ def controller_settings(c: Core = Depends(core)) -> dict:
     return c.control.settings_dict()
 
 
+class TunnelModelBody(Body):
+    points: list[tuple[float, float, float, float]] = Field(max_length=30)  # [m/s, gain, dead time s, time constant s]
+
+
 class ControllerBody(Body):
     kp: float | None = Field(None, ge=0, le=50)
     ki: float | None = Field(None, ge=0, le=20)
@@ -141,12 +146,122 @@ class ControllerBody(Body):
     tolerance: float | None = Field(None, gt=0, le=5)
     integ_band: float | None = Field(None, gt=0, le=10)
     operator_timeout_s: float | None = Field(None, ge=0, le=3600)
+    structure: Literal["pi", "smith"] | None = None
+    gain_table: list[tuple[float, float, float]] | None = Field(None, max_length=30)  # [m/s, kp, ki]; []: kp and ki
+    model: TunnelModelBody | None = None
+
+
+def _tuning_running(c: Core) -> bool:
+    return c.tuning_job is not None and c.tuning_job.state == "running"
 
 
 @router.put("/control/settings", dependencies=ADMIN)
 async def put_controller_settings(body: ControllerBody, c: Core = Depends(core)) -> dict:
-    c.control.update_settings(body.model_dump(exclude_none=True))
+    if _tuning_running(c):
+        raise fail(409, "busy", "The controller tuning is running. Change the settings when it is done.")
+    try:
+        c.control.update_settings(body.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise fail(400, "invalid_settings", str(e)) from e
     c.ui.event("controller.changed", c.control.settings_dict())  # every screen shows the same settings
+    return c.control.settings_dict()
+
+
+# ---------------------------------------------------------------- controller tuning (D62)
+class TuningBody(Body):
+    length: Literal["quick", "standard", "thorough"] = "standard"
+    max_fan: float = Field(100.0, ge=10, le=100)
+    confirm_empty: bool = False
+
+
+def _report_row(r: Any) -> dict:
+    return {**json.loads(r["data"]), "id": r["id"], "created": r["created"], "applied": bool(r["active"])}
+
+
+@router.post("/control/tuning", dependencies=ADMIN)
+async def start_tuning(body: TuningBody, c: Core = Depends(core)) -> dict:
+    """Runs the controller tuning (a job, spec tuning.md). Its result is {"report": id}; nothing is
+    changed until the report is applied."""
+    if not body.confirm_empty:
+        raise fail(400, "confirm_empty", "Confirm that the test section is empty: the fan runs up to the power you "
+                                         "allowed, and a model would be measured with it.")
+    if _tuning_running(c):
+        raise fail(409, "busy", "The controller tuning is already running.")
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
+    if c.control.mode != "stopped" or c.sequences.active:
+        raise fail(409, "tunnel_running", "Stop the fan first: the tuning starts from standstill.")
+    if c.control.airspeed_now() is None:
+        raise fail(409, "no_airspeed", "No current airspeed reading. Check that the Pitot node is online.")
+
+    async def run(job: Any) -> dict:
+        if c.control.mode != "stopped" or c.control.airspeed_now() is None:  # changed since the request
+            raise ValueError("The fan was started, or the airspeed reading was lost, before the tuning began.")
+        run = c.runs.start(f"Controller tuning {_today()}", meta={"tuning": body.length})
+        c.ui.event("run.started", {"id": run["id"], "name": run["name"]})
+        try:
+            report = await Tuning(c.control, lambda p, line: c.jobs.update(job, p, line), body.length, body.max_fan).run()
+        finally:
+            if c.runs.end(run["id"]):
+                c.ui.event("run.ended", {"id": run["id"]})
+        report["run_id"] = run["id"]
+        cur = c.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,0,?)",
+                           ("tuning", now_us(), json.dumps(sanitize(report))))
+        c.db.event("tuning.report", {"id": cur.lastrowid, "completed": report["completed"]})
+        c.jobs.update(job, line="Done: the report is ready." if report["completed"] else
+                      f"Stopped: {report['stopped_reason']} The report keeps what was measured.")
+        c.ui.event("tuning.changed", {"id": cur.lastrowid})
+        return {"report": cur.lastrowid}
+
+    c.tuning_job = c.jobs.start("tuning", "Controller tuning", run)
+    return c.tuning_job.as_dict()
+
+
+@router.get("/control/tuning")
+def tuning_reports(c: Core = Depends(core)) -> dict:
+    rows = c.db.query("SELECT * FROM calibrations WHERE kind='tuning' ORDER BY id DESC")
+    out = []
+    for r in rows:
+        rep = _report_row(r)
+        out.append({"id": rep["id"], "created": rep["created"], "length": rep["length"], "completed": rep["completed"],
+                    "applied": rep["applied"], "summary": summary(rep)})
+    return {"reports": out}
+
+
+def _tuning_report(c: Core, report_id: int) -> dict:
+    rows = c.db.query("SELECT * FROM calibrations WHERE kind='tuning' AND id=?", (report_id,))
+    if not rows:
+        raise fail(404, "not_found", "There is no such tuning report.")
+    return _report_row(rows[0])
+
+
+@router.get("/control/tuning/{report_id}")
+def tuning_report(report_id: RowId, c: Core = Depends(core)) -> dict:
+    return _tuning_report(c, report_id)
+
+
+@router.post("/control/tuning/{report_id}/apply", dependencies=ADMIN)
+async def apply_tuning(report_id: RowId, c: Core = Depends(core)) -> dict:
+    """Uses the report's recommendation: structure, Kp/Ki, gain table, model, the fan curve as the
+    feedforward table, tolerance and ramp. Returns the new controller settings."""
+    rep = _tuning_report(c, report_id)
+    if _tuning_running(c):
+        raise fail(409, "busy", "The controller tuning is running. Apply a report when it is done.")
+    if not rep.get("recommendation"):
+        raise fail(409, "no_recommendation", "This run was stopped before it measured enough for a recommendation.")
+    curve = [(u, v) for u, v in (rep["fan_curve"].get("up", []) + rep["fan_curve"].get("down", []))]
+    by_fan: dict[float, list[float]] = {}
+    for u, v in curve:
+        by_fan.setdefault(u, []).append(v)
+    try:
+        c.control.apply_tuning(rep["recommendation"], [(u, sum(vs) / len(vs)) for u, vs in sorted(by_fan.items())],
+                               rep["created"])
+    except ValueError as e:
+        raise fail(409, "cannot_apply", str(e)) from e
+    c.db.atomic([("UPDATE calibrations SET active=0 WHERE kind='tuning'", ()),
+                 ("UPDATE calibrations SET active=1 WHERE id=?", (report_id,))])
+    c.ui.event("controller.changed", c.control.settings_dict())
+    c.ui.event("tuning.changed", {"id": report_id})
     return c.control.settings_dict()
 
 
@@ -162,6 +277,8 @@ async def fan_measure(c: Core = Depends(core)) -> dict:
     each step is recorded. Nothing is changed until the result is saved (PUT /control/fan)."""
     if c.control.mode != "stopped" or c.sequences.active:
         raise fail(409, "tunnel_running", "Stop the fan first: the measurement starts from standstill.")
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
     if c.control.airspeed_now() is None:
         raise fail(409, "no_airspeed", "No current airspeed reading. Check that the Pitot node is online.")
 
@@ -178,6 +295,8 @@ class FanCurveBody(Body):
 
 @router.put("/control/fan", dependencies=ADMIN)
 async def put_fan_curve(body: FanCurveBody, c: Core = Depends(core)) -> dict:
+    if _tuning_running(c):
+        raise fail(409, "busy", "The controller tuning is running. Change the fan curve when it is done.")
     try:
         if body.points is None:
             c.control.reset_fan_curve()

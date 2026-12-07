@@ -8,6 +8,7 @@ import math
 import os
 import socket
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -155,6 +156,7 @@ class PwmSysfs:
 FF_TABLE = [(v, u) for u, v in FAN_MAP[1:18]]
 
 
+SETTLED_MS = 0.1  # m/s: a step has settled when its 1 s means 2 s apart differ by less than this
 SETTLE_TAU_S = 1.0  # filter time constant of the airspeed's rate of change
 SETTLED_DV = 0.1  # m/s²: below this the airspeed counts as no longer moving
 
@@ -165,6 +167,9 @@ def feedforward(v: float, table: list[tuple[float, float]]) -> float:
     if v >= table[-1][0]:
         return table[-1][1]
     return interp(table, v)
+
+
+STRUCTURES = ("pi", "smith")
 
 
 @dataclass
@@ -180,10 +185,76 @@ class ControllerSettings:
     operator_timeout_s: float = 60.0
     ff_table: list[tuple[float, float]] = field(default_factory=lambda: list(FF_TABLE))  # (m/s, %)
     ff_measured: int | None = None  # µs when the table was measured on the tunnel; None: the model's
+    # The controller tuning (D62): "pi", or "smith" (a Smith predictor with `model`). gain_table
+    # [[m/s, kp, ki], …], sorted: Kp and Ki at the setpoint, linear between the rows and flat beyond
+    # them; empty: kp and ki at all speeds. model {"points": [[m/s, gain m/s per %, dead time s,
+    # time constant s], …]}. tuned: `created` (µs) of the tuning report the settings came from.
+    structure: str = "pi"
+    gain_table: list[list[float]] = field(default_factory=list)
+    model: dict = field(default_factory=lambda: {"points": []})
+    tuned: int | None = None
+
+
+def _table_at(rows: list, v: float, col: int) -> float:
+    """Column `col` of a table sorted by its first column, linear in between, flat beyond the ends."""
+    if v <= rows[0][0]:
+        return float(rows[0][col])
+    for a, b in zip(rows, rows[1:], strict=False):
+        if v <= b[0]:
+            return float(a[col] + (b[col] - a[col]) * (v - a[0]) / (b[0] - a[0]))
+    return float(rows[-1][col])
+
+
+def gains_at(cfg: ControllerSettings, v: float) -> tuple[float, float]:
+    """Kp and Ki at the setpoint v: from the gain table, or kp and ki when it is empty."""
+    if not cfg.gain_table:
+        return cfg.kp, cfg.ki
+    return _table_at(cfg.gain_table, v, 1), _table_at(cfg.gain_table, v, 2)
+
+
+def check_tuning(structure: str, gain_table: list, model: dict) -> tuple[str, list[list[float]], dict]:
+    """The tuning settings as stored, or ValueError with what is wrong in plain words."""
+    if structure not in STRUCTURES:
+        raise ValueError("The controller structure is pi or smith.")
+    table = []
+    for row in gain_table:
+        if len(row) != 3:
+            raise ValueError("Each row of the gain table has an airspeed, Kp and Ki.")
+        v, kp, ki = (float(x) for x in row)
+        if not all(math.isfinite(x) for x in (v, kp, ki)):
+            raise ValueError("The gain table must hold numbers.")
+        if not (0 <= v <= 60 and 0 < kp <= 50 and 0 <= ki <= 20):
+            raise ValueError("In the gain table the airspeed must be 0–60 m/s, Kp more than 0 and at most 50, "
+                             "Ki 0–20.")
+        if table and v <= table[-1][0]:
+            raise ValueError("The gain table must be sorted by airspeed, each airspeed once.")
+        table.append([v, kp, ki])
+    if not isinstance(model, dict) or set(model) - {"points"}:
+        raise ValueError("The model has only points.")
+    points = []
+    for row in model.get("points") or []:
+        if len(row) != 4:
+            raise ValueError("Each point of the model has an airspeed, a gain, a dead time and a time constant.")
+        v, gain, dead, tau = (float(x) for x in row)
+        if not all(math.isfinite(x) for x in (v, gain, dead, tau)):
+            raise ValueError("The model must hold numbers.")
+        if not (0 <= v <= 60 and 0 < gain <= 10 and 0 <= dead <= 10 and 0 < tau <= 120):
+            raise ValueError("In the model the airspeed must be 0–60 m/s, the gain more than 0, the dead time "
+                             "0–10 s and the time constant more than 0 and at most 120 s.")
+        if points and v <= points[-1][0]:
+            raise ValueError("The model's points must be sorted by airspeed, each airspeed once.")
+        points.append([v, gain, dead, tau])
+    if structure == "smith" and not points:
+        raise ValueError("The Smith predictor needs a model of the tunnel. Run the controller tuning first.")
+    return structure, table, {"points": points}
+
+
+SMITH_MAX_DELAY_S = 10.0  # the longest dead time the predictor keeps outputs for
 
 
 class AirspeedController:
-    """PI + feedforward with conditional-integration anti-windup and setpoint ramp. Pure logic."""
+    """PI + feedforward with conditional-integration anti-windup and setpoint ramp, optionally with
+    gains scheduled by the setpoint and a Smith predictor (D62). Pure logic."""
 
     def __init__(self, cfg: ControllerSettings) -> None:
         self.cfg = cfg
@@ -194,6 +265,12 @@ class AirspeedController:
         self.state = "stopped"
         self.v_prev: float | None = None
         self.dv = 0.0  # filtered rate of change of the airspeed, m/s²
+        # Smith predictor: the model's airspeed without (vm) and with (vmd) its dead time, and the
+        # recent vm, as (time, vm), to read vmd from.
+        self.vm: float | None = None
+        self.vmd = 0.0
+        self.t = 0.0
+        self.vm_past: deque[tuple[float, float]] = deque()
 
     def reset(self, v_now: float, u_now: float) -> None:
         """Bumpless start: setpoint from the measured airspeed, integrator preloaded to the current output."""
@@ -202,19 +279,54 @@ class AirspeedController:
         self.integ = max(-60.0, min(60.0, u_now - ff))
         self.steady_for = self.limit_for = 0.0
         self.v_prev, self.dv = None, 0.0
+        self._model_start(v_now)
+
+    def _model_start(self, v: float) -> None:
+        self.vm, self.vmd, self.t = v, v, 0.0
+        self.vm_past = deque([(0.0, v)])
+
+    def _model_step(self, u: float, dt: float) -> None:
+        """The model airspeed follows the fan curve's airspeed for the output `u` applied over the
+        last dt, with the model's time constant; vmd is it delayed by the model's dead time."""
+        pts = self.cfg.model["points"]
+        assert self.vm is not None
+        target = interp([(uu, vv) for vv, uu in self.cfg.ff_table], u)
+        tau = max(1e-3, _table_at(pts, self.vm, 3))
+        self.vm += (target - self.vm) * min(1.0, dt / tau)
+        self.t += dt
+        past = self.vm_past
+        past.append((self.t, self.vm))
+        while len(past) > 2 and past[1][0] < self.t - SMITH_MAX_DELAY_S:
+            past.popleft()
+        due = self.t - _table_at(pts, self.vm, 2)
+        vmd = past[0][1]
+        for t, vm in reversed(past):
+            if t <= due:
+                vmd = vm
+                break
+        self.vmd = vmd
 
     def step(self, target: float, v: float, dt: float, u_prev: float) -> float:
         c = self.cfg
+        if c.structure == "smith" and c.model["points"]:
+            if self.vm is None:
+                self._model_start(v)  # switched to the Smith predictor while running
+            self._model_step(u_prev, dt)
+            assert self.vm is not None
+            y = v - self.vmd + self.vm  # the airspeed as it will be once the output has come round
+        else:
+            self.vm, y = None, v
         target = max(0.0, min(c.max_airspeed, target))
         d = target - self.sp
         stp = c.ramp * dt
         self.sp += d if abs(d) <= stp else (stp if d > 0 else -stp)
-        e = self.sp - v
+        kp, ki = gains_at(c, self.sp)
+        e = self.sp - y
         if self.v_prev is not None and dt > 0:
-            self.dv += ((v - self.v_prev) / dt - self.dv) * min(1.0, dt / SETTLE_TAU_S)
-        self.v_prev = v
+            self.dv += ((y - self.v_prev) / dt - self.dv) * min(1.0, dt / SETTLE_TAU_S)
+        self.v_prev = y
         ff = feedforward(self.sp, c.ff_table) if c.feedforward else 0.0
-        u_raw = ff + c.kp * e + self.integ
+        u_raw = ff + kp * e + self.integ
         at_limit = self.limit_for > 2.0
         # Integral separation: far from the target the feedforward and the P term do the work, and
         # integrating while the airspeed still catches up with a setpoint step would only wind up
@@ -230,8 +342,8 @@ class AirspeedController:
         else:
             e_i = 0.0
         if e_i and not ((u_raw >= 100 and e > 0) or (u_raw <= 0 and e < 0) or (at_limit and e > 0)):
-            self.integ = max(-60.0, min(60.0, self.integ + c.ki * e_i * dt))
-        u = max(0.0, min(100.0, ff + c.kp * e + self.integ))
+            self.integ = max(-60.0, min(60.0, self.integ + ki * e_i * dt))
+        u = max(0.0, min(100.0, ff + kp * e + self.integ))
         u = min(u, u_prev + c.slew_up * dt)
         self.limit_for = self.limit_for + dt if (u >= 95 and target - v > 0.3) else 0.0
         if self.limit_for > 2.0:
@@ -294,6 +406,7 @@ class ControlService:
                 setattr(cfg, k, [tuple(x) for x in v] if k == "ff_table" else v)
         self.cfg = cfg
         self.ctl = AirspeedController(cfg)
+        self.saved_cfg: ControllerSettings | None = None  # while trying other settings: the saved ones
         self.mode = "stopped"
         self.target = float(db.get_setting("last_target", 10.0))
         self.manual = float(db.get_setting("last_manual", 30.0))
@@ -322,10 +435,24 @@ class ControlService:
 
     # --- commands ---------------------------------------------------------------------
     def settings_dict(self) -> dict:
-        d = asdict(self.cfg)
+        d = asdict(self.saved_cfg or self.cfg)
         d.pop("ff_table")
         d.pop("ff_measured")
         return d
+
+    def try_settings(self, cfg: ControllerSettings | None) -> None:
+        """Control with `cfg` for a while without saving it (the tuning's verification, D62); None:
+        back to the saved settings. Only while the airspeed is not held: the controller starts
+        afresh with them."""
+        if self.mode == "airspeed":
+            raise ValueError("Switch to fan power first: the controller starts afresh with other settings.")
+        if cfg is None:
+            if self.saved_cfg is not None:
+                self.cfg, self.saved_cfg = self.saved_cfg, None
+        else:
+            self.saved_cfg = self.saved_cfg or self.cfg
+            self.cfg = cfg
+        self.ctl.cfg = self.cfg
 
     # --- the fan curve and the output linearisation (Calibration, "Fan") -------------------
     def fan_info(self) -> dict:
@@ -339,7 +466,14 @@ class ControlService:
                 "linearisation_changed": self.db.get_setting("pwm_linearisation_changed")}
 
     def set_fan_curve(self, points: list[tuple[float, float]]) -> None:
-        """Use a measured fan curve [(fan %, airspeed m/s)] for the feedforward. Points where the
+        """Use a measured fan curve [(fan %, airspeed m/s)] for the feedforward."""
+        self._not_trying()
+        self.cfg.ff_table, self.cfg.ff_measured = self._fan_table(points), now_us()
+        self._save_cfg("control.fan_curve", {"points": [list(p) for p in points]})
+
+    @staticmethod
+    def _fan_table(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        """The feedforward table [(m/s, fan %)] from a fan curve [(fan %, m/s)]. Points where the
         airspeed no longer rises (the tunnel saturates) are left out: the table must be rising."""
         us = [u for u, _ in points]
         if any(not (0.0 <= u <= 100.0) for u in us) or len(set(us)) != len(us):
@@ -352,10 +486,10 @@ class ControlService:
                 table.append((float(v), float(u)))
         if len(table) < 3:
             raise ValueError("The fan curve needs at least 3 points with rising airspeed")
-        self.cfg.ff_table, self.cfg.ff_measured = table, now_us()
-        self._save_cfg("control.fan_curve", {"points": [list(p) for p in points]})
+        return table
 
     def reset_fan_curve(self) -> None:
+        self._not_trying()
         self.cfg.ff_table, self.cfg.ff_measured = list(FF_TABLE), None
         self._save_cfg("control.fan_curve", {"reset": True})
 
@@ -383,18 +517,55 @@ class ControlService:
             self.fan.lin = table  # type: ignore[attr-defined]
         self._event("control.linearisation", {"table": table})
 
+    def _not_trying(self) -> None:
+        if self.saved_cfg is not None:
+            raise ValueError("The controller tuning is trying settings. Change them when it is done.")
+
     def _save_cfg(self, kind: str, data: dict) -> None:
         self.db.set_setting("controller", asdict(self.cfg))
         self._event(kind, data)
 
+    TUNED = ("kp", "ki", "structure", "gain_table", "model")  # what a tuning report sets
+
     def update_settings(self, values: dict) -> None:
+        """Changes the settings given; ValueError (nothing changed) when one is not possible. A
+        change by hand to what the tuning set ends `tuned`."""
+        self._not_trying()
+        c = self.cfg
+        structure, table, model = check_tuning(values.get("structure", c.structure), values.get("gain_table", c.gain_table),
+                                               values.get("model", c.model))
+        before = {k: getattr(c, k) for k in self.TUNED}
         for k, v in values.items():
             if k in ("kp", "ki", "ramp", "max_airspeed", "tolerance", "slew_up", "operator_timeout_s", "integ_band"):
-                setattr(self.cfg, k, float(v))
+                setattr(c, k, float(v))
             elif k == "feedforward":
-                self.cfg.feedforward = bool(v)
-        self.db.set_setting("controller", asdict(self.cfg))
+                c.feedforward = bool(v)
+        c.structure, c.gain_table, c.model = structure, table, model
+        if any(getattr(c, k) != before[k] for k in self.TUNED):
+            c.tuned = None
+        self.db.set_setting("controller", asdict(c))
         self.db.event("control.settings", values)
+
+    def apply_tuning(self, rec: dict, fan_curve: list[tuple[float, float]] | None, created: int) -> None:
+        """The recommendation of a tuning report (D62): structure, gains, model, tolerance, ramp,
+        and the fan curve it measured as the feedforward table. Not while the airspeed is held: the
+        output would jump."""
+        if self.mode == "airspeed":
+            raise ValueError("Stop the fan or switch to fan power first: the new settings change the output at once.")
+        self._not_trying()
+        structure = "smith" if rec["structure"] == "smith" else "pi"
+        table = (rec.get("gain_table") or []) if rec["structure"] != "pi" else []
+        structure, table, model = check_tuning(structure, table, rec.get("model") or {"points": []})
+        ff = None
+        if fan_curve:
+            ff = self._fan_table(fan_curve)
+        c = self.cfg
+        c.kp, c.ki = float(rec["kp"]), float(rec["ki"])
+        c.structure, c.gain_table, c.model, c.tuned = structure, table, model, created
+        c.tolerance, c.ramp = float(rec["tolerance"]), float(rec["ramp"])
+        if ff:
+            c.ff_table, c.ff_measured = ff, created
+        self._save_cfg("control.tuning_applied", {"report": created, "structure": rec["structure"]})
 
     def _to_ms(self) -> float | None:
         """The factor from the chosen airspeed channel's unit to m/s (it may be in km/h, D60);
@@ -641,6 +812,12 @@ class MeasurementStopped(RuntimeError):
     pass
 
 
+def is_settled(values: list[float], n: int) -> bool:
+    """The airspeed has settled: the means of the last n readings (1 s) and of the n readings 2 s
+    before them differ by less than SETTLED_MS."""
+    return len(values) >= 3 * n and abs(sum(values[-n:]) / n - sum(values[-3 * n:-2 * n]) / n) < SETTLED_MS
+
+
 async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] = FAN_STEPS, min_wait: float = 6.0,
                       max_wait: float = 40.0, average: float = 3.0, poll: float = 0.25) -> list[tuple[float, float]]:
     """Step the fan power and record the settled airspeed at each step: the fan curve
@@ -679,11 +856,8 @@ async def measure_fan(ctl: ControlService, report: Any, steps: tuple[int, ...] =
                 if v is None:
                     raise MeasurementStopped("The airspeed reading was lost.")
                 history.append(v)
-                if t >= min_wait and len(history) >= 3 * n:
-                    now_mean = sum(history[-n:]) / n
-                    before = sum(history[-3 * n:-2 * n]) / n
-                    if abs(now_mean - before) < 0.1:
-                        break
+                if t >= min_wait and is_settled(history, n):
+                    break
                 if t >= max_wait:
                     break
             values = []
