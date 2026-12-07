@@ -36,6 +36,7 @@ TAU_C = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0)  # closed-loop time constants tried, × 
 TI_LONGER = (1.0, 2.0, 4.0)
 ROBUST_OVERSHOOT, GOOD_OVERSHOOT = 15.0, 5.0  # %
 SMITH_BETTER = 0.85  # the Smith predictor wins only with an IAE this much lower than PI per speed
+RAMP_SHARE = 0.8  # the ramp recommended: this share of the slower of the drive's acceleration and deceleration
 SCHEDULED_BETTER = 0.99  # gains per speed win only with an IAE this much lower than one PI
 SIM_DT = 0.1
 
@@ -637,9 +638,9 @@ def recommend(ops: list[dict], model: TunnelModel, current: ControllerSettings, 
                  f"the dead time" + (f" and an integral time {chosen['ti_longer']:g} × the SIMC rule's"
                                      if chosen["ti_longer"] != 1 else "") + ".")
     if ramp < current.ramp:
-        notes.append(f"The proposed ramp ({ramp:g} m/s per s) is slower than the current one ({current.ramp:g}): half "
-                     "of what the drive can do, so the airspeed does not fall behind the target. A change of target "
-                     "takes longer, which is most of the larger error over the test sequence.")
+        notes.append(f"The proposed ramp ({ramp:g} m/s per s) is slower than the current one ({current.ramp:g}): the "
+                     "drive cannot speed the air up or slow it down faster, so with a faster ramp the airspeed falls "
+                     "behind the target and then overshoots. A change of target takes a little longer.")
     rec["notes"] = notes
 
     def entry(name: str, structure: str, cfg: ControllerSettings, result: dict) -> dict:
@@ -748,7 +749,7 @@ def analyse(data: TuningData, current: ControllerSettings, completed: bool) -> t
     noise = max([s["v_std"] for s in steady if s["v_std"] is not None], default=0.05)
     accel = [s["max_accel"] for s in large if s["max_accel"]]
     decel = [s["max_decel"] for s in large if s["max_decel"]]
-    ramp = 0.5 * min(min(accel), min(decel)) if accel and decel else None
+    ramp = RAMP_SHARE * min(min(accel), min(decel)) if accel and decel else None
     count = 2 if data.length == "thorough" else 1
     rec, comparison, plan = recommend(ops, model, current, noise, ramp, data.v_range, count)
     rec["notes"] = _notes(ops, fan_curve, completed) + rec["notes"]

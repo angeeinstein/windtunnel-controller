@@ -2,13 +2,14 @@
 
 The tuning program finds out how the tunnel responds to the fan, and from that the controller
 settings. It runs once on site: 20 minutes to about 1 h 40 min, test section empty. It replaces
-measuring the fan curve and tuning Kp/Ki by hand. This file is the contract between the backend
+measuring the fan curve and tuning Kp/Ki by hand: the fan curve the feedforward uses now comes
+only from an applied tuning report. This file is the contract between the backend
 (`backend/windtunnel/tuning.py`, `control.py`, `api.py`) and the screens
 (`frontend/src/views/Calibration.tsx` and the tuning views).
 
 ## 1. What it measures, in this order
 
-Everything runs in fan power mode, the way `measure_fan` does today. The run ends at once on STOP,
+Everything runs in fan power mode. The run ends at once on STOP,
 another mode, a hand-set value, a lost airspeed, no airflow, or an alarm, and the fan is stopped at
 the end. A stopped run keeps what it has measured: it is analysed as far as possible and marked
 `completed: false`.
@@ -126,9 +127,11 @@ response on it gives `model_check` (`rmse`, `r2`; r² around each level's own me
    target steps in m/s · s; on the tunnel (verification) all three on the 1 s mean.
 5. Also recommended:
    - `tolerance` = max(0.1, 2 × the largest `v_std`), rounded to 0.05;
-   - `ramp` = 0.5 × the smallest of `max_accel` and `max_decel`, between 0.5 and 5 m/s per s
-     (the current ramp without large steps). A ramp slower than the current one makes the
-     proposed settings' IAE larger than the current ones'; a note says so.
+   - `ramp` = 0.8 × the smaller of `max_accel` and `max_decel`, between 0.5 and 5 m/s per s,
+     rounded to 0.1 (the current ramp without large steps). Each candidate is simulated with
+     this ramp, the current settings with the current one. When the proposed ramp is slower than
+     the current one, a note says why: the drive cannot change the airspeed faster, so with a
+     faster ramp the airspeed falls behind the target and then overshoots.
 6. `comparison` lists the current settings and the best candidate of each structure, with their
    simulated series. `settings` holds `kp`, `ki` and, for gains per speed, `gain_table`.
 
@@ -151,6 +154,9 @@ response on it gives `model_check` (`rmse`, `r2`; r² around each level's own me
 The PI then works on `v_meas − vmd + vm` instead of `v_meas`. On a bumpless start the model starts
 at the measured airspeed. The integral separation, anti-windup and slew limit apply as before;
 the rate of change that tells whether the airspeed has settled is that of `v_meas − vmd + vm`.
+The model has one dead time and time constant per speed, the average of up and down, although
+the airspeed falls more slowly than it rises; separate up and down time constants are a possible
+later step if the real tunnel shows a large difference.
 
 The ramp, feedforward, watchdogs and safety stops are unchanged.
 
