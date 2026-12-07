@@ -30,8 +30,11 @@ const PIN_WHY = 'Controller tuning needs the admin PIN.';
 /** An airspeed in the selected unit, e.g. "10.8 km/h". */
 const speed = (v: number | null | undefined, dig = 1) => (v === null || v === undefined ? '—' : `${fmt(vconv(v), dig)} ${vunit()}`);
 const speeds = (a: ArrayLike<number | null>) => Array.from(a, (v) => (v === null ? null : vconv(v)));
-const range = (r: [number, number] | null | undefined, dig: number, unit: string) =>
-  r ? `${fmt(Math.min(r[0], r[1]), dig)}–${fmt(Math.max(r[0], r[1]), dig)} ${unit}` : '—';
+const range = (r: [number, number] | null | undefined, dig: number, unit: string) => {
+  if (!r) return '—';
+  const [a, b] = [fmt(Math.min(r[0], r[1]), dig), fmt(Math.max(r[0], r[1]), dig)];
+  return a === b ? `${a} ${unit}` : `${a}–${b} ${unit}`;
+};
 /** Seconds from the first sample, so each plot starts at 0. */
 const rel = (t: number[]) => t.map((x) => x - (t[0] ?? 0));
 
@@ -382,7 +385,7 @@ export function TuningPanel({ ctl }: { ctl: ControllerSettings | null }) {
       </div>
       <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-        Measures how the tunnel responds to the fan (10 minutes to 2 hours, test section empty) and recommends controller settings, which you can
+        Measures how the tunnel responds to the fan (20 minutes to about 1 h 40 min, test section empty) and recommends controller settings, which you can
         apply. It also measures the fan curve.
       </p>
       {running && job ? (
@@ -493,18 +496,20 @@ function ReportDialog({ close, id }: { close: Close; id: number }) {
         }, PIN_WHY),
     );
   };
-  const applyButton = r?.recommendation ? (
-    inUse ? (
-      <span className="pill ok">
-        <Icon name="check" /> In use
-      </span>
-    ) : (
-      <button className="btn pri" onClick={apply}>
-        <Icon name="lock" />
-        Apply the recommendation
-      </button>
-    )
-  ) : null;
+  // the footer's is short, so it stays on one line with Close on a phone
+  const applyButton = (label: string) =>
+    r?.recommendation ? (
+      inUse ? (
+        <span className="pill ok">
+          <Icon name="check" /> In use
+        </span>
+      ) : (
+        <button className="btn pri" onClick={apply}>
+          <Icon name="lock" />
+          {label}
+        </button>
+      )
+    ) : null;
   const shown = r ? SECTIONS.filter(([k]) => k !== 'model' || r.model_check) : [];
   return (
     <Modal
@@ -516,7 +521,7 @@ function ReportDialog({ close, id }: { close: Close; id: number }) {
           <button className="btn" onClick={close}>
             Close
           </button>
-          {applyButton}
+          {applyButton('Apply')}
         </>
       }
     >
@@ -532,7 +537,7 @@ function ReportDialog({ close, id }: { close: Close; id: number }) {
             ))}
           </nav>
           <SummarySection r={r} />
-          <RecommendationSection r={r} ctl={ctl} applyButton={applyButton} />
+          <RecommendationSection r={r} ctl={ctl} applyButton={applyButton('Apply the recommendation')} />
           <CompareSection r={r} />
           <ResponseSection r={r} />
           <StepsSection r={r} />
@@ -684,7 +689,7 @@ function RecommendationSection({ r, ctl, applyButton }: { r: TuningReport; ctl: 
               ['Kp', 'How much the fan power changes at once per m/s of difference from the target.'],
               ['Ki', 'How quickly the remaining difference is worked off, per second.'],
               ['Steady within', 'Twice the airspeed’s normal fluctuation: within this the airspeed counts as steady.'],
-              ['Setpoint ramp', 'How fast a new target is approached: half of what the drive could do.'],
+              ['Setpoint ramp', 'How fast a new target is approached: a little slower than the drive can speed the air up and slow it down, so the airspeed keeps up with the target.'],
             ]}
           />
         </div>
