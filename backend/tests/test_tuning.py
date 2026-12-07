@@ -8,6 +8,7 @@ import math
 import random
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -520,6 +521,11 @@ def test_reports_are_listed_shown_and_applied(client, quick_report):
                        (now_us(), json.dumps(bad)))
     r = client.post(f"/api/control/tuning/{cur.lastrowid}/apply")
     assert r.status_code == 409 and r.json()["error"]["code"] == "cannot_apply" and "tolerance" in r.json()["error"]["message"]
+    # while a tuning runs (also while it works out a stopped run's report), the correction stays
+    c.tuning_job = SimpleNamespace(state="running")
+    r = client.put("/api/control/linearisation", json={"points": [[20, 2.1], [80, 8.0]]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "busy"
+    c.tuning_job = None
     assert client.put("/api/control/linearisation", json={"points": [[20, 2.1], [80, 8.0]]}).status_code == 200
     r = client.post(url)
     assert r.status_code == 409 and r.json()["error"]["code"] == "fan_curve_outdated"

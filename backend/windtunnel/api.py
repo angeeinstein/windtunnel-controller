@@ -289,6 +289,8 @@ class LinearisationBody(Body):
 
 @router.put("/control/linearisation", dependencies=ADMIN)
 async def put_linearisation(body: LinearisationBody, c: Core = Depends(core)) -> dict:
+    if _tuning_running(c):  # its fan curve is measured in % of the output as corrected now
+        raise fail(409, "busy", "The controller tuning is running. Change the output correction when it is done.")
     if body.points and any(not (0 < u <= 100 and 0 <= v <= 10.5) for u, v in body.points):
         raise fail(400, "invalid_points", "Fan power must be 1–100 % and the voltage 0–10.5 V.")
     try:
