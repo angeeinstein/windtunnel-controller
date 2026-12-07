@@ -339,3 +339,52 @@ def test_fan_power_mode_runs_without_an_airspeed_sensor(tmp_path):
     for _ in range(int(60 / 0.05)):
         c.tick(0.05)
     assert c.mode == "manual" and c.output == 60.0 and c.alarm is None
+
+
+def test_changing_the_settings_while_holding_an_airspeed_is_bumpless(tmp_path):
+    """Mid-ramp, a change of structure (Smith predictor ↔ PI), gain table, Kp or feedforward must
+    not make the output jump: the integrator takes up the difference."""
+    from windtunnel.clock import now_us
+
+    core = _core(tmp_path)
+    c, plant = core.control, core.plant
+    c.ui_clients = 1
+    model = {"points": [[5.0, 0.27, 1.6, 3.0], [15.0, 0.27, 1.3, 2.5]]}
+    # no slew limit, which would hide a jump up
+    c.update_settings({"structure": "smith", "model": model, "gain_table": [[5, 4.0, 1.0], [15, 2.5, 0.8]], "slew_up": 1000})
+
+    def tick() -> float:
+        plant.step(0.05)
+        core.store.add("airspeed", [(now_us(), plant.airspeed(), 0)])
+        c.tick(0.05)
+        return c.output
+
+    core.store.add("airspeed", [(now_us(), 0.0, 0)])
+    c.target = 6.0
+    c.start("airspeed")
+    for _ in range(600):
+        tick()
+    c.set_target(14.0)  # ramps at 2 m/s per s
+    for _ in range(30):
+        tick()
+    for change in ({"structure": "pi"}, {"gain_table": [[5, 6.0, 1.5], [15, 5.0, 1.2]]}, {"gain_table": [], "kp": 8.0},
+                   {"structure": "smith"}, {"feedforward": False}):
+        u0 = c.output
+        c.update_settings(change)
+        u1 = tick()
+        # while ramping one tick changes the output by about 0.5 %; without the bumpless change
+        # these jumped by 4 to 60 %
+        assert abs(u1 - u0) < 1.0, (change, u1 - u0)
+        for _ in range(10):
+            tick()
+    assert c.mode == "airspeed"
+    # without an airspeed reading for a moment the fan holds its power, and the Smith predictor's
+    # model goes on with it, so nothing jumps when the reading is back
+    c.update_settings({"feedforward": True})
+    for _ in range(20):
+        tick()
+    vm = c.ctl.vm
+    for _ in range(10):
+        core.store.add("airspeed", [(now_us(), None, 0)])
+        c.tick(0.05)
+    assert c.mode == "airspeed" and c.ctl.state == "signal_lost" and c.ctl.vm != vm

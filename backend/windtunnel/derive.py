@@ -440,6 +440,8 @@ class Deriver:
 
     # The fan controller holds an airspeed (set by the app): what it is made from cannot change then.
     holding_airspeed: Any = staticmethod(lambda: False)
+    # Shows a warning (code, message) or ends it (code, None); set by the app (ControlService.warn).
+    warn: Any = staticmethod(lambda code, message: None)
 
     def _made_from(self, key: str, seen: set[str] | None = None) -> set[str]:
         """Every channel `key` is made from, itself included."""
@@ -578,9 +580,14 @@ class Deriver:
 
     def air_temp(self) -> float:
         """The air temperature in °C the air density uses: from its sensor while that reports a
-        fresh, plausible value, else the typed-in one."""
+        fresh, plausible value, else the typed-in one. Standing in for a chosen sensor is warned
+        about (the airspeed may step a little), until the sensor is back."""
         t = self.measured("temp")
-        return t if t is not None else float(self.constants["t_air"])
+        typed = float(self.constants["t_air"])
+        self.warn("air_temp_typed_in", None if t is not None or not self.sources.get("temp") else
+                  f"The air temperature sensor gives no fresh, plausible value: the air density uses the typed-in "
+                  f"{typed:g} °C until it is back. Check the sensor.")
+        return t if t is not None else typed
 
     TYPED_IN = {"t_air": "temp", "p_amb": "pressure"}  # typed-in constants and the source they stand in for
 

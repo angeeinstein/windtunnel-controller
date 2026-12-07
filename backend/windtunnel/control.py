@@ -33,6 +33,14 @@ def _finite(value: Any) -> float:
         raise ValueError("The value must be a finite number")
     return v
 
+
+def _number(value: Any) -> float:
+    """A number from stored data; NaN when it is none."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return math.nan
+
 class FanOutput(Protocol):
     simulated: bool
     ok: bool  # the output can be written (a PWM channel was found and the last write worked)
@@ -170,6 +178,8 @@ def feedforward(v: float, table: list[tuple[float, float]]) -> float:
 
 
 STRUCTURES = ("pi", "smith")
+# The highest values the settings accept (the settings endpoint, and a tuning report applied).
+KP_MAX, KI_MAX, RAMP_MAX, TOLERANCE_MAX = 50.0, 20.0, 20.0, 5.0
 
 
 @dataclass
@@ -223,9 +233,9 @@ def check_tuning(structure: str, gain_table: list, model: dict) -> tuple[str, li
         v, kp, ki = (float(x) for x in row)
         if not all(math.isfinite(x) for x in (v, kp, ki)):
             raise ValueError("The gain table must hold numbers.")
-        if not (0 <= v <= 60 and 0 < kp <= 50 and 0 <= ki <= 20):
-            raise ValueError("In the gain table the airspeed must be 0–60 m/s, Kp more than 0 and at most 50, "
-                             "Ki 0–20.")
+        if not (0 <= v <= 60 and 0 < kp <= KP_MAX and 0 <= ki <= KI_MAX):
+            raise ValueError(f"In the gain table the airspeed must be 0–60 m/s, Kp more than 0 and at most {KP_MAX:g}, "
+                             f"Ki 0–{KI_MAX:g}.")
         if table and v <= table[-1][0]:
             raise ValueError("The gain table must be sorted by airspeed, each airspeed once.")
         table.append([v, kp, ki])
@@ -307,16 +317,41 @@ class AirspeedController:
                 break
         self.vmd = vmd
 
+    def _smith(self) -> bool:
+        return self.cfg.structure == "smith" and bool(self.cfg.model["points"])
+
+    def _seen(self, v: float) -> float:
+        """The airspeed the PI works on: with the Smith predictor, as it will be once the output has
+        come round (the model started at v when it just was switched on)."""
+        if not self._smith():
+            self.vm = None
+            return v
+        if self.vm is None:
+            self._model_start(v)
+        return v - self.vmd + self.vm  # type: ignore[operator]
+
+    def retune(self, v: float, u: float) -> None:
+        """After the settings changed while running: the integrator preloaded so that the output
+        stays u (a bumpless change of the parameters, the structure or the feedforward)."""
+        y = self._seen(v)
+        kp, _ = gains_at(self.cfg, self.sp)
+        ff = feedforward(self.sp, self.cfg.ff_table) if self.cfg.feedforward else 0.0
+        self.integ = max(-60.0, min(60.0, u - ff - kp * (self.sp - y)))
+        self.v_prev = y  # the rate of change goes on from the airspeed the PI now sees
+
+    def coast(self, u: float, dt: float) -> None:
+        """No airspeed reading while the output holds u: the Smith predictor's model goes on, so
+        there is no jump when the reading is back."""
+        if self._smith() and self.vm is not None:
+            self._model_step(u, dt)
+
     def step(self, target: float, v: float, dt: float, u_prev: float) -> float:
         c = self.cfg
-        if c.structure == "smith" and c.model["points"]:
+        if self._smith():
             if self.vm is None:
                 self._model_start(v)  # switched to the Smith predictor while running
             self._model_step(u_prev, dt)
-            assert self.vm is not None
-            y = v - self.vmd + self.vm  # the airspeed as it will be once the output has come round
-        else:
-            self.vm, y = None, v
+        y = self._seen(v)
         target = max(0.0, min(c.max_airspeed, target))
         d = target - self.sp
         stp = c.ramp * dt
@@ -520,7 +555,8 @@ class ControlService:
 
     def update_settings(self, values: dict) -> None:
         """Changes the settings given; ValueError (nothing changed) when one is not possible. A
-        change by hand to what the tuning set ends `tuned`."""
+        change by hand to what the tuning set ends `tuned`. While the airspeed is held the change
+        is bumpless: the output goes on from where it was."""
         self._not_trying()
         c = self.cfg
         structure, table, model = check_tuning(values.get("structure", c.structure), values.get("gain_table", c.gain_table),
@@ -534,6 +570,9 @@ class ControlService:
         c.structure, c.gain_table, c.model = structure, table, model
         if any(getattr(c, k) != before[k] for k in self.TUNED):
             c.tuned = None
+        if self.mode == "airspeed":
+            v = self.airspeed_now()
+            self.ctl.retune(self.ctl.sp if v is None else v, self.output)
         self.db.set_setting("controller", asdict(c))
         self.db.event("control.settings", values)
 
@@ -547,13 +586,20 @@ class ControlService:
         structure = "smith" if rec["structure"] == "smith" else "pi"
         table = (rec.get("gain_table") or []) if rec["structure"] != "pi" else []
         structure, table, model = check_tuning(structure, table, rec.get("model") or {"points": []})
+        values = {k: _number(rec.get(k)) for k in ("kp", "ki", "tolerance", "ramp")}  # as the settings endpoint checks
+        if not (all(math.isfinite(x) for x in values.values()) and 0 <= values["kp"] <= KP_MAX
+                and 0 <= values["ki"] <= KI_MAX and 0 < values["tolerance"] <= TOLERANCE_MAX
+                and 0 < values["ramp"] <= RAMP_MAX):
+            raise ValueError(f"The report's settings are outside what the controller accepts (Kp 0–{KP_MAX:g}, Ki "
+                             f"0–{KI_MAX:g}, tolerance up to {TOLERANCE_MAX:g} m/s, ramp up to {RAMP_MAX:g} m/s per s). "
+                             "Run the tuning again.")
         ff = None
         if fan_curve:
             ff = self._fan_table(fan_curve)
         c = self.cfg
-        c.kp, c.ki = float(rec["kp"]), float(rec["ki"])
+        c.kp, c.ki = values["kp"], values["ki"]
         c.structure, c.gain_table, c.model, c.tuned = structure, table, model, created
-        c.tolerance, c.ramp = float(rec["tolerance"]), float(rec["ramp"])
+        c.tolerance, c.ramp = values["tolerance"], values["ramp"]
         if ff:
             c.ff_table, c.ff_measured = ff, created
         self._save_cfg("control.tuning_applied", {"report": created, "structure": rec["structure"]})
@@ -640,6 +686,15 @@ class ControlService:
         except Exception:  # noqa: BLE001
             log.exception("alarm broadcast failed")
 
+    def warn(self, code: str, message: str | None) -> None:
+        """A warning from elsewhere (e.g. the air temperature, derive.py), shown like the alarms; it
+        never replaces another alarm. None: its cause has ended, the warning goes."""
+        if message is None:
+            if self.alarm and self.alarm.get("code") == code:
+                self.alarm = None
+        elif self.alarm is None:
+            self.raise_alarm(code, message)
+
     def _event(self, kind: str, data: dict) -> None:
         """Log an event; never fails, so the safety paths (stop, alarms) always run to the end
         (e.g. with a full disk)."""
@@ -671,6 +726,7 @@ class ControlService:
                 # signal stays away does it stop, and then it stays stopped.
                 self.lost_for += dt
                 self.ctl.state = "signal_lost"
+                self.ctl.coast(self.output, dt)
                 if self.alarm is None or self.alarm.get("code") != "airspeed_lost":
                     self.raise_alarm("airspeed_lost", f"Airspeed signal lost: the fan holds its power for up to "
                                      f"{SIGNAL_GRACE_S:.0f} s. Check the Pitot node.")

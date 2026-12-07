@@ -108,6 +108,7 @@ class Core:
         self.control = ControlService(self.store, self.db, fan, self.ui.event,
                                       airspeed_key=lambda: self.deriver.roles["airspeed"] or "airspeed")
         self.deriver.holding_airspeed = lambda: self.control.mode == "airspeed"
+        self.deriver.warn = self.control.warn
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).
         self.runs = RunService(self.db, self.deriver.run_constants)
         self.library = ModelLibrary(self.db)

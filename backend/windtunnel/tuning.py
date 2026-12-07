@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import bisect
 import cmath
+import logging
 import math
 import random
 from collections.abc import Awaitable, Callable
@@ -21,8 +22,18 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .clock import monotonic
-from .control import AirspeedController, ControllerSettings, MeasurementStopped, is_settled
+from .control import (
+    KI_MAX,
+    KP_MAX,
+    TOLERANCE_MAX,
+    AirspeedController,
+    ControllerSettings,
+    MeasurementStopped,
+    is_settled,
+)
 from .sim.plant import interp
+
+log = logging.getLogger("windtunnel.tuning")
 
 MAX_POINTS = 300  # series in the report are thinned to at most this many points
 STEP_FAN = 5.0  # % of the small steps around each level
@@ -39,6 +50,11 @@ SMITH_BETTER = 0.85  # the Smith predictor wins only with an IAE this much lower
 RAMP_SHARE = 0.8  # the ramp recommended: this share of the slower of the drive's acceleration and deceleration
 SCHEDULED_BETTER = 0.99  # gains per speed win only with an IAE this much lower than one PI
 SIM_DT = 0.1
+MIN_CURVE_POINTS = 8  # the fan curve has at least this many powers: finer steps when the fan allowed is low
+MIN_MAX_FAN = 30.0  # % allowed at the least: below it the airspeed changes too little for a tuning
+MAX_FAN_TOO_LOW = (f"The fan power allowed is too low for a tuning: allow at least {MIN_MAX_FAN:g} %. Below that "
+                   "the airspeed changes too little to measure how the tunnel responds.")
+TRIAL_SAFE = 0.5  # a trial stopped for overshoot goes on at the fan power for this share of the usable range
 
 
 # ---------------------------------------------------------------- small helpers
@@ -423,10 +439,30 @@ def model_check(model: TunnelModel, prbs: list[dict]) -> dict | None:
 # ---------------------------------------------------------------- recommendation
 def simc(gain: float, tau: float, dead: float, tau_c: float, ti_longer: float = 1.0) -> tuple[float, float]:
     """SIMC PI settings: Kc = T / (K · (τc + L)), Ti = min(T, 4 (τc + L)) (× ti_longer), Ki = Kc /
-    Ti; within the limits the settings accept (Kp 50, Ki 20)."""
+    Ti. Not limited: see `limited`."""
     kc = tau / (gain * (tau_c + dead))
     ti = min(tau, 4 * (tau_c + dead)) * ti_longer
-    return min(50.0, kc), min(20.0, kc / ti)
+    return kc, kc / ti
+
+
+KP_MIN = 0.001  # Kp in a gain table must be more than 0
+
+
+def limited(kp: float, ki: float) -> tuple[float, float, bool]:
+    """Kp and Ki within what the controller settings accept (Kp 0.001–50, Ki 0–20), and whether
+    one of them had to be limited."""
+    kp2, ki2 = max(KP_MIN, min(KP_MAX, kp)), max(0.0, min(KI_MAX, ki))
+    return kp2, ki2, (kp2, ki2) != (kp, ki)
+
+
+def _gain_table(rows: list[tuple[float, float, float]]) -> tuple[list[list[float | None]], bool]:
+    """A gain table [[m/s, kp, ki], …] from the rule's rows, limited; and whether one was."""
+    out, hit = [], False
+    for v, kp, ki in rows:
+        kp, ki, h = limited(kp, ki)
+        out.append([_r(v, 2), _r(kp, 3), _r(ki, 3)])
+        hit = hit or h
+    return out, hit
 
 
 SEQUENCES = ((0.3, 0.7, 0.45, 0.85, 0.2), (0.55, 0.25, 0.75, 0.4, 0.9))
@@ -552,7 +588,8 @@ def recommend(ops: list[dict], model: TunnelModel, current: ControllerSettings, 
     also with the dead time and gain 30 % longer and shorter, higher and lower. Returns the
     recommendation, the comparison and the reference sequence used ({seq, end, hold, band})."""
     params = [_point_params(p) for p in ops if p["up"] or p["down"]]
-    tolerance = max(0.1, round(2 * noise / 0.05) * 0.05)
+    tolerance_wanted = max(0.1, round(2 * noise / 0.05) * 0.05)
+    tolerance = min(TOLERANCE_MAX, tolerance_wanted)
     ramp = round(max(0.5, min(5.0, ramp)), 1) if ramp else current.ramp
     worst = max(dead + tau for _, dead, tau, *_ in params)
     hold = max(20.0, min(60.0, 8 * worst))
@@ -577,21 +614,24 @@ def recommend(ops: list[dict], model: TunnelModel, current: ControllerSettings, 
 
     candidates: list[dict] = []
     for f, longer in ((f, m) for f in TAU_C for m in TI_LONGER):
-        per = []
+        pi_rows, smith_rows = [], []  # [(m/s, kp, ki)] by the rule, not yet limited
         for k, dead, tau, _, _, _, v in params:
             tau_c = f * max(dead, 0.2)
-            kp, ki = simc(k, tau, dead, tau_c, longer)
-            kps, kis = simc(k, tau, 0.0, tau_c, longer)  # the Smith predictor takes the dead time out of the loop
-            per.append((v, kp, ki, kps, kis))
-        recs = [("pi", min(p[1] for p in per), min(p[2] for p in per), [])]
-        if len(per) > 1:
-            table = [[_r(v, 2), _r(kp, 3), _r(ki, 3)] for v, kp, ki, _, _ in per]
-            recs.append(("pi_scheduled", _median([p[1] for p in per]), _median([p[2] for p in per]), table))
-        table = [[_r(v, 2), _r(kp, 3), _r(ki, 3)] for v, _, _, kp, ki in per]
-        recs.append(("smith", _median([p[3] for p in per]), _median([p[4] for p in per]), table))
-        for structure, kp, ki, table in recs:
+            pi_rows.append((v, *simc(k, tau, dead, tau_c, longer)))
+            smith_rows.append((v, *simc(k, tau, 0.0, tau_c, longer)))  # the predictor takes the dead time out of the loop
+
+        # (structure, kp, ki, gain table, whether a Kp or Ki had to be limited)
+        kp, ki, hit = limited(min(r[1] for r in pi_rows), min(r[2] for r in pi_rows))
+        recs = [("pi", kp, ki, [], hit)]
+        for structure, rows in (("pi_scheduled", pi_rows), ("smith", smith_rows)):
+            if structure == "pi_scheduled" and len(rows) < 2:
+                continue
+            table, hit = _gain_table(rows)
+            kp, ki, _ = limited(_median([r[1] for r in rows]), _median([r[2] for r in rows]))
+            recs.append((structure, kp, ki, table, hit))
+        for structure, kp, ki, table, hit in recs:
             rec = {"structure": structure, "kp": _r(kp, 3), "ki": _r(ki, 3), "gain_table": table, "model": model_points,
-                   "tolerance": round(tolerance, 2), "ramp": ramp, "tau_c": f, "ti_longer": longer}
+                   "tolerance": round(tolerance, 2), "ramp": ramp, "tau_c": f, "ti_longer": longer, "limited": hit}
             cfg = settings_from(rec, current, ff)
             nominal = evaluate(cfg, check_robust=True)
             candidates.append({**rec, **nominal})
@@ -637,6 +677,12 @@ def recommend(ops: list[dict], model: TunnelModel, current: ControllerSettings, 
     notes.append(f"{STRUCTURE_NAMES[chosen['structure']]}, set for a closed-loop time constant of {chosen['tau_c']:g} × "
                  f"the dead time" + (f" and an integral time {chosen['ti_longer']:g} × the SIMC rule's"
                                      if chosen["ti_longer"] != 1 else "") + ".")
+    if chosen["limited"]:
+        notes.append(f"The rule gave a Kp or Ki above what the controller accepts (Kp up to {KP_MAX:g}, Ki up to "
+                     f"{KI_MAX:g}): they were limited to it. The tunnel reacts little to the fan here.")
+    if tolerance < tolerance_wanted:
+        notes.append(f"The airspeed fluctuates so much that the tolerance would be {tolerance_wanted:g} m/s; it was "
+                     f"limited to {TOLERANCE_MAX:g} m/s, the most the controller accepts.")
     if ramp < current.ramp:
         notes.append(f"The proposed ramp ({ramp:g} m/s per s) is slower than the current one ({current.ramp:g}): the "
                      "drive cannot speed the air up or slow it down faster, so with a faster ramp the airspeed falls "
@@ -653,13 +699,14 @@ def recommend(ops: list[dict], model: TunnelModel, current: ControllerSettings, 
                 "settle_s": result["settle_s"], "iae": result["iae"], "robust": result["robust"],
                 "t": t, "target": target, "v": v, "fan": fan}
 
-    comparison = [entry("Current settings", _structure_of(current), current, evaluate(current, True))]
+    # The recommended candidate itself stands for its structure (in the fallbacks it need not be
+    # the structure's best), so the comparison always shows it, marked.
+    per_structure[chosen["structure"]] = chosen
+    comparison = [{**entry("Current settings", _structure_of(current), current, evaluate(current, True)), "chosen": False}]
     for s, c in per_structure.items():
         if c is not None:
             cfg = settings_from(c, current, ff)
-            comparison.append(entry(STRUCTURE_NAMES[s], s, cfg, c))
-    for e in comparison:  # which candidate the recommendation is (the current settings never are)
-        e["chosen"] = e is not comparison[0] and e["structure"] == rec["structure"]
+            comparison.append({**entry(STRUCTURE_NAMES[s], s, cfg, c), "chosen": c is chosen})
     return rec, comparison, {"seq": seq, "end": end, "hold": hold, "band": band}
 
 
@@ -723,6 +770,29 @@ def fit_step(s: dict) -> dict:
             "time_constant_s": fit["time_constant_s"], "fit_rmse": fit["fit_rmse"], "t": t, "v": v, "v_fit": vf}
 
 
+def measured_only(data: TuningData) -> dict:
+    """The report's parts with what the run measured but nothing worked out from it: for when the
+    analysis failed. The statistics and fits are null; the series are kept."""
+    steady = []
+    for s in data.steady:
+        t, v = thin(s["t"], s["v"])
+        steady.append({"fan": s["fan"], "v_mean": None, "v_std": None, "v_p2p": None, "drift_per_min": None,
+                       "peak_hz": None, "t": t, "v": v})
+    steps = []
+    for s in data.steps:
+        t, v = thin(s["t"], s["v"])
+        steps.append({"level": s["level"], "fan_from": s["fan_from"], "fan_to": s["fan_to"], "direction": s["direction"],
+                      "v_from": None, "v_to": None, "gain": None, "dead_time_s": None, "time_constant_s": None,
+                      "fit_rmse": None, "t": t, "v": v, "v_fit": []})
+    large = []
+    for s in data.large:
+        t, v, fan = thin(s["t"], s["v"], s["fan"])
+        large.append({"fan_from": s["fan_from"], "fan_to": s["fan_to"], "max_accel": None, "max_decel": None,
+                      "rise_s": None, "t": t, "v": v, "fan": fan})
+    return {"steady": steady, "steps": steps, "operating_points": [], "large_steps": large,
+            "fan_curve": fan_curve_of(data), "model_check": None, "recommendation": None, "comparison": []}
+
+
 def analyse(data: TuningData, current: ControllerSettings, completed: bool) -> tuple[dict, dict | None]:
     """Everything the report says about the tunnel, and the recommendation (spec §2). Also returns
     the reference sequence for the verification (None without a recommendation)."""
@@ -769,13 +839,17 @@ def summary(report: dict) -> dict:
         vals = [d[key] for p in ops for d in (p["up"], p["down"]) if d and d.get(key) is not None]
         return [min(vals), max(vals)] if vals else None
 
-    vs = [p["v"] for p in ops]
     return {"duration_s": report.get("duration_s"), "structure": rec.get("structure"), "kp": rec.get("kp"),
             "ki": rec.get("ki"), "dead_time_s": span("dead_time_s"), "time_constant_s": span("time_constant_s"),
-            "v_range": [min(vs), max(vs)] if vs else None}
+            "v_range": (report.get("conditions") or {}).get("v_range")}
 
 
 # ---------------------------------------------------------------- the program
+def _sentence(e: Exception) -> str:
+    """An error's text as the end of a sentence."""
+    return (str(e) or type(e).__name__).rstrip(".") + "."
+
+
 def _times(n: int) -> str:
     return {1: "once", 2: "twice"}.get(n, f"{n} times")
 
@@ -816,7 +890,11 @@ class Tuning:
             raise ValueError("The length is quick, standard or thorough.")
         self.ctl, self._report, self.len = ctl, report, LENGTHS[length]
         self.sleep, self.now, self.offload, self.poll = sleep, now, offload, poll
-        self.max_fan = max(5.0, min(100.0, float(max_fan)))
+        self.max_fan = min(100.0, float(max_fan))
+        if not self.max_fan >= MIN_MAX_FAN:
+            raise ValueError(MAX_FAN_TOO_LOW)
+        # The fan curve's step: finer when the fan power allowed would give too few points.
+        self.curve_step = min(self.len.curve_step, math.floor((self.max_fan - 5) / (MIN_CURVE_POINTS - 1) * 2) / 2)
         self.v_max = float(ctl.cfg.max_airspeed)
         self.data = TuningData(length, self.max_fan, self.v_max - LIMIT_MARGIN)
         self.t: list[float] = []
@@ -926,7 +1004,7 @@ class Tuning:
         """Estimated seconds left."""
         ln = self.len
         hold = max(self.min_hold(), 22.0)  # a step settles soon after the minimum hold
-        n_curve = (2 * math.ceil((self.max_fan - 5) / ln.curve_step) - 1) * ln.curve_passes
+        n_curve = (2 * math.ceil((self.max_fan - 5) / self.curve_step) - 1) * ln.curve_passes
         sequence = self.plan["end"] if self.plan else FIRST_HOLD_S + 35.0 * (5 * ln.verify - 1)
         est = {"warmup": ln.warmup_s + 20, "fan_curve": n_curve * hold,
                "steady": ln.steady_levels * (hold + ln.steady_s),
@@ -967,7 +1045,8 @@ class Tuning:
 
     async def fan_curve(self) -> None:
         ln = self.len
-        steps = [5.0 + ln.curve_step * i for i in range(int((self.max_fan - 5) / ln.curve_step) + 1)]
+        step = self.curve_step
+        steps = [5.0 + step * i for i in range(int((self.max_fan - 5) / step + 1e-9) + 1)]
         self.start_phase("fan_curve", f"{len(steps)} fan powers up from 5 %, then down.")
         prev_u = self.u[-1] if self.u else 0.0
         for p in range(ln.curve_passes):
@@ -984,10 +1063,11 @@ class Tuning:
                 self.progress(f"{u:g} % gives {v:.2f} m/s (pass {p + 1} of {ln.curve_passes}).")
                 if v >= self.data.v_limit:
                     break
-                if len(top) >= 3 and top[-1][1] - top[-2][1] < 0.15 and top[-2][1] - top[-3][1] < 0.15 and v > 1.0:
-                    break  # the airspeed no longer rises: the tunnel is saturated
+                flat = 0.15 * step / STEP_FAN  # m/s: less than this per step, the airspeed no longer rises
+                if len(top) >= 3 and top[-1][1] - top[-2][1] < flat and top[-2][1] - top[-3][1] < flat and v > 1.0:
+                    break  # the tunnel is saturated
                 slope = (top[-1][1] - top[-2][1]) / (top[-1][0] - top[-2][0]) if len(top) > 1 else 0.0
-                if v + slope * ln.curve_step > self.v_max - 0.5:
+                if v + slope * step > self.v_max - 0.5:
                     break  # the next step could pass the maximum
             for u in reversed([u for u, _ in top[:-1]]):
                 start, v = await self.hold(u)
@@ -1007,6 +1087,11 @@ class Tuning:
             if i == 0 or v - moving[i - 1][1] >= 0.15 * (u - moving[i - 1][0]) / STEP_FAN:
                 rising.append((u, v))
         if len(rising) < 3 or rising[-1][0] - rising[0][0] < 3 * STEP_FAN:
+            top = max(u for u, _ in curve)
+            if rising and rising[-1][0] >= top and top >= self.max_fan - self.curve_step:
+                # still rising at the fan power allowed: it is the limit that leaves too little
+                raise MeasurementStopped(f"Up to the fan power allowed ({self.max_fan:g} %) the airspeed changes too "
+                                         "little for a tuning. Allow a higher fan power.")
             raise MeasurementStopped("The airspeed does not rise enough with the fan power for a tuning: check that "
                                      "the drive cabinet is on external setpoint.")
         self.curve = curve
@@ -1105,9 +1190,13 @@ class Tuning:
         ctl.start("airspeed")
         self.expect = ("airspeed", ctl.target)
         n = max(1, round(1.0 / self.poll))
+        first = len(self.t)
         t_in = self.elapsed()
+        stopped = None  # "overshoot": past the run's own limit, this trial ends and the run goes on
         while True:  # settled at the first target
-            await self.tick()
+            if await self.tick() > self.data.v_limit:
+                stopped = "overshoot"
+                break
             if self.elapsed() - t_in >= 10 and abs(_mean(self.v[-n:]) - seq[0][1]) < plan["band"]:
                 break
             if self.elapsed() - t_in >= MAX_HOLD_S:
@@ -1115,22 +1204,31 @@ class Tuning:
         start = len(self.t)
         t0 = self.elapsed()
         k = 0
-        while self.elapsed() - t0 < end:
+        while not stopped and self.elapsed() - t0 < end:
             while k + 1 < len(seq) and seq[k + 1][0] <= self.elapsed() - t0:
                 k += 1
                 ctl.set_target(seq[k][1])
                 self.expect = ("airspeed", ctl.target)
-            await self.tick()
+            if await self.tick() > self.data.v_limit:
+                stopped = "overshoot"
         ctl.set_mode("manual")  # bumpless, at the output it had
-        self.set_fan(ctl.manual)
         ctl.try_settings(None)
         t, v, fan = self.segment(start)
+        if stopped:
+            lo, hi = self.data.v_range or (0.0, 0.0)
+            self.set_fan(self.fan_for(lo + TRIAL_SAFE * (hi - lo)))
+            self.progress(f"the airspeed passed {self.data.v_limit:.1f} m/s, so this trial was stopped early.")
+            await self.record(5.0)  # the air goes on a little after the fan is turned down: the peak
+        else:
+            self.set_fan(ctl.manual)
         rel = [a - t0 for a in t]
         series = {"t": rel, "target": [_target_at(seq, a) for a in rel], "v": v, "fan": fan}
         m = step_metrics(series, seq, plan["band"], smooth=True)
+        if stopped:  # part of the sequence only: the overshoot is at least this, the rest does not compare
+            m["settle_s"] = m["iae"] = None
         tt, tg, vv, ff = thin(t, series["target"], v, fan)
-        return {"overshoot_pct": m["overshoot_pct"], "settle_s": m["settle_s"], "iae": m["iae"],
-                "t": tt, "target": tg, "v": vv, "fan": ff}
+        return {"overshoot_pct": m["overshoot_pct"], "settle_s": m["settle_s"], "iae": m["iae"], "stopped": stopped,
+                "v_peak": _r(max(self.v[first:]), 2), "t": tt, "target": tg, "v": vv, "fan": ff}
 
     async def verify(self, rec: dict, plan: dict) -> dict:
         current = self.ctl.saved_cfg or self.ctl.cfg
@@ -1142,6 +1240,21 @@ class Tuning:
             out[name] = await self.closed_loop(cfg, plan)
             self.progress(f"done with the {name} settings.")
         return out
+
+    async def analysis(self, current: ControllerSettings) -> tuple[dict, dict | None]:
+        """The analysis, while the fan runs on: it keeps being watched (a lost airspeed, an
+        overspeed, STOP) until the analysis is done."""
+        task = asyncio.ensure_future(self.offload(analyse, self.data, current, True))
+        # retrieved even when a stop leaves it behind, so asyncio does not complain about it
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        try:
+            while not task.done():
+                await self.tick()
+                await asyncio.sleep(0)  # the analysis gets its turn even when `sleep` never waits
+        except BaseException:
+            task.cancel()
+            raise
+        return task.result()
 
     # --- the whole program --------------------------------------------------------------
     async def run(self) -> dict:
@@ -1156,6 +1269,7 @@ class Tuning:
         self.t0 = self.now()
         completed, stopped = False, None
         report: dict[str, Any] = {}
+        analysis_failed = False
         verification = None
         try:
             self.set_fan(5.0)
@@ -1167,13 +1281,22 @@ class Tuning:
             await self.large_steps()
             await self.prbs()
             self.start_phase("analysis", "working out the model and the settings.")
-            report, self.plan = await self.offload(analyse, self.data, current, True)
-            self.still_ours()
+            try:
+                report, self.plan = await self.analysis(current)
+            except MeasurementStopped:
+                raise
+            except Exception as e:
+                log.exception("the tuning's analysis failed")
+                report, analysis_failed = measured_only(self.data), True
+                raise MeasurementStopped(f"The analysis failed: {_sentence(e)}") from e
             if report["recommendation"] and self.plan:
                 verification = await self.verify(report["recommendation"], self.plan)
             completed = True
         except MeasurementStopped as e:
             stopped = str(e)
+        except Exception as e:  # a fault in the program: the report keeps what was measured
+            log.exception("the tuning failed")
+            stopped = f"The tuning failed: {_sentence(e)}"
         finally:
             if ctl.mode != "stopped":
                 ctl.stop("tuning_done" if stopped is None else "tuning_stopped")
@@ -1181,10 +1304,15 @@ class Tuning:
             ctl.set_manual(preset)
             ctl.set_target(target)
         duration = self.elapsed()
-        if not completed:
+        if not completed and not analysis_failed:
             self.phase = "analysis"
             self._report(0.99, "Working out what the run measured until it was stopped…")
-            report, _ = await self.offload(analyse, self.data, current, False)
+            try:
+                report, _ = await self.offload(analyse, self.data, current, False)
+            except Exception as e:
+                log.exception("the tuning's analysis failed")
+                report = measured_only(self.data)
+                stopped = f"{stopped} Then the analysis failed: {_sentence(e)}"
         d = self.data
         return {"length": d.length, "completed": completed, "stopped_reason": stopped, "duration_s": round(duration),
                 "conditions": {"tair": [_r(min(d.tair), 2), _r(max(d.tair), 2)] if d.tair else None,

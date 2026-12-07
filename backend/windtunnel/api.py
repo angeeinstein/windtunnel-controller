@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
+from .control import KI_MAX, KP_MAX, RAMP_MAX, TOLERANCE_MAX
 from .derive import FLOW_NAMES, Q_MIN_PA
 from .export import FAT32_MAX, export_channels, file_name, free_path, fs_type, make_writer, preview, write_csv
 from .formula import FormulaError
@@ -32,7 +33,7 @@ from .nodes import NodeError, chip_name
 from .outputs import OutputError
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
 from .system import AgentError, follow_agent_job, normalize_usb
-from .tuning import Tuning, summary
+from .tuning import MAX_FAN_TOO_LOW, MIN_MAX_FAN, Tuning, summary
 from .units import factor, units_like
 
 if TYPE_CHECKING:
@@ -137,12 +138,12 @@ class TunnelModelBody(Body):
 
 
 class ControllerBody(Body):
-    kp: float | None = Field(None, ge=0, le=50)
-    ki: float | None = Field(None, ge=0, le=20)
+    kp: float | None = Field(None, ge=0, le=KP_MAX)
+    ki: float | None = Field(None, ge=0, le=KI_MAX)
     feedforward: bool | None = None
-    ramp: float | None = Field(None, gt=0, le=20)
+    ramp: float | None = Field(None, gt=0, le=RAMP_MAX)
     max_airspeed: float | None = Field(None, ge=1, le=40)
-    tolerance: float | None = Field(None, gt=0, le=5)
+    tolerance: float | None = Field(None, gt=0, le=TOLERANCE_MAX)
     integ_band: float | None = Field(None, gt=0, le=10)
     operator_timeout_s: float | None = Field(None, ge=0, le=3600)
     structure: Literal["pi", "smith"] | None = None
@@ -169,7 +170,7 @@ async def put_controller_settings(body: ControllerBody, c: Core = Depends(core))
 # ---------------------------------------------------------------- controller tuning (D62)
 class TuningBody(Body):
     length: Literal["quick", "standard", "thorough"] = "standard"
-    max_fan: float = Field(100.0, ge=10, le=100)
+    max_fan: float = Field(100.0, gt=0, le=100)
     confirm_empty: bool = False
 
 
@@ -184,6 +185,8 @@ async def start_tuning(body: TuningBody, c: Core = Depends(core)) -> dict:
     if not body.confirm_empty:
         raise fail(400, "confirm_empty", "Confirm that the test section is empty: the fan runs up to the power you "
                                          "allowed, and a model would be measured with it.")
+    if body.max_fan < MIN_MAX_FAN:
+        raise fail(400, "max_fan_too_low", MAX_FAN_TOO_LOW)
     if _tuning_running(c):
         raise fail(409, "busy", "The controller tuning is already running.")
     if c.control.hold:
@@ -255,6 +258,9 @@ async def apply_tuning(report_id: RowId, c: Core = Depends(core)) -> dict:
         raise fail(409, "busy", "The controller tuning is running. Apply a report when it is done.")
     if not rep.get("recommendation"):
         raise fail(409, "no_recommendation", "This run was stopped before it measured enough for a recommendation.")
+    if (c.db.get_setting("pwm_linearisation_changed") or 0) > rep["created"]:
+        raise fail(409, "fan_curve_outdated", "The output correction (Measure output voltage) was changed after this "
+                                              "tuning, so its fan curve no longer fits. Run the tuning again.")
     curve = [(u, v) for u, v in (rep["fan_curve"].get("up", []) + rep["fan_curve"].get("down", []))]
     by_fan: dict[float, list[float]] = {}
     for u, v in curve:

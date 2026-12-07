@@ -19,11 +19,13 @@ from windtunnel.control import AirspeedController, ControllerSettings, gains_at
 from windtunnel.tuning import (
     Tuning,
     TunnelModel,
+    build_model,
     fit_fopdt,
     large_step,
     model_check,
     operating_points,
     periodogram_peak,
+    recommend,
     reference_sequence,
     simc,
     simulate,
@@ -147,6 +149,23 @@ def test_simc_numbers():
     assert simc(0.2, 20.0, 1.0, 1.0) == pytest.approx((50.0, 50.0 / 8))
     # the longer integral time tried besides
     assert simc(0.25, 3.0, 1.5, 1.5, ti_longer=2.0) == pytest.approx((4.0, 2 / 3))
+
+
+def test_the_recommendation_stays_within_what_the_settings_accept():
+    """A tunnel that seems to react hardly at all to the fan (tiny gain) and a very unsteady flow:
+    Kp and the tolerance would come out beyond the settings' limits. They are limited, with a note,
+    and the comparison marks exactly the recommended candidate."""
+    ops = [{"v": v, "fan": u, "up": {"gain": 0.005, "dead_time_s": 1.5, "time_constant_s": 3.0},
+            "down": {"gain": 0.005, "dead_time_s": 1.5, "time_constant_s": 4.0}} for u, v in ((25.0, 5.4), (55.0, 13.5))]
+    model = build_model({"up": [list(p) for p in STATIC], "down": []}, ops, [])
+    rec, comparison, _ = recommend(ops, model, ControllerSettings(ff_table=[(v, u) for u, v in STATIC[1:]]), 3.0, None,
+                                   (4.0, 15.0), 1)
+    assert 0 < rec["kp"] <= 50 and 0 <= rec["ki"] <= 20 and rec["tolerance"] == 5.0
+    assert all(0 < kp <= 50 and 0 <= ki <= 20 for _, kp, ki in rec["gain_table"])
+    assert any("limited to it" in n for n in rec["notes"]) and any("limited to 5 m/s" in n for n in rec["notes"])
+    marked = [e for e in comparison if e["chosen"]]
+    assert len(marked) == 1 and marked[0]["structure"] == rec["structure"]
+    assert (marked[0]["settings"]["kp"], marked[0]["settings"]["ki"]) == (rec["kp"], rec["ki"])
 
 
 # ---------------------------------------------------------------- controller
@@ -284,15 +303,18 @@ def test_the_quick_program_measures_the_tunnel_and_recommends_settings(quick_rep
     assert len(marked) == 1 and marked[0] is not report["comparison"][0]
     chosen = marked[0]
     assert chosen["structure"] == rec["structure"]
+    assert (chosen["settings"]["kp"], chosen["settings"]["ki"]) == (rec["kp"], rec["ki"])  # the very candidate
     assert chosen["robust"] and chosen["overshoot_pct"] <= 5
     assert all(len(e["t"]) <= 300 for e in report["comparison"])
     ver = report["verification"]
     assert set(ver) == {"current", "proposed"} and ver["proposed"]["iae"] > 0
+    assert all(trial["stopped"] is None and trial["v_peak"] < report["conditions"]["v_limit"] for trial in ver.values())
     assert report["model_check"] is None  # quick has no PRBS
     lo, hi = report["conditions"]["v_range"]
     assert 0 < lo < hi < 21
     s = summary(report)
     assert s["structure"] == rec["structure"] and s["dead_time_s"][0] <= s["dead_time_s"][1]
+    assert s["v_range"] == [lo, hi]  # the list shows the report's usable range
     # progress: phase, step and the time left
     assert any(line.startswith("Fan curve: ") and "min left" in line for line in tunnel.lines)
     assert all(0 <= f < 1 for f in tunnel.fractions) and tunnel.fractions[-1] > 0.9
@@ -315,6 +337,84 @@ def test_the_fan_power_allowed_holds_in_every_phase(tmp_path):
     for trial in report["verification"].values():
         assert max(trial["fan"]) <= 45.0 + 1e-9
     assert tunnel.control.ctl.u_max == 100.0  # the full output is back afterwards
+
+
+def test_a_trial_past_the_limit_ends_only_that_trial(tmp_path):
+    """Badly tuned current settings overshoot past the run's limit (max − 1.5 m/s): that trial is
+    stopped, the fan turned down, and the proposed settings are still tried."""
+    tunnel = FastTunnel(tmp_path)
+    peak: list[float] = []
+    reading = tunnel.reading
+
+    def watched() -> None:
+        reading()
+        peak.append(tunnel.plant.v)
+    tunnel.reading = watched
+    cfg = tunnel.control.cfg
+    cfg.max_airspeed, cfg.kp, cfg.ki, cfg.ramp = 16.0, 20.0, 4.0, 10.0
+    report = tunnel.run()
+    assert report["completed"] and report["stopped_reason"] is None
+    current, proposed = report["verification"]["current"], report["verification"]["proposed"]
+    assert current["stopped"] == "overshoot" and current["v_peak"] > report["conditions"]["v_limit"] == 14.5
+    assert current["iae"] is None and current["settle_s"] is None and current["overshoot_pct"] > 0
+    assert proposed["stopped"] is None and proposed["iae"] > 0
+    assert max(peak) < 16.0 + 0.5  # the run's hard limit never came into play
+    assert any("trial was stopped early" in line for line in tunnel.lines)
+
+
+def test_a_low_fan_power_allowed_gives_a_finer_fan_curve(tmp_path):
+    """Quick steps the fan curve by 10 %: with 40 % allowed that leaves too few points where the air
+    moves, so the steps are finer. Below 30 % allowed the tuning refuses to start."""
+    tunnel = FastTunnel(tmp_path)
+    report = tunnel.run(max_fan=40.0)
+    assert report["completed"], report["stopped_reason"]
+    fans = [u for u, _ in report["fan_curve"]["up"]]
+    assert fans[:3] == [5.0, 10.0, 15.0] and max(fans) <= 40.0
+    with pytest.raises(ValueError, match="too low"):
+        Tuning(tunnel.control, tunnel.report, "quick", 25.0)
+
+
+def test_the_fan_is_watched_during_the_analysis(tmp_path):
+    """The analysis runs while the fan still turns: a lost airspeed then ends the run too."""
+    tunnel = FastTunnel(tmp_path)
+    lost = False
+    reading = tunnel.reading
+
+    def maybe() -> None:
+        if lost:
+            tunnel.core.store.add("airspeed", [(now_us(), None, 0)])
+        else:
+            reading()
+    tunnel.reading = maybe
+
+    async def slow(fn, *args):
+        nonlocal lost
+        if fn.__name__ == "analyse" and args[2]:  # the analysis of the whole run, the fan turning
+            lost = True
+            for _ in range(20):
+                await asyncio.sleep(0)
+        return fn(*args)
+    tunnel.offload = slow
+    report = tunnel.run()
+    assert report["completed"] is False and "airspeed reading was lost" in report["stopped_reason"]
+    assert report["recommendation"] is not None and report["verification"] is None  # analysed after the stop
+    assert not any(line.startswith("Trying the settings") for line in tunnel.lines)  # it ended in the analysis
+    assert tunnel.control.mode == "stopped"
+
+
+def test_a_failing_analysis_keeps_what_was_measured(tmp_path, monkeypatch):
+    import windtunnel.tuning as tuning
+
+    def broken(*args):
+        raise ZeroDivisionError("division by zero")
+    monkeypatch.setattr(tuning, "analyse", broken)
+    tunnel = FastTunnel(tmp_path)
+    report = tunnel.run()
+    assert report["completed"] is False and report["stopped_reason"] == "The analysis failed: division by zero."
+    assert tunnel.control.mode == "stopped" and report["recommendation"] is None and report["verification"] is None
+    assert report["fan_curve"]["up"] and len(report["steps"]) == 6 and report["steps"][0]["gain"] is None
+    assert report["steps"][0]["t"] and report["steady"][0]["v"] and report["large_steps"]
+    json.dumps(report)
 
 
 def test_a_stop_part_way_keeps_what_was_measured(tmp_path):
@@ -349,7 +449,9 @@ def test_starting_the_tuning_needs_the_pin_an_empty_test_section_and_a_stopped_f
     r = client.post("/api/control/tuning", json={**body, "confirm_empty": False})
     assert r.status_code == 400 and "empty" in r.json()["error"]["message"]
     assert client.post("/api/control/tuning", json={**body, "length": "long"}).status_code == 422
-    assert client.post("/api/control/tuning", json={**body, "max_fan": 5}).status_code == 422
+    assert client.post("/api/control/tuning", json={**body, "max_fan": 0}).status_code == 422
+    r = client.post("/api/control/tuning", json={**body, "max_fan": 25})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "max_fan_too_low" and "30 %" in r.json()["error"]["message"]
     c.store.add("airspeed", [(now_us(), 0.1, 0)])
     client.post("/api/control/start", json={"mode": "manual"})
     assert client.post("/api/control/tuning", json=body).json()["error"]["code"] == "tunnel_running"
@@ -411,6 +513,18 @@ def test_reports_are_listed_shown_and_applied(client, quick_report):
     assert fan["measured"] == first["created"] and fan["curve"][0][0] >= 5
     listed = client.get("/api/control/tuning").json()["reports"]
     assert [r["applied"] for r in listed] == [True, False]
+    # a report whose numbers the settings would not accept is refused, as is one measured before the
+    # output correction changed (its fan curve in % no longer fits)
+    bad = {**report, "recommendation": {**report["recommendation"], "tolerance": 7.5}}
+    cur = c.db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES('tuning',?,0,?)",
+                       (now_us(), json.dumps(bad)))
+    r = client.post(f"/api/control/tuning/{cur.lastrowid}/apply")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "cannot_apply" and "tolerance" in r.json()["error"]["message"]
+    assert client.put("/api/control/linearisation", json={"points": [[20, 2.1], [80, 8.0]]}).status_code == 200
+    r = client.post(url)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "fan_curve_outdated"
+    assert "Run the tuning again" in r.json()["error"]["message"]
+    assert client.get("/api/control/settings").json() == new  # nothing changed
     # settings by hand: the gain table and model are checked; a change ends "tuned"
     r = client.put("/api/control/settings", json={"gain_table": [[10, 3, 1], [5, 2, 1]]})
     assert r.status_code == 400 and "sorted" in r.json()["error"]["message"]
@@ -444,12 +558,17 @@ def test_the_air_temperature_is_typed_in_unless_a_sensor_gives_a_plausible_fresh
     assert d.air_temp() == 22.0
     c.store.add("pitot.sdp.dp", [(now_us(), 60.0, 0)])
     assert c.store.value("tair") == 22.0
-    c.store.add("room.env.temp", [(t + 1, 150.0, 0)])  # not plausible
+    assert c.control.alarm is None
+    c.store.add("room.env.temp", [(t + 1, 150.0, 0)])  # not plausible: the typed-in value stands in, with a warning
     assert d.air_temp() == 24.5
+    assert c.control.alarm["code"] == "air_temp_typed_in" and "typed-in 24.5 °C" in c.control.alarm["message"]
+    c.store.add("room.env.temp", [(t + 2, 22.0, 0)])  # back: the warning goes
+    assert d.air_temp() == 22.0 and c.control.alarm is None
     c.store.latest["room.env.temp"] = (t - 60_000_000, 22.0, 0)  # not fresh
-    assert d.air_temp() == 24.5
-    # back to typed in
+    assert d.air_temp() == 24.5 and c.control.alarm["code"] == "air_temp_typed_in"
+    # back to typed in: no sensor stands out any more, so no warning
     assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 200
+    assert d.air_temp() == 24.5 and c.control.alarm is None
     # holding an airspeed made from the density: the typed-in temperature and pressure stay
     p_amb = d.constants["p_amb"]
     c.control.mode = "airspeed"
