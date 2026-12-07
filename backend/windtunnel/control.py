@@ -448,6 +448,7 @@ class ControlService:
         self.manual = float(db.get_setting("last_manual", 30.0))
         self.output = 0.0
         self.alarm: dict | None = None
+        self._outside_warnings: set[str] = set()  # codes raised through warn(), which give way
         self.started_at: int | None = None
         self.ui_clients = 0
         self.last_client_seen = monotonic()
@@ -688,12 +689,19 @@ class ControlService:
 
     def warn(self, code: str, message: str | None) -> None:
         """A warning from elsewhere (e.g. the air temperature, derive.py), shown like the alarms; it
-        never replaces another alarm. None: its cause has ended, the warning goes."""
+        never replaces another alarm, while the controller's own warnings replace it (`_slot_free`).
+        None: its cause has ended, the warning goes."""
         if message is None:
             if self.alarm and self.alarm.get("code") == code:
                 self.alarm = None
         elif self.alarm is None:
+            self._outside_warnings.add(code)
             self.raise_alarm(code, message)
+
+    def _slot_free(self) -> bool:
+        """Whether the controller's own warnings (airspeed low, no airflow) may be shown: no alarm,
+        or only a warning from elsewhere, which must never hide them (the tuning watches no_airflow)."""
+        return self.alarm is None or self.alarm.get("code") in self._outside_warnings
 
     def _event(self, kind: str, data: dict) -> None:
         """Log an event; never fails, so the safety paths (stop, alarms) always run to the end
@@ -799,7 +807,7 @@ class ControlService:
         warned = self.alarm is not None and self.alarm.get("code") == "airspeed_low"
         if warned and expected >= 3.0 and v < (LOW_RATIO + 0.1) * expected:
             return  # hysteresis: the warning stays until the airspeed is clearly back
-        if self.low_for >= LOW_S and self.alarm is None:  # a warning never replaces another alarm
+        if self.low_for >= LOW_S and self._slot_free():  # a warning never replaces another alarm
             self.raise_alarm("airspeed_low", f"At {self.output:.0f} % fan power the measured fan curve gives about "
                              f"{expected:.1f} m/s, but the airspeed reads {v:.1f} m/s. Check the pitot tubes for a "
                              "leak or a kink.")
@@ -824,7 +832,7 @@ class ControlService:
                              "the airspeed stayed near 0: the fan was stopped. Check that the drive cabinet is on "
                              "external setpoint and that the pitot tubes are connected.")
             self.stop("no_airflow")
-        elif self.alarm is None:  # a warning never replaces another alarm
+        elif self._slot_free():  # a warning never replaces another alarm
             self.raise_alarm("no_airflow", f"The fan output is above {NO_AIR_OUTPUT:.0f} % but the airspeed stays "
                              "near 0. Check that the drive cabinet is on external setpoint and that the pitot tubes "
                              "are connected.")

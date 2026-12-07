@@ -192,6 +192,25 @@ def test_no_airflow_warning_in_fan_power_mode_ends_with_its_cause(tmp_path):
     assert c.alarm is None
 
 
+
+def test_a_warning_from_elsewhere_never_hides_no_airflow(tmp_path):
+    """The air temperature's warning (derive.py) takes the alarm slot only while nothing else needs
+    it: no airflow replaces it, so the operator and the tuning still see it."""
+    from windtunnel.clock import now_us
+
+    core = _core(tmp_path)
+    c = core.control
+    c.warn("air_temp_typed_in", "The air temperature sensor gives no fresh, plausible value.")
+    assert c.alarm["code"] == "air_temp_typed_in"
+    c.manual = 60.0
+    c.start("manual")
+    for _ in range(int(15 / 0.05)):
+        core.store.add("airspeed", [(now_us(), 0.05, 0)])
+        c.tick(0.05)
+        c.warn("air_temp_typed_in", "The air temperature sensor gives no fresh, plausible value.")  # each sample
+    assert c.alarm["code"] == "no_airflow"
+
+
 REC = {"structure": "pi", "kp": 3.0, "ki": 1.2, "gain_table": [], "model": {"points": []}, "tolerance": 0.2, "ramp": 2.0}
 
 
