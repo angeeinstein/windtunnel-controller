@@ -124,7 +124,9 @@ export function FailsafeEdit({
   const bad = problemOf(c, desc);
   const problem = bad?.text;
   const spec = valueSpec(c.driver, c.params, desc);
-  const [waitText, setWaitText] = useState<string | null>(null); // while typing: what was typed
+  // While typing, what was typed: "-" or "1." are no number yet, and must not be replaced by one.
+  const [waitText, setWaitText] = useState<string | null>(null);
+  const [valText, setValText] = useState<string | null>(null);
   const set = (x: Partial<Failsafe>) => {
     const next = { ...f, ...x };
     if (next.action !== 'value') delete next.value;
@@ -197,8 +199,13 @@ export function FailsafeEdit({
                   min={Number.isFinite(spec.min) ? spec.min : undefined}
                   max={Number.isFinite(spec.max) ? spec.max : undefined}
                   step="any"
-                  value={String(f.value ?? 0)}
-                  onChange={(e) => set({ value: e.target.value === '' ? Math.max(spec.min, Math.min(spec.max, 0)) : parseFloat(e.target.value) })}
+                  value={valText ?? String(f.value ?? 0)}
+                  onChange={(e) => {
+                    setValText(e.target.value);
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v)) set({ value: v });
+                  }}
+                  onBlur={() => setValText(null)}
                 />
                 <span>{spec.unit}</span>
               </span>
