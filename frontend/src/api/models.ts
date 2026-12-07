@@ -418,6 +418,8 @@ export interface Job {
   result: unknown;
   error: string | null;
   started: number;
+  /** what the job is about, for its screen (a tuning: its length and current phase) */
+  meta?: Record<string, unknown>;
 }
 
 export interface ParamDesc {
@@ -730,6 +732,8 @@ export interface TuningCandidate extends TuningResponse {
   settings: { kp?: number; ki?: number; [k: string]: unknown };
   /** stays stable with overshoot under 15 % with the dead time and gain 30 % off */
   robust: boolean;
+  /** this candidate is the recommendation (never the current settings) */
+  chosen: boolean;
 }
 
 /** GET /api/control/tuning/{id} */
@@ -742,7 +746,14 @@ export interface TuningReport {
   stopped_reason: string | null;
   duration_s: number;
   run_id: number | null;
-  conditions: { tair: [number, number] | null; rho: [number, number] | null; max_fan: number; v_limit: number | null };
+  conditions: {
+    tair: [number, number] | null;
+    rho: [number, number] | null;
+    max_fan: number;
+    v_limit: number | null;
+    /** the usable airspeed range the fan curve found */
+    v_range: [number, number] | null;
+  };
   steady: TuningSteady[];
   steps: TuningStep[];
   operating_points: TuningOperatingPoint[];

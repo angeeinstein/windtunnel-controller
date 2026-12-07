@@ -658,6 +658,8 @@ def recommend(ops: list[dict], model: TunnelModel, current: ControllerSettings, 
         if c is not None:
             cfg = settings_from(c, current, ff)
             comparison.append(entry(STRUCTURE_NAMES[s], s, cfg, c))
+    for e in comparison:  # which candidate the recommendation is (the current settings never are)
+        e["chosen"] = e is not comparison[0] and e["structure"] == rec["structure"]
     return rec, comparison, {"seq": seq, "end": end, "hold": hold, "band": band}
 
 
@@ -1187,5 +1189,6 @@ class Tuning:
         return {"length": d.length, "completed": completed, "stopped_reason": stopped, "duration_s": round(duration),
                 "conditions": {"tair": [_r(min(d.tair), 2), _r(max(d.tair), 2)] if d.tair else None,
                                "rho": [_r(min(d.rho), 4), _r(max(d.rho), 4)] if d.rho else None,
-                               "max_fan": d.max_fan, "v_limit": _r(d.v_limit, 2)},
+                               "max_fan": d.max_fan, "v_limit": _r(d.v_limit, 2),
+                               "v_range": list(d.v_range) if d.v_range else None},
                 **report, "verification": verification}

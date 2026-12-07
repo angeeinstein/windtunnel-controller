@@ -373,13 +373,14 @@ class Job:
     result: Any = None
     error: str | None = None
     started: int = field(default_factory=now_us)
+    meta: dict = field(default_factory=dict)  # what the job is about, for its screen (e.g. a tuning's length and phase)
 
     def as_dict(self, log_tail: int = 200) -> dict:
         # lines: how many the log has in all (events carry only the last ones), so a screen that
         # reads every line (the Add node dialog) can tell which of them are new
         return {"id": self.id, "kind": self.kind, "title": self.title, "state": self.state, "progress": self.progress,
                 "log": self.log[-log_tail:], "lines": len(self.log), "result": self.result, "error": self.error,
-                "started": self.started}
+                "started": self.started, "meta": self.meta}
 
 
 class Jobs:
@@ -412,7 +413,10 @@ class Jobs:
         self.events("job.update", job.as_dict(20))
         return job
 
-    def update(self, job: Job, progress: float | None = None, line: str | None = None) -> None:
+    def update(self, job: Job, progress: float | None = None, line: str | None = None,
+               meta: dict | None = None) -> None:
+        if meta:
+            job.meta.update(meta)
         if progress is not None:
             job.progress = progress
         if line:

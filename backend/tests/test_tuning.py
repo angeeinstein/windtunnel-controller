@@ -279,12 +279,17 @@ def test_the_quick_program_measures_the_tunnel_and_recommends_settings(quick_rep
     assert rec["notes"] and rec["model"]["points"]
     names = [e["name"] for e in report["comparison"]]
     assert names[0] == "Current settings" and len(names) == 4
-    chosen = next(e for e in report["comparison"][1:] if e["structure"] == rec["structure"])
+    marked = [e for e in report["comparison"] if e["chosen"]]
+    assert len(marked) == 1 and marked[0] is not report["comparison"][0]
+    chosen = marked[0]
+    assert chosen["structure"] == rec["structure"]
     assert chosen["robust"] and chosen["overshoot_pct"] <= 5
     assert all(len(e["t"]) <= 300 for e in report["comparison"])
     ver = report["verification"]
     assert set(ver) == {"current", "proposed"} and ver["proposed"]["iae"] > 0
     assert report["model_check"] is None  # quick has no PRBS
+    lo, hi = report["conditions"]["v_range"]
+    assert 0 < lo < hi < 21
     s = summary(report)
     assert s["structure"] == rec["structure"] and s["dead_time_s"][0] <= s["dead_time_s"][1]
     # progress: phase, step and the time left
@@ -338,6 +343,7 @@ def test_starting_the_tuning_needs_the_pin_an_empty_test_section_and_a_stopped_f
     c.store.add("airspeed", [(now_us(), 0.1, 0)])
     job = client.post("/api/control/tuning", json=body).json()
     assert job["kind"] == "tuning" and job["title"] == "Controller tuning"
+    assert job["meta"]["length"] == "quick" and "phase" in job["meta"]  # a reloaded screen knows both
     for _ in range(100):
         job = client.get(f"/api/jobs/{job['id']}").json()
         if job["state"] != "running":

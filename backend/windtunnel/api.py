@@ -198,8 +198,14 @@ async def start_tuning(body: TuningBody, c: Core = Depends(core)) -> dict:
             raise ValueError("The fan was started, or the airspeed reading was lost, before the tuning began.")
         run = c.runs.start(f"Controller tuning {_today()}", meta={"tuning": body.length})
         c.ui.event("run.started", {"id": run["id"], "name": run["name"]})
+        tuning: Tuning | None = None
+
+        def progress(p: float, line: str) -> None:  # the phase too, so a reloaded screen knows where it is
+            c.jobs.update(job, p, line, meta={"phase": tuning.phase if tuning else None})
+
         try:
-            report = await Tuning(c.control, lambda p, line: c.jobs.update(job, p, line), body.length, body.max_fan).run()
+            tuning = Tuning(c.control, progress, body.length, body.max_fan)
+            report = await tuning.run()
         finally:
             if c.runs.end(run["id"]):
                 c.ui.event("run.ended", {"id": run["id"]})
@@ -213,6 +219,7 @@ async def start_tuning(body: TuningBody, c: Core = Depends(core)) -> dict:
         return {"report": cur.lastrowid}
 
     c.tuning_job = c.jobs.start("tuning", "Controller tuning", run)
+    c.tuning_job.meta.update({"length": body.length, "phase": None})
     return c.tuning_job.as_dict()
 
 

@@ -112,8 +112,8 @@ export const structureOf = (s: Pick<ControllerSettings, 'structure' | 'gain_tabl
   s.structure === 'smith' ? 'smith' : s.gain_table.length ? 'pi_scheduled' : 'pi';
 
 // ---------------------------------------------------------------- the job
-/** Lengths of the runs started from this page (the job does not say). */
-const startedLength = new Map<string, TuningLength>();
+/** The run's length, as the job says it. */
+const lengthOf = (job: Job): TuningLength | null => (typeof job.meta?.length === 'string' ? (job.meta.length as TuningLength) : null);
 /** Reports already opened from this page: their "finished" note is not shown again. */
 const openedReports = new Set<number>();
 /** Runs whose view was opened already (by Start, or by itself once per job and page). */
@@ -127,13 +127,10 @@ const reportOf = (job: Job | null | undefined): number | null => {
 /** The running tuning job, or the one that finished last, as the live store knows it. */
 const useTuningJob = (): Job | null => useLive((s) => newestJob(s.jobs, ['tuning']));
 
-/** Which phase the run is in: its progress lines start with the phase's name ("Small steps: …"). */
+/** Which phase the run is in, as the job says it. */
 function phaseOf(job: Job): PhaseKey | null {
-  for (let i = job.log.length - 1; i >= 0; i--) {
-    const p = PHASES.find((x) => job.log[i].startsWith(`${x.name}:`));
-    if (p) return p.key;
-  }
-  return null;
+  const p = job.meta?.phase;
+  return typeof p === 'string' && PHASES.some((x) => x.key === p) ? (p as PhaseKey) : null;
 }
 
 /** "about 23 min", from the share done and the time since the start. */
@@ -167,7 +164,6 @@ function TuningStart({ close }: { close: Close }) {
   const start = () =>
     adminAction(async () => {
       const j = await api.post('/api/control/tuning', { body: { length, max_fan: maxFan, confirm_empty: true } });
-      startedLength.set(j.id, length);
       shownRuns.add(j.id);
       useLive.setState((s) => ({ jobs: { ...s.jobs, [j.id]: s.jobs[j.id] ?? j } }));
       close();
@@ -272,7 +268,7 @@ function TuningRun({ close, jobId }: { close: Close; jobId: string }) {
     );
   }
   const running = job.state === 'running';
-  const length = startedLength.get(job.id) ?? null;
+  const length = lengthOf(job);
   const phase = phaseOf(job);
   const phases = PHASES.filter((p) => !length || p.plan[length]);
   const cur = phase ? phases.findIndex((p) => p.key === phase) : -1;
@@ -393,7 +389,7 @@ export function TuningPanel({ ctl }: { ctl: ControllerSettings | null }) {
           <span className="spin" />
           <span style={{ flex: 1 }}>
             <b>The automatic tuning is running</b> ({fmt((job.progress ?? 0) * 100, 0)} %{(() => {
-              const l = timeLeft(job, startedLength.get(job.id) ?? null);
+              const l = timeLeft(job, lengthOf(job));
               return l ? `, ${l}` : '';
             })()}
             ).
@@ -578,12 +574,7 @@ function Terms({ items }: { items: [term: string, text: string][] }) {
 const nothing = (what: string) => <p className="muted" style={{ margin: 0 }}>{what}</p>;
 
 // ---- summary
-function usableRange(r: TuningReport): [number, number] | null {
-  // as the backend finds it: from the first power that gives 2 m/s, below the limit
-  const vs = [...r.fan_curve.up, ...r.fan_curve.down].map(([, v]) => v).filter((v) => v >= 2);
-  if (!vs.length) return null;
-  return [Math.min(...vs), Math.min(Math.max(...vs), r.conditions.v_limit ?? Infinity)];
-}
+const usableRange = (r: TuningReport): [number, number] | null => r.conditions.v_range;
 
 function SummarySection({ r }: { r: TuningReport }) {
   const usable = usableRange(r);
@@ -741,7 +732,7 @@ function responsePlot(a: TuningResponse, aName: string, b: TuningResponse | null
 
 function CompareSection({ r }: { r: TuningReport }) {
   const cur = r.comparison[0] ?? null;
-  const best = r.recommendation ? (r.comparison.slice(1).find((c) => c.structure === r.recommendation!.structure) ?? null) : null;
+  const best = r.comparison.find((c) => c.chosen) ?? null;
   const v = r.verification;
   return (
     <Section
