@@ -1035,3 +1035,21 @@ def test_a_running_sequence_cannot_be_changed(client):
     assert r.status_code == 409 and r.json()["error"] == {"code": "running", "message": "Stop the sequence to change it."}
     client.post("/api/sequences/stop")
     assert client.put(f"/api/sequences/{a['id']}", json={"name": "B", "code": "wait 2 s"}).json()["name"] == "B"
+
+
+def test_many_loop_variables_in_one_value_are_checked_within_bounds(ctx):
+    import time
+
+    n = 20
+    code = "".join(f"for a{i} = [0 1]\n" for i in range(n)) + "set airspeed to " + " + ".join(f"a{i}" for i in range(n)) \
+        + "\n" + "end\n" * n
+    t = time.perf_counter()
+    res = L.analyse(code, ctx)
+    assert time.perf_counter() - t < 0.5
+    assert [p["message"] for p in res["problems"]] == [
+        "The check can't try every combination of the loop values in “" + " + ".join(f"a{i}" for i in range(n))
+        + "” (it tried 5000): the rest is checked while it runs."]
+    # 12 binary loops are 4096 combinations: all of them are tried, and the limit is found
+    code = "".join(f"for a{i} = [0 2.5]\n" for i in range(12)) + "set airspeed to " + " + ".join(f"a{i}" for i in range(12)) \
+        + "\n" + "end\n" * 12
+    assert messages(code, ctx) == [f"airspeed: 30 m/s is above the maximum airspeed of 25 m/s ({' + '.join(f'a{i}' for i in range(12))} goes up to 30)."]

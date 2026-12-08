@@ -892,11 +892,23 @@ def _spread(values: list[float], k: int) -> list[float]:
     return [vals[round(i * (len(vals) - 1) / (k - 1))] for i in range(k)]
 
 
-def loop_values(f: Formula, scope: dict[str, _Var]) -> list[tuple[dict[str, float], float | None]] | None:
-    """The expression's value for each combination of its loop values ({} when it uses numbers
-    only), when it uses loop variables and numbers only; None when it reads a channel. Above
-    MAX_COMBOS combinations each variable is tried at evenly spread values, its lowest and
-    highest included (exact for expressions that rise or fall with each variable)."""
+@dataclass
+class Tried:
+    """What an expression gives over its loop values (see try_values)."""
+
+    lo: float | None = None
+    hi: float | None = None
+    bad: dict[str, float] | None = None  # loop values for which it can't be worked out
+    only01: bool = True  # every value is 0 or 1 (a switch)
+    complete: bool = True  # False: there were too many combinations to try them all
+
+
+def try_values(f: Formula, scope: dict[str, _Var]) -> Tried | None:
+    """The expression over the combinations of its loop values, when it uses loop variables and
+    numbers only (None when it reads a channel). Above MAX_COMBOS combinations each variable is
+    tried at evenly spread values, its lowest and highest included (exact for expressions that
+    rise or fall with each variable); when even that is too many, only the first MAX_COMBOS are
+    tried and `complete` is False. At most MAX_COMBOS evaluations, one at a time."""
     vars_ = []
     for n in f.names:
         v = scope.get(n)
@@ -907,17 +919,20 @@ def loop_values(f: Formula, scope: dict[str, _Var]) -> list[tuple[dict[str, floa
     if math.prod(len(x) for x in lists) > MAX_COMBOS:
         k = max(2, int(MAX_COMBOS ** (1 / len(lists))))
         lists = [_spread(x, k) for x in lists]
-    out = []
-    for vals in itertools.product(*lists):
-        env = dict(zip([v.name for v in vars_], vals, strict=True))
-        out.append((env, f.evaluate(env)))
+    out = Tried(complete=math.prod(len(x) for x in lists) <= MAX_COMBOS)
+    names = [v.name for v in vars_]
+    env: dict[str, float] = {}
+    for vals in itertools.islice(itertools.product(*lists), MAX_COMBOS):
+        env.update(zip(names, vals, strict=True))
+        x = f.evaluate(env)
+        if x is None:
+            if out.bad is None:
+                out.bad = dict(env)
+            continue
+        out.lo = x if out.lo is None else min(out.lo, x)
+        out.hi = x if out.hi is None else max(out.hi, x)
+        out.only01 = out.only01 and x in (0.0, 1.0)
     return out
-
-
-def eval_range(f: Formula, scope: dict[str, _Var]) -> tuple[float, float] | None:
-    """The lowest and highest value of an expression over its loop values (see loop_values)."""
-    got = [x for _, x in loop_values(f, scope) or [] if x is not None]
-    return (min(got), max(got)) if got else None
 
 
 def _unit(v: float, unit: str) -> str:
@@ -936,6 +951,7 @@ class Checker:
         self.offline_warned: set[str] = set()
         self.holder: str | None = None  # airspeed or fan: what the sequence holds at this point
         self.out_names = sorted({n for n in ctx.names})
+        self.tried: Tried | None = None  # what the last expression gave over its loop values
 
     def add(self, s: dict | None, severity: str, message: str, token: str | None = None, line: int | None = None) -> None:
         self.problems.append(problem(line if line is not None else (s or {}).get("line"), (s or {}).get("id"),
@@ -972,13 +988,19 @@ class Checker:
             self.add(s, "error", f"{label} needs a condition, like tair > 35.", None, line)
         if want == "num" and kind == "bool" and not errs:
             self.add(s, "error", f"{label} takes a number; “{f.text}” is a condition.", None, line)
+        self.tried = None
         if not errs and not unknown:
-            bad = next((env for env, x in loop_values(f, scope) or [] if x is None), None)
-            if bad is not None:
+            tried = try_values(f, scope)
+            if tried and tried.bad is not None:
+                bad = tried.bad
                 where = " for " + ", ".join(f"{k} = {num_text(v)}" for k, v in bad.items()) if bad else ""
                 self.add(s, "error", f"“{f.text}” can't be worked out{where} (for example a division by 0 or the "
                                      "root of a negative number).", None, line)
                 return None
+            if tried and not tried.complete:
+                self.add(s, "warning", f"The check can't try every combination of the loop values in “{f.text}” "
+                                       f"(it tried {MAX_COMBOS}): the rest is checked while it runs.", None, line)
+            self.tried = tried
         return f
 
     def output(self, s: dict) -> Out | None:
@@ -1038,8 +1060,7 @@ class Checker:
                 self.add(s, "error", f"{name} is a switch: set it to on or off.", word)
                 return
             f = self.expr(s, val, scope, "num", name)
-            vals = loop_values(f, scope) if f else None
-            if vals and any(x not in (0.0, 1.0) for _, x in vals):
+            if f and self.tried and not self.tried.only01:
                 self.add(s, "error", f"{name} is a switch: set it to on or off (or 1 or 0).", val)
             return
         if o.kind == "light":
@@ -1078,11 +1099,10 @@ class Checker:
 
     def _value(self, s: dict, o: Out, text: str, scope: dict[str, _Var]) -> None:
         f = self.expr(s, text, scope, "num", o.name)
-        if f is None:
+        t = self.tried
+        if f is None or t is None or t.lo is None or t.hi is None:
             return
-        r = eval_range(f, scope)
-        if r is None:
-            return
+        r = (t.lo, t.hi)
         lo, hi = (0.0, 100.0) if o.kind == "light" else (o.min, o.max)
         if o.kind == "hue":
             return  # round the colour circle

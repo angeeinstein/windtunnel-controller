@@ -121,7 +121,9 @@ errors can still be saved (as a draft) so work is not lost. Checked:
 * values against each output's limits, also through loop values (`for v = [10 40]` with a
   25 m/s maximum names the value), and the airspeed against the maximum airspeed; a switch takes
   0 or 1 for every loop value. Above 5000 combinations of loop values, each variable is tried at
-  evenly spread values, its lowest and highest included;
+  evenly spread values, its lowest and highest included; when even that is too many (more than
+  12 loop variables in one value), the first 5000 are tried and a warning says the rest is checked
+  while it runs;
 * values and conditions made of numbers and loop values only that can't be worked out (a division
   by 0, the root of a negative number), naming the loop value;
 * every `wait until` and `while` has a limit; loops at most 1000 values;
