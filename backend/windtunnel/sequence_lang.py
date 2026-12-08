@@ -10,6 +10,7 @@ same tree.
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import itertools
 import math
@@ -31,6 +32,7 @@ TICK_S = 0.1  # the runner's step; a loop round that takes no time waits this lo
 PLAN_MAX_S = 4 * 3600.0
 PLAN_MAX_SPANS = 5000
 PLAN_MAX_STEPS = 100_000  # statements the plan steps through
+WORK_BUDGET = 1_000_000  # one check and plan together: expression nodes evaluated, plan statements × 3
 MIN_TIME_S = TICK_S  # the shortest wait, ramp, capture or limit: the runner works in whole ticks
 MAX_TEXT = 200
 TABLE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,30}")
@@ -893,6 +895,34 @@ def _spread(values: list[float], k: int) -> list[float]:
 
 
 @dataclass
+class Budget:
+    """The work one analyse() may do, shared by the check and the plan: a large program is
+    checked and planned in part (with a warning), never for long."""
+
+    left: int = WORK_BUDGET
+    out: bool = False
+
+    def take(self, n: int) -> bool:
+        if self.out:
+            return False
+        self.left -= n
+        if self.left < 0:
+            self.out = True
+        return not self.out
+
+
+def _size(f: Formula) -> int:
+    """How much work one evaluation of the expression is: its nodes."""
+    n = getattr(f, "_size", None)
+    if n is None:
+        def count(x: Node) -> int:
+            return 1 + sum(count(a) for a in x.args)
+        n = count(f.tree)
+        f._size = n  # type: ignore[attr-defined]
+    return n
+
+
+@dataclass
 class Tried:
     """What an expression gives over its loop values (see try_values)."""
 
@@ -903,7 +933,7 @@ class Tried:
     complete: bool = True  # False: there were too many combinations to try them all
 
 
-def try_values(f: Formula, scope: dict[str, _Var]) -> Tried | None:
+def try_values(f: Formula, scope: dict[str, _Var], budget: Budget | None = None) -> Tried | None:
     """The expression over the combinations of its loop values, when it uses loop variables and
     numbers only (None when it reads a channel). Above MAX_COMBOS combinations each variable is
     tried at evenly spread values, its lowest and highest included (exact for expressions that
@@ -922,7 +952,11 @@ def try_values(f: Formula, scope: dict[str, _Var]) -> Tried | None:
     out = Tried(complete=math.prod(len(x) for x in lists) <= MAX_COMBOS)
     names = [v.name for v in vars_]
     env: dict[str, float] = {}
+    cost = _size(f)
     for vals in itertools.islice(itertools.product(*lists), MAX_COMBOS):
+        if budget is not None and not budget.take(cost):
+            out.complete = False
+            break
         env.update(zip(names, vals, strict=True))
         x = f.evaluate(env)
         if x is None:
@@ -944,8 +978,10 @@ RATE_UNIT = {"airspeed": "m/s", "angle": "deg", "hue": "deg", "fan": "", "level"
 
 
 class Checker:
-    def __init__(self, prog: dict, ctx: Context, syntax_errors: bool = False) -> None:
+    def __init__(self, prog: dict, ctx: Context, syntax_errors: bool = False, budget: Budget | None = None) -> None:
         self.prog, self.ctx = prog, ctx
+        self.budget = budget or Budget()
+        self.budget_warned = False
         self.syntax_errors = syntax_errors  # then an empty program is not worth a problem of its own
         self.problems: list[dict] = []
         self.offline_warned: set[str] = set()
@@ -990,14 +1026,19 @@ class Checker:
             self.add(s, "error", f"{label} takes a number; “{f.text}” is a condition.", None, line)
         self.tried = None
         if not errs and not unknown:
-            tried = try_values(f, scope)
+            tried = try_values(f, scope, self.budget)
             if tried and tried.bad is not None:
                 bad = tried.bad
                 where = " for " + ", ".join(f"{k} = {num_text(v)}" for k, v in bad.items()) if bad else ""
                 self.add(s, "error", f"“{f.text}” can't be worked out{where} (for example a division by 0 or the "
                                      "root of a negative number).", None, line)
                 return None
-            if tried and not tried.complete:
+            if tried and not tried.complete and self.budget.out:
+                if not self.budget_warned:
+                    self.budget_warned = True
+                    self.add(s, "warning", "The sequence is too large for the check to try every loop value from "
+                                           "here on: the rest is checked while it runs.", None, line)
+            elif tried and not tried.complete:
                 self.add(s, "warning", f"The check can't try every combination of the loop values in “{f.text}” "
                                        f"(it tried {MAX_COMBOS}): the rest is checked while it runs.", None, line)
             self.tried = tried
@@ -1207,10 +1248,10 @@ class Checker:
             self.block(s["else"], scope, at_end)
 
 
-def check(prog: dict, ctx: Context, syntax_errors: bool = False) -> list[dict]:
+def check(prog: dict, ctx: Context, syntax_errors: bool = False, budget: Budget | None = None) -> list[dict]:
     """The problems of a parsed program against the tunnel (without its syntax problems, which
     parse() gives)."""
-    return Checker(prog, ctx, syntax_errors).run()
+    return Checker(prog, ctx, syntax_errors, budget).run()
 
 
 # ---------------------------------------------------------------- the plan (a dry run)
@@ -1219,8 +1260,10 @@ class _PlanFull(Exception):
 
 
 class Planner:
-    def __init__(self, prog: dict, ctx: Context) -> None:
+    def __init__(self, prog: dict, ctx: Context, budget: Budget | None = None) -> None:
         self.prog, self.ctx = prog, ctx
+        self.budget = budget or Budget()
+        self.formulas: dict[str, Formula | None] = {}
         self.t = 0.0
         self.estimated = False
         self.truncated = False
@@ -1240,9 +1283,9 @@ class Planner:
         return hits[0] if len(hits) == 1 else None
 
     def span(self, o: Out, t0: float, t1: float, a: float | None, b: float | None, kind: str, sid: str | None) -> None:
-        if self.n_spans >= PLAN_MAX_SPANS:
+        if self.n_spans >= PLAN_MAX_SPANS:  # the timeline is full; the plan's length goes on
             self.truncated = True
-            raise _PlanFull
+            return
         self.n_spans += 1
         self.spans.setdefault(o.name, []).append({"t0": round(t0, 2), "t1": round(t1, 2), "from": a, "to": b,
                                                   "kind": kind, "id": sid})
@@ -1273,14 +1316,24 @@ class Planner:
             self.truncated = True
             raise _PlanFull
 
+    def formula(self, text: str) -> Formula | None:
+        if text not in self.formulas:
+            try:
+                self.formulas[text] = parse_expr(text)
+            except SyntaxProblem:
+                self.formulas[text] = None
+        return self.formulas[text]
+
     def value_of(self, text: str, env: dict[str, float]) -> float | None:
-        try:
-            f = parse_expr(text)
-        except SyntaxProblem:
+        f = self.formula(text)
+        if f is None:
             return None
         if any(n not in env for n in f.names):
             self.estimated = True
             return None
+        if not self.budget.take(_size(f)):
+            self.truncated = True
+            raise _PlanFull
         return f.evaluate(env)
 
     def cond(self, text: str, env: dict[str, float]) -> bool:
@@ -1310,10 +1363,18 @@ class Planner:
                 except _PlanFull:
                     break
         spans: dict[str, list[dict]] = {}
+        est = [(round(a, 2), round(b, 2)) for a, b in self.estimates]
+        ends = [b for _, b in est]
+        n = 0
         for name, lane in self.spans.items():
-            out = []
+            out: list[dict] = []
             for sp in lane:
-                out.extend(self.split(sp) if sp["kind"] == "hold" else [sp])
+                parts = self.split(sp, est, ends) if sp["kind"] == "hold" else [sp]
+                if n + len(parts) > PLAN_MAX_SPANS:  # the timeline stays small, whatever was planned
+                    parts = parts[: max(0, PLAN_MAX_SPANS - n)]
+                    self.truncated = True
+                n += len(parts)
+                out.extend(parts)
             spans[name] = out
         return {"duration_s": round(end, 1), "estimated": self.estimated or self.truncated, "truncated": self.truncated,
                 "captures": self.captures, "outputs": [o.name for o in self.used.values()],
@@ -1326,12 +1387,15 @@ class Planner:
         except _PlanFull:
             pass
 
-    def split(self, sp: dict) -> list[dict]:
-        """A hold, in parts: where it lies inside an estimated wait it is an estimate."""
+    @staticmethod
+    def split(sp: dict, est: list[tuple[float, float]], ends: list[float]) -> list[dict]:
+        """A hold, in parts: where it lies inside an estimated wait it is an estimate. The waits
+        are in time order: only those inside the hold are looked at."""
         out, t = [], sp["t0"]
-        for a, b in self.estimates:
-            a, b = round(a, 2), round(b, 2)
-            if b <= t or a >= sp["t1"]:
+        for a, b in itertools.islice(est, bisect.bisect_right(ends, t), None):
+            if a >= sp["t1"]:
+                break
+            if b <= t:
                 continue
             if a > t:
                 out.append({**sp, "t0": t, "t1": a})
@@ -1358,6 +1422,8 @@ class Planner:
                 return
             self.steps += 1
             if self.steps > PLAN_MAX_STEPS:
+                self.budget.out = True  # as much work as a plan may take
+            if not self.budget.take(3):
                 self.truncated = True
                 raise _PlanFull
             getattr(self, "p_" + s["t"])(s, env)
@@ -1464,10 +1530,10 @@ class Planner:
             self.block(s["else"], env)
 
 
-def plan(prog: dict, ctx: Context) -> dict:
+def plan(prog: dict, ctx: Context, budget: Budget | None = None) -> dict:
     """A dry run with the tunnel's model: the estimated length (estimated: it contains waits for a
     condition or for steady air), the captures per table, the outputs used and their timeline."""
-    return Planner(prog, ctx).run()
+    return Planner(prog, ctx, budget).run()
 
 
 # ---------------------------------------------------------------- all of it
@@ -1479,10 +1545,15 @@ def analyse(code: str, ctx: Context, tree: dict | None = None) -> dict:
         if tree is not None:
             keep_ids(prog, tree)
         syntax_ok = not any(p["syntax"] for p in problems)
-        problems = problems + check(prog, ctx, not syntax_ok)
+        budget = Budget()
+        problems = problems + check(prog, ctx, not syntax_ok, budget)
+        planned = plan(prog, ctx, budget)
+        if budget.out:
+            problems.append(problem(None, None, "warning", "The sequence is too large to plan in full: its length and "
+                                                           "timeline are estimates."))
         problems.sort(key=lambda p: (p["line"] or 0, p["severity"] != "error"))
         return {"code": code, "formatted": format_program(prog) if syntax_ok else None, "program": prog,
-                "problems": problems, "plan": plan(prog, ctx)}
+                "problems": problems, "plan": planned}
     except (RecursionError, ArithmeticError, ProgramError) as e:  # a backstop: the limits above should prevent it
         msg = ("The sequence is nested too deeply to be read." if isinstance(e, RecursionError) else
                "A number in the sequence is out of range: check its times and rates." if isinstance(e, ArithmeticError)

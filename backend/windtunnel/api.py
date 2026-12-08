@@ -888,7 +888,7 @@ class CheckBody(Body):
 
 
 SEQUENCE_STATUS = {"not_found": 404, "name_taken": 409, "busy": 409, "cannot_start": 409, "running": 409,
-                   "not_running": 409, "no_wait": 409, "paused": 409}
+                   "not_running": 409, "no_wait": 409, "paused": 409, "check_busy": 503}
 
 
 def _sequence_error(e: SequenceError) -> HTTPException:

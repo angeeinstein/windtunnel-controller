@@ -17,6 +17,7 @@ import logging
 import math
 import re
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -37,6 +38,7 @@ NODE_TIMEOUT_S = 2.0  # a node output that takes longer to be sent fails the seq
 STOP_WAIT_S = 5.0  # Stop waits this long for the sequence to end, then cancels it
 MAX_RUN_S = 24 * 3600.0  # a sequence that runs longer (paused or not) fails
 MAX_ROWS = 10_000  # rows of one results table in one run
+CHECK_WAIT_S = 10.0  # a check waits this long for the one before it, then the server says it is busy
 LATE_TICKS = 10  # a capture waits up to 1 s for samples measured before its end that arrive late
 
 
@@ -73,6 +75,8 @@ class SequenceRunner:
         self._starting: int | None = None  # the sequence being checked before it starts
         self._start_cancelled: str | None = None  # STOP or Stop came while it was checked
         self.blocked: Callable[[], str | None] = lambda: None  # what else holds the tunnel (the tuning, Core sets it)
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sequence-check")
+        self._check_lock = asyncio.Lock()
         self._reset()
         store.subscribe(self._on_samples)
         control.on_stop.append(self._on_stop)
@@ -166,25 +170,38 @@ class SequenceRunner:
                 "outputs": res["plan"]["outputs"],
                 "offline": sorted({o.node_name for o in used.values() if o.node and not o.online and o.node_name})}
 
+    async def _offload(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """Checks run one at a time, on their own thread: however many screens ask, the control
+        loop keeps its pace. A request that waits too long is told to try again."""
+        try:
+            await asyncio.wait_for(self._check_lock.acquire(), CHECK_WAIT_S)
+        except TimeoutError as e:
+            raise SequenceError("check_busy", "The server is busy checking other sequences: try again in a "
+                                              "moment.") from e
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
+        finally:
+            self._check_lock.release()
+
     async def analyse(self, code: str, tree: dict | None = None) -> dict:
         """The check of code (or of a block editor's tree) against the tunnel as it is now. The
         context is read here; the work runs in a thread, so the control loop keeps its pace."""
         ctx = self.context()
         if tree is not None:
-            return await asyncio.to_thread(L.analyse, code, ctx, tree)
-        return await asyncio.to_thread(L.analyse, code, ctx)
+            return await self._offload(L.analyse, code, ctx, tree)
+        return await self._offload(L.analyse, code, ctx)
 
     async def list(self) -> list[dict]:
         ctx = self.context()
         rows = [dict(r) for r in self.db.query("SELECT * FROM sequences ORDER BY id")]
-        return await asyncio.to_thread(lambda: [self._entry(r, ctx) for r in rows])
+        return await self._offload(lambda: [self._entry(r, ctx) for r in rows])
 
     async def get(self, seq_id: int) -> dict:
         rows = self.db.query("SELECT * FROM sequences WHERE id=?", (seq_id,))
         if not rows:
             raise SequenceError("not_found", "There is no such sequence.")
         ctx = self.context()
-        return await asyncio.to_thread(self._entry, dict(rows[0]), ctx)
+        return await self._offload(self._entry, dict(rows[0]), ctx)
 
     async def save(self, seq_id: int | None, name: str, code: str) -> dict:
         """Saves a sequence, also with errors (a draft: not runnable until they are fixed)."""
@@ -263,7 +280,7 @@ class SequenceRunner:
         ctx = self.context()
         self._starting, self._start_cancelled = seq_id, None
         try:
-            res = await asyncio.to_thread(L.analyse, r["code"], ctx)
+            res = await self._offload(L.analyse, r["code"], ctx)
         finally:
             self._starting = None
         if self._start_cancelled:  # STOP while it was checked: it never starts (nor touches the fan)
@@ -327,7 +344,7 @@ class SequenceRunner:
             return
         if not self._ending:
             self._end_req = ("stopped", message, self._line())
-            if self.control.mode != "stopped":
+            if self.control.mode != "stopped" and not self._taken_over():
                 self.control.stop("sequence_stopped")
         with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
             await asyncio.wait_for(asyncio.shield(task), STOP_WAIT_S)
@@ -375,6 +392,16 @@ class SequenceRunner:
         except asyncio.CancelledError:
             self._close(outcome, message, line)
             raise
+
+    def _taken_over(self) -> bool:
+        """The fan runs, and not as the sequence last set it: the operator holds it now."""
+        c = self.control
+        mode, target, manual = self._exp
+        if c.mode == "stopped":
+            return False
+        if c.mode != mode:
+            return True
+        return abs(c.target - target) > 1e-6 if mode == "airspeed" else abs(c.manual - manual) > 1e-6
 
     def _check(self) -> None:
         """Ends the program when asked to (STOP, Stop, an alarm) or when the operator took over
@@ -769,6 +796,7 @@ class SequenceRunner:
         hold it now. Values of a ramp cut short are stored where they are (the AoA too). Whatever
         fails on the way (a node, the disk), the sequence is closed."""
         assert self.active
+        takeover = takeover or self._taken_over()  # also when a failure was noticed first
         self._ending = True
         self._end_req = None
         self.paused = False

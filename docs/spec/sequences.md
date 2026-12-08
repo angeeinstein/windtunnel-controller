@@ -161,12 +161,13 @@ and each `capture` become events in the run.
   in one run) ends the sequence as `failed` with the message and the line. A line of `at end` that
   fails makes a finished sequence `failed` too.
 * **STOP** (anywhere) or the sequence's Stop ends the sequence as `stopped`: Stop turns the fan
-  off at once, before anything else (also when a node hangs); then `at end` runs (without
+  off at once, before anything else (also when a node hangs), unless the operator has taken it over; then `at end` runs (without
   airspeed/fan). A sequence that does not end within 5 s of Stop is cancelled and closed.
 * A **takeover by hand** (another mode chosen, or the airspeed/fan target changed on the Tunnel
   screen) also ends it as `stopped`, but the fan stays as the operator just set it: they hold it
   now, and turning it off under them would surprise them. `at end` still runs, without its
-  airspeed/fan lines.
+  airspeed/fan lines. A takeover noticed only at the end (after a node that did not answer, or
+  before the sequence's Stop) leaves the fan to the operator just the same.
 * At every other end (finished, failed, a `stop "…"` line, STOP or Stop) the fan turns off; then
   `at end`. Other outputs keep their last value unless `at end` sets them. A motor (a servo used
   as motor, later) goes to 0.
@@ -214,7 +215,7 @@ C_L vs α, C_D vs α, C_L vs C_D (drag polar) and lift vs α when those columns 
 | 🔒 `POST /api/sequences {name, code}` / 🔒 `PUT /api/sequences/{id} {name, code}` | Saves (also with errors, as a draft: `runnable: false`). Name 1–80 characters, unique. Code at most 20 000 characters. A running sequence (or one starting) can't be changed: 409 `running`, “Stop the sequence to change it.” (the runner keeps the program it started with). |
 | 🔒 `DELETE /api/sequences/{id}` | Deletes the sequence; its results stay (with the sequence's name). |
 | `GET /api/sequences/names` | The names code uses, exactly as the check resolves them (for the block editor's pickers): `{outputs: [{name, key, label, kind, unit, min, max, node, node_name, online, builtin}], channels: [{name, key, unit}], reserved}`. `name` is how code must write the output; `builtin`: the tunnel's airspeed and fan; `reserved`: names the tunnel keeps (`airspeed`, `fan`, and `aoa` while an output is chosen for the angle of attack). |
-| `POST /api/sequences/check {code} \| {program}` | → `{code, formatted, program, problems, plan}` (no PIN; nothing saved). `code`: the code sent, or the program written as code; lines and problems refer to it. `formatted`: its canonical form, `null` while a line can't be read. |
+| `POST /api/sequences/check {code} \| {program}` | → `{code, formatted, program, problems, plan}` (no PIN; nothing saved). `code`: the code sent, or the program written as code; lines and problems refer to it. `formatted`: its canonical form, `null` while a line can't be read. Checks run one at a time on their own thread; one that waits over 10 s for the others gets 503 `check_busy` (“try again in a moment”). One check and its plan do a bounded amount of work: a sequence too large for it is checked and planned in part, with a warning (never an error: it can still run). |
 | `POST /api/sequences/{id}/start` | 409 `cannot_start` with the first error, or what is busy; also when STOP or Stop came while it was being checked (it then never starts). |
 | `POST /api/sequences/pause {paused}` · `POST /api/sequences/skip-wait` · `POST /api/sequences/stop` | |
 | `GET /api/sequences/results?run=` · `GET /api/sequences/results/runs?sequence=` · `GET …/export` | Results (above); the list of runs that have results, of one sequence or (without `sequence`) all: `{runs: [{run_id, run, sequence_id, sequence, t0, t1, tables: [{name, rows}]}]}`. |

@@ -1141,18 +1141,27 @@ def test_a_sequence_being_started_cannot_be_deleted(client):
     assert client.delete(f"/api/sequences/{a['id']}").status_code == 200
 
 
-def test_many_loop_variables_in_one_value_are_checked_within_bounds(ctx):
-    import time
-
+def test_many_loop_variables_in_one_value_are_checked_within_bounds(ctx, monkeypatch):
     n = 20
     code = "".join(f"for a{i} = [0 1]\n" for i in range(n)) + "set airspeed to " + " + ".join(f"a{i}" for i in range(n)) \
         + "\n" + "end\n" * n
-    t = time.perf_counter()
-    res = L.analyse(code, ctx)
-    assert time.perf_counter() - t < 0.5
-    assert [p["message"] for p in res["problems"]] == [
+    count = {"n": 0}
+    evaluate = L.Formula.evaluate
+
+    def counted(self, env):
+        count["n"] += 1
+        return evaluate(self, env)
+
+    monkeypatch.setattr(L.Formula, "evaluate", counted)
+    prog, _ = L.parse(code)
+    problems = L.check(prog, ctx)
+    assert count["n"] == L.MAX_COMBOS  # not 2^20
+    assert [p["message"] for p in problems] == [
         "The check can't try every combination of the loop values in “" + " + ".join(f"a{i}" for i in range(n))
         + "” (it tried 5000): the rest is checked while it runs."]
+    res = L.analyse(code, ctx)  # a million rounds: the plan stops within the work budget
+    assert res["plan"]["truncated"] and "The sequence is too large to plan in full: its length and timeline are " \
+        "estimates." in [p["message"] for p in res["problems"]]
     # 12 binary loops are 4096 combinations: all of them are tried, and the limit is found
     code = "".join(f"for a{i} = [0 2.5]\n" for i in range(12)) + "set airspeed to " + " + ".join(f"a{i}" for i in range(12)) \
         + "\n" + "end\n" * 12
@@ -1261,3 +1270,104 @@ def test_an_output_keeps_its_last_value_to_the_end_of_the_plan(ctx):
     plan = L.analyse("set aoa to 5\nwait 10 s\nat end\n    set aoa to 0\nend", ctx)["plan"]
     assert [(x["t0"], x["t1"], x["to"], x["kind"]) for x in plan["spans"]["aoa"]] == [
         (0.0, 0.0, 5, "step"), (0.0, 10.0, 5, "hold"), (10.0, 10.0, 0, "step")]
+
+
+# ---------------------------------------------------------------- final review
+async def _hang_at_line(t, line):
+    hang = asyncio.Event()
+
+    async def stuck(msg):
+        await hang.wait()
+
+    t.core.hub.sessions["wt-aoa"].send = stuck
+    while not (t.core.sequences.cur and t.core.sequences.cur["line"] == line):  # noqa: ASYNC110 - the runner's own state
+        await asyncio.sleep(0.01)
+    return hang
+
+
+async def test_a_takeover_during_a_hanging_send_leaves_the_fan_to_the_operator(tmp_path):
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    seq = await r.save(None, "T", "set airspeed to 8\nwait 1 s\nset aoa to 5\nwait 1 min")
+    await r.start(seq["id"])
+    hang = await _hang_at_line(t, 3)
+    t.control.set_target(4.0)  # the operator, on the Tunnel screen, while the node does not answer
+    await asyncio.wait_for(r.task, 10)
+    end = t.core.db.last_event("sequence.ended", now_us() + 10**6)["data"]
+    assert end["outcome"] == "failed" and "does not answer" in end["message"]
+    assert t.control.mode == "airspeed" and t.control.target == 4.0  # left to the operator
+    hang.set()
+
+
+async def test_the_sequences_stop_after_a_takeover_leaves_the_fan(tmp_path):
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    seq = await r.save(None, "T", "set airspeed to 8\nwait 1 s\nset aoa to 5\nwait 1 min")
+    await r.start(seq["id"])
+    hang = await _hang_at_line(t, 3)
+    t.control.set_target(4.0)
+    await r.stop()
+    assert r.active is None and t.control.mode == "airspeed" and t.control.target == 4.0
+    hang.set()
+
+
+HEAVY = {
+    "ifs": "for a = 1:100\nfor b = 1:100\n" + "if a*b > 5000\nend\n" * 1100 + "end\nend\n",
+    "sets": "for a = 1:100\nfor b = 1:100\n" + "set airspeed to a*b/1000\n" * 790 + "end\nend\n",
+    "waits": "for a = 1:1000\nfor b = 1:100\n" + "wait until lift > 1 (max 0.1 s)\n" * 30 + "set flap to 1\nset flap to 2\nend\nend\n",
+}
+
+
+@pytest.mark.parametrize("name", list(HEAVY))
+def test_one_check_does_a_bounded_amount_of_work(ctx, monkeypatch, name):
+    import time
+
+    budgets: list = []
+    real = L.Budget
+
+    def spy():
+        budgets.append(real())
+        return budgets[-1]
+
+    monkeypatch.setattr(L, "Budget", spy)
+    t = time.perf_counter()
+    res = L.analyse(HEAVY[name], ctx)
+    assert time.perf_counter() - t < 5  # a wide bound; the counted work below is the real test
+    assert len(budgets) == 1 and budgets[0].left >= -200  # one budget for check and plan, kept (one step over at most)
+    assert sum(len(v) for v in res["plan"]["spans"].values()) <= L.PLAN_MAX_SPANS
+    assert not [p for p in res["problems"] if p["severity"] == "error"]  # a valid program stays runnable
+
+
+async def test_checks_run_one_at_a_time_and_a_long_queue_is_told_to_wait(tmp_path, monkeypatch):
+    import threading
+
+    from windtunnel import sequences as S
+    from windtunnel.sequences import SequenceError
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    r = core.sequences
+    held, entered = threading.Event(), threading.Event()
+    running = {"now": 0, "most": 0}
+    real = L.analyse
+
+    def slow(code, ctx, tree=None):
+        running["now"] += 1
+        running["most"] = max(running["most"], running["now"])
+        entered.set()
+        held.wait(5)
+        running["now"] -= 1
+        return real(code, ctx)
+
+    monkeypatch.setattr(L, "analyse", slow)
+    monkeypatch.setattr(S, "CHECK_WAIT_S", 0.2)
+    first = asyncio.create_task(r.analyse("wait 1 s"))
+    await asyncio.to_thread(entered.wait, 5)
+    with pytest.raises(SequenceError) as e:
+        await r.analyse("wait 2 s")
+    assert e.value.code == "check_busy"
+    monkeypatch.setattr(S, "CHECK_WAIT_S", 10.0)
+    second = asyncio.create_task(r.analyse("wait 3 s"))
+    await asyncio.sleep(0.05)
+    held.set()
+    assert (await first)["plan"]["duration_s"] == 1 and (await second)["plan"]["duration_s"] == 3
+    assert running["most"] == 1
