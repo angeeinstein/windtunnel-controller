@@ -218,6 +218,8 @@ function Ended({ name, seq, ev, runId, warnings }: { name: string; seq: Sequence
   const ended = ev ?? (seq?.last_run?.outcome ? { outcome: seq.last_run.outcome, message: seq.last_run.message, line: seq.last_run.line } : null);
   const seqId = seq?.id ?? ev?.id ?? 0;
   const [o, cls] = OUTCOME[ended?.outcome ?? ''] ?? ['Ended', ''];
+  // The fan stops at the end, except after a takeover by hand: then it runs as the person set it.
+  const fanOn = useLive((s) => !!s.control && s.control.mode !== 'stopped');
   return (
     <section className="panel sq-runhead">
       <div className="sq-rh1">
@@ -230,7 +232,10 @@ function Ended({ name, seq, ev, runId, warnings }: { name: string; seq: Sequence
             {ended.outcome === 'failed' ? `Stopped by a problem: ${ended.message || 'see the recording'}` : ended.message || (ended.outcome === 'finished' ? 'Finished.' : 'Stopped.')}
             {ended.line ? ` (line ${ended.line})` : ''}
           </b>
-          <span>The fan is off. Other outputs keep their last value unless the sequence sets them under At the end.</span>
+          <span>
+            {fanOn ? 'The fan runs as it was set by hand.' : 'The fan is off.'} Other outputs keep their last value unless the sequence sets them under At
+            the end.
+          </span>
         </div>
       ) : null}
       <div className="sq-rbtns">
