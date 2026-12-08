@@ -886,7 +886,7 @@ class CheckBody(Body):
 
 
 SEQUENCE_STATUS = {"not_found": 404, "name_taken": 409, "busy": 409, "cannot_start": 409, "running": 409,
-                   "not_running": 409, "no_wait": 409}
+                   "not_running": 409, "no_wait": 409, "paused": 409}
 
 
 def _sequence_error(e: SequenceError) -> HTTPException:
@@ -894,40 +894,40 @@ def _sequence_error(e: SequenceError) -> HTTPException:
 
 
 @router.get("/sequences")
-def sequences(c: Core = Depends(core)) -> dict:
-    return {"sequences": c.sequences.list(), "status": c.sequences.status()}
+async def sequences(c: Core = Depends(core)) -> dict:
+    return {"sequences": await c.sequences.list(), "status": c.sequences.status()}
 
 
 @router.post("/sequences/check")
-def check_sequence(body: CheckBody, c: Core = Depends(core)) -> dict:
+async def check_sequence(body: CheckBody, c: Core = Depends(core)) -> dict:
     """Reads code, or a program tree from the block editor, and checks it against the tunnel as
     it is now: {code, formatted, program, problems, plan}. Nothing is saved."""
-    try:
-        if body.program is not None:
-            res = seq_lang.analyse_program(body.program, c.sequences.context())
-        elif body.code is not None:
-            res = seq_lang.analyse(body.code, c.sequences.context())
-        else:
-            raise fail(400, "invalid_request", "Send the code or the program.")
-    except seq_lang.ProgramError as e:
-        raise fail(400, "invalid_program", str(e)) from e
-    if len(res["code"]) > MAX_CODE:
-        raise fail(400, "too_long", f"A sequence can have at most {MAX_CODE} characters.")
-    return res
+    if body.program is not None:
+        try:
+            code = seq_lang.format_program(body.program)
+        except (seq_lang.ProgramError, RecursionError) as e:
+            raise fail(400, "invalid_program", str(e) if isinstance(e, seq_lang.ProgramError)
+                       else "The program is nested too deeply.") from e
+        if len(code) > MAX_CODE:
+            raise fail(400, "too_long", f"A sequence can have at most {MAX_CODE} characters.")
+        return await c.sequences.analyse(code, body.program)
+    if body.code is not None:
+        return await c.sequences.analyse(body.code)
+    raise fail(400, "invalid_request", "Send the code or the program.")
 
 
 @router.post("/sequences", dependencies=ADMIN)
-def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
+async def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
     try:
-        return c.sequences.save(None, body.name, body.code)
+        return await c.sequences.save(None, body.name, body.code)
     except SequenceError as e:
         raise _sequence_error(e) from e
 
 
 @router.put("/sequences/{seq_id}", dependencies=ADMIN)
-def update_sequence(seq_id: RowId, body: SequenceBody, c: Core = Depends(core)) -> dict:
+async def update_sequence(seq_id: RowId, body: SequenceBody, c: Core = Depends(core)) -> dict:
     try:
-        return c.sequences.save(seq_id, body.name, body.code)
+        return await c.sequences.save(seq_id, body.name, body.code)
     except SequenceError as e:
         raise _sequence_error(e) from e
 
@@ -946,7 +946,7 @@ async def start_sequence(seq_id: RowId, c: Core = Depends(core)) -> dict:
     if _tuning_running(c):
         raise fail(409, "cannot_start", "The controller tuning is running. Start the sequence when it is done.")
     try:
-        return {"status": c.sequences.start(seq_id)}
+        return {"status": await c.sequences.start(seq_id)}
     except SequenceError as e:
         if e.code == "not_found":
             raise _sequence_error(e) from e

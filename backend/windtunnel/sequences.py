@@ -33,6 +33,11 @@ log = logging.getLogger(__name__)
 MAX_NAME = 80
 MAX_CODE = 20_000
 RAMP_SEND_S = 0.2  # a node output's ramp is sent at 5 Hz
+NODE_TIMEOUT_S = 2.0  # a node output that takes longer to be sent fails the sequence
+STOP_WAIT_S = 5.0  # Stop waits this long for the sequence to end, then cancels it
+MAX_RUN_S = 24 * 3600.0  # a sequence that runs longer (paused or not) fails
+MAX_ROWS = 10_000  # rows of one results table in one run
+LATE_TICKS = 10  # a capture waits up to 1 s for samples measured before its end that arrive late
 
 
 class SequenceError(ValueError):
@@ -65,6 +70,7 @@ class SequenceRunner:
         self.active: dict | None = None  # {id, name, run_id, started, program, plan}
         self.task: asyncio.Task | None = None
         self.paused = False
+        self._starting = False
         self._reset()
         store.subscribe(self._on_samples)
         control.on_stop.append(self._on_stop)
@@ -82,8 +88,12 @@ class SequenceRunner:
         self.var_units: dict[str, str] = {}
         self._end_req: tuple[str, str, int | None] | None = None
         self._exp: tuple[str, float, float] = ("stopped", 0.0, 0.0)  # mode, target, fan power the sequence expects
-        self._acc: dict[str, list[float]] | None = None  # a capture's sums per channel key: n, mean, m2
+        self._cap: dict | None = None  # a capture: {t0, t1, acc: {key: [n, mean, m2]}, latest: {key: t}}
         self._ending = False
+        self._takeover = False
+        self._aoa_unsaved: float | None = None  # the AoA of a ramp, not stored yet
+        self._row_count: dict[str, int] = {}  # rows per results table in this run
+        self._t_start = 0.0
         self._step_line: int | None = None
         self._formulas: dict[str, Formula] = {}
 
@@ -123,26 +133,45 @@ class SequenceRunner:
         return ctx
 
     # --- saved sequences ------------------------------------------------------------------------
-    def _entry(self, r: Any, ctx: L.Context) -> dict:
-        res = L.analyse(r["code"], ctx)
+    @staticmethod
+    def _entry(r: dict, ctx: L.Context) -> dict:
+        """A list entry. Pure (it runs in a thread): one sequence that can't be read never breaks
+        the list."""
+        entry = {"id": r["id"], "name": r["name"], "code": r["code"], "updated": r["updated"], "runnable": False,
+                 "duration_s": 0.0, "estimated": True, "outputs": [], "offline": [],
+                 "last_run": json.loads(r["last_run"]) if r["last_run"] else None}
+        try:
+            res = L.analyse(r["code"], ctx)
+        except Exception:  # noqa: BLE001 - listed as not runnable; the check says why when it is opened
+            log.exception("sequence %s could not be checked", r["id"])
+            return entry
         used = {o.key: o for name in res["plan"]["outputs"] for o in ctx.resolve(name)}
-        return {"id": r["id"], "name": r["name"], "code": r["code"], "updated": r["updated"],
-                "runnable": not any(p["severity"] == "error" for p in res["problems"]),
+        return {**entry, "runnable": not any(p["severity"] == "error" for p in res["problems"]),
                 "duration_s": res["plan"]["duration_s"], "estimated": res["plan"]["estimated"],
-                "outputs": res["plan"]["outputs"], "last_run": json.loads(r["last_run"]) if r["last_run"] else None,
+                "outputs": res["plan"]["outputs"],
                 "offline": sorted({o.node_name for o in used.values() if o.node and not o.online and o.node_name})}
 
-    def list(self) -> list[dict]:
+    async def analyse(self, code: str, tree: dict | None = None) -> dict:
+        """The check of code (or of a block editor's tree) against the tunnel as it is now. The
+        context is read here; the work runs in a thread, so the control loop keeps its pace."""
         ctx = self.context()
-        return [self._entry(r, ctx) for r in self.db.query("SELECT * FROM sequences ORDER BY id")]
+        if tree is not None:
+            return await asyncio.to_thread(L.analyse, code, ctx, tree)
+        return await asyncio.to_thread(L.analyse, code, ctx)
 
-    def get(self, seq_id: int) -> dict:
+    async def list(self) -> list[dict]:
+        ctx = self.context()
+        rows = [dict(r) for r in self.db.query("SELECT * FROM sequences ORDER BY id")]
+        return await asyncio.to_thread(lambda: [self._entry(r, ctx) for r in rows])
+
+    async def get(self, seq_id: int) -> dict:
         rows = self.db.query("SELECT * FROM sequences WHERE id=?", (seq_id,))
         if not rows:
             raise SequenceError("not_found", "There is no such sequence.")
-        return self._entry(rows[0], self.context())
+        ctx = self.context()
+        return await asyncio.to_thread(self._entry, dict(rows[0]), ctx)
 
-    def save(self, seq_id: int | None, name: str, code: str) -> dict:
+    async def save(self, seq_id: int | None, name: str, code: str) -> dict:
         """Saves a sequence, also with errors (a draft: not runnable until they are fixed)."""
         name = " ".join(name.split())
         if not 1 <= len(name) <= MAX_NAME:
@@ -157,7 +186,7 @@ class SequenceRunner:
         elif not self.db.execute("UPDATE sequences SET name=?, code=?, updated=? WHERE id=?", (name, code, now_us(), seq_id)).rowcount:
             raise SequenceError("not_found", "There is no such sequence.")
         self.events("sequences.changed", {"id": seq_id})
-        return self.get(seq_id)  # type: ignore[arg-type]
+        return await self.get(seq_id)  # type: ignore[arg-type]
 
     def delete(self, seq_id: int) -> None:
         """Deletes a sequence; its results stay (with its name)."""
@@ -187,26 +216,37 @@ class SequenceRunner:
                 "doing": self.doing, "started": a["started"], "run_id": a["run_id"]}
 
     # --- starting and the operator's commands ---------------------------------------------------
-    def start(self, seq_id: int) -> dict:
-        """Starts a sequence: it must check without errors against the tunnel as it is now. It
-        takes over the fan as it is (stopped, or running under the operator)."""
-        if self.active:
-            raise SequenceError("busy", f"“{self.active['name']}” is running. Stop it first.")
-        rows = self.db.query("SELECT * FROM sequences WHERE id=?", (seq_id,))
-        if not rows:
-            raise SequenceError("not_found", "There is no such sequence.")
-        r = rows[0]
+    def _can_start(self) -> None:
+        if self.active or self._starting:
+            name = self.active["name"] if self.active else "Another sequence"
+            raise SequenceError("busy", f"“{name}” is running. Stop it first." if self.active else
+                                "Another sequence is starting.")
         if self.control.hold:
             raise SequenceError("busy", f"{self.control.hold} is in progress. Start the sequence when it is done.")
         if self.control.saved_cfg is not None:
             raise SequenceError("busy", "The controller tuning is trying settings. Start the sequence when it is done.")
+
+    async def start(self, seq_id: int) -> dict:
+        """Starts a sequence: it must check without errors against the tunnel as it is now. It
+        takes over the fan as it is (stopped, or running under the operator)."""
+        self._can_start()
+        rows = self.db.query("SELECT * FROM sequences WHERE id=?", (seq_id,))
+        if not rows:
+            raise SequenceError("not_found", "There is no such sequence.")
+        r = rows[0]
         ctx = self.context()
-        res = L.analyse(r["code"], ctx)
+        self._starting = True
+        try:
+            res = await asyncio.to_thread(L.analyse, r["code"], ctx)
+        finally:
+            self._starting = False
+        self._can_start()  # again: things may have changed while it was checked
         errors = [p for p in res["problems"] if p["severity"] == "error"]
         if errors:
             raise SequenceError("cannot_start", _problem_text(errors[0]))
         loop = asyncio.get_running_loop()
         self._reset()
+        self._t_start = self.now()
         prog = res["program"]
         for s in [*L.walk(prog["body"]), *L.walk(prog["at_end"])]:
             if s["t"] == "set":
@@ -239,25 +279,36 @@ class SequenceRunner:
     def skip_wait(self) -> None:
         if not self.active:
             raise SequenceError("not_running", "No sequence is running.")
+        if self.paused:
+            raise SequenceError("paused", "The sequence is paused: continue it first.")
         if not self.cur or self.cur["t"] != "wait":
             raise SequenceError("no_wait", "The sequence is not waiting right now.")
         self.skip = True
         self.db.event("sequence.skip_wait", {"line": self._line()})
 
     async def stop(self, message: str = "Stopped by hand.") -> None:
-        """Ends the running sequence as stopped (the fan turns off, then at end runs) and waits
-        until it has ended."""
+        """Ends the running sequence as stopped: the fan turns off at once (unless the operator
+        has taken it over), then at end runs. Waits until it has ended; a sequence stuck on
+        something (a node that does not answer) is cancelled."""
         task = self.task
         if not self.active or task is None:
             return
         if not self._ending:
             self._end_req = ("stopped", message, self._line())
+            if self.control.mode != "stopped":
+                self.control.stop("sequence_stopped")
         with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
-            await asyncio.wait_for(asyncio.shield(task), 5.0)
+            await asyncio.wait_for(asyncio.shield(task), STOP_WAIT_S)
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(task), 1.0)
+        if self.active and self.task is task:  # never left active by a task that did not end
+            self._close("stopped", message, self._line())
 
     def _on_stop(self, reason: str) -> None:
         """The fan was stopped: by STOP (anywhere), or by the controller itself (an alarm)."""
-        if not self.active or self._ending:
+        if not self.active or self._ending or self._end_req:
             return
         if reason in ("user", "sequence_stopped"):
             req = ("stopped", "Stopped with STOP.")
@@ -282,7 +333,11 @@ class SequenceRunner:
         except Exception as e:  # noqa: BLE001 - whatever went wrong, the sequence ends and the fan stops
             log.exception("sequence failed")
             outcome, message, line = "failed", f"An error in the control software: {e}", self._line()
-        await self._finish(outcome, message, line, takeover)
+        try:
+            await self._finish(outcome, message, line, takeover)
+        except asyncio.CancelledError:
+            self._close(outcome, message, line)
+            raise
 
     def _check(self) -> None:
         """Ends the program when asked to (STOP, Stop, an alarm) or when the operator took over
@@ -301,6 +356,11 @@ class SequenceRunner:
             raise _End("stopped", f"The fan was switched to {what} by hand.", line, takeover=True)
         if mode == "airspeed" and abs(c.target - target) > 1e-6:
             raise _End("stopped", "The airspeed target was changed by hand.", line, takeover=True)
+        if mode == "airspeed" and c.target > c.cfg.max_airspeed + 1e-6:
+            raise _End("failed", f"The maximum airspeed was lowered to {num_text(c.cfg.max_airspeed)} m/s, below the "
+                                 f"sequence's {num_text(round(c.target, 3))} m/s.", line)
+        if self.now() - self._t_start > MAX_RUN_S:
+            raise _End("failed", f"The sequence ran longer than {MAX_RUN_S / 3600:.0f} h.", line)
         if mode == "manual" and abs(c.manual - manual) > 1e-6:
             raise _End("stopped", "The fan power was changed by hand.", line, takeover=True)
 
@@ -321,11 +381,18 @@ class SequenceRunner:
             self._step_line = s["line"]
             self.db.event("sequence.step", {"sequence": self.active["name"], "step": s["line"]})
 
+    async def _gate(self) -> None:
+        """While paused, nothing goes on: no line starts and no condition is tested; only STOP,
+        Stop and the operator taking over end it."""
+        self._check()
+        while self.paused:
+            await self._tick()
+
     async def _block(self, stmts: list[dict], env: dict[str, float]) -> None:
         for s in stmts:
             if s["t"] == "note":
                 continue
-            self._check()
+            await self._gate()
             self._at(s)
             await getattr(self, "_x_" + s["t"])(s, env)
 
@@ -337,6 +404,9 @@ class SequenceRunner:
             await self._tick()
 
     def _fail(self, message: str) -> _End:
+        """A run error; an end asked for meanwhile (Stop, STOP) comes first."""
+        if self._end_req and not self._ending:
+            return _End(*self._end_req)
         return _End("failed", message, self._line())
 
     def _formula(self, text: str) -> Formula:
@@ -406,6 +476,7 @@ class SequenceRunner:
         t0, n = self.elapsed, 0
         try:
             while (n < limit if times else self.elapsed - t0 < limit):
+                await self._gate()
                 self._at(s)
                 if not self._eval(s["cond"], env):
                     break
@@ -450,29 +521,44 @@ class SequenceRunner:
                 return bool(self._eval(s["cond"], env))
             missed = f"“{s['cond']}” did not happen within {L.duration_text(limit)}."
         t = 0.0
-        while not done():
-            if self.skip:
+        while True:
+            await self._gate()
+            if self.skip or done():
                 return
             if t >= limit - 1e-9:
                 raise self._fail(missed)
             t += await self._tick()
 
     async def _x_capture(self, s: dict, env: dict[str, float]) -> None:
+        """Averages every channel over the capture's time, by when each sample was measured (a
+        node's batch may arrive late). A pause during a capture discards it: it starts again
+        when the sequence goes on, so its times and its values agree."""
         assert self.active
+        a = self.active
+        if self._row_count.get(s["table"], 0) >= MAX_ROWS:
+            raise self._fail(f"The results table “{s['table']}” has {MAX_ROWS} rows, as many as one run can have.")
         d = L.seconds(s["n"], s["unit"])
         self.doing = f"Capturing {L.duration_text(d)} into “{s['table']}”"
-        t0 = now_us()
-        self._acc = {}
         try:
-            t = 0.0
-            while t < d - 1e-9:
-                t += await self._tick()
+            while True:
+                await self._gate()
+                cap = self._cap = {"t0": now_us(), "t1": None, "acc": {}, "latest": {}}
+                t = 0.0
+                while t < d - 1e-9 and not self.paused:
+                    t += await self._tick()
+                if not self.paused:
+                    break
+            cap["t1"] = now_us()
+            for _ in range(LATE_TICKS):  # samples measured before the end may still be on their way
+                if all(cap["latest"].get(k, 0) >= cap["t1"] for k in cap["acc"]):
+                    break
+                await self._tick()
         finally:
-            acc, self._acc = self._acc, None
-        t1 = now_us()
+            self._cap = None
+        t0, t1 = cap["t0"], cap["t1"]
         values: dict[str, list] = {}
         units: dict[str, str] = {}
-        for key, (n, mean, m2) in sorted(acc.items()):
+        for key, (n, mean, m2) in sorted(cap["acc"].items()):
             ch = self.store.channels.get(key)
             if ch is None or not n:
                 continue
@@ -484,19 +570,22 @@ class SequenceRunner:
         row = {"t": (t0 + t1) // 2, "t0": t0, "t1": t1, "vars": loop_vars, "set": dict(self.set_values), "values": values,
                "units": {"vars": {v: self.var_units.get(v, "") for v in loop_vars},
                          "set": {k: out_units.get(k, "") for k in self.set_values}, "values": units}}
-        a = self.active
         rid = self.db.execute("INSERT INTO results(run_id, sequence_id, sequence, tbl, t, row) VALUES(?,?,?,?,?,?)",
                               (a["run_id"], a["id"], a["name"], s["table"], row["t"], json.dumps(row))).lastrowid
+        self._row_count[s["table"]] = self._row_count.get(s["table"], 0) + 1
         self.db.event("sequence.capture", {"table": s["table"], "row": rid, "t0": t0, "t1": t1, "line": s["line"],
                                            "sequence": a["name"], "run_id": a["run_id"]})
         self.events("results.changed", {"run_id": a["run_id"], "sequence_id": a["id"], "table": s["table"], "row": rid})
 
     def _on_samples(self, ch: Channel, samples: list[Sample]) -> None:
-        acc = self._acc
-        if acc is None or self.paused:
+        cap = self._cap
+        if cap is None:
             return
-        for _t, v, st in samples:
-            if v is None or st not in VALID:
+        t0, t1, acc, latest = cap["t0"], cap["t1"], cap["acc"], cap["latest"]
+        for t, v, st in samples:
+            if t > latest.get(ch.key, 0):
+                latest[ch.key] = t
+            if t < t0 or (t1 is not None and t > t1) or v is None or st not in VALID:
                 continue
             a = acc.get(ch.key)
             if a is None:
@@ -526,6 +615,9 @@ class SequenceRunner:
         frm = self._now_value(o)
         ramp = s["mode"] != "step" and not at_end and o.kind not in ("switch",)
         d = 0.0
+        if ramp and frm is None:
+            raise self._fail(f"{o.name}: where it is now is not known, so it can't ramp from there. Set it with a "
+                             f"step first (set {o.name} to …).")
         if ramp and frm is not None:
             d = L.seconds(s["dur"], s["dur_unit"]) if s["mode"] == "over" else abs(to - frm) / float(s["rate"])
         unit = "°" if o.unit == "°" else f" {o.unit}" if o.unit else ""
@@ -600,11 +692,15 @@ class SequenceRunner:
 
     async def _node(self, values: dict[str, float], o: L.Out, persist: bool) -> None:
         try:
-            await self.outputs.set(values, persist=persist, strict=True)
+            await asyncio.wait_for(self.outputs.set(values, persist=persist, strict=True), NODE_TIMEOUT_S)
         except OutputError as e:
             raise self._fail(f"{o.name}: {e.message}") from e
+        except TimeoutError as e:
+            raise self._fail(f"{o.name}: the node “{o.node_name}” does not answer.") from e
         if o.role == "aoa":
-            self.aoa_follows(next(iter(values.values())), persist)
+            v = next(iter(values.values()))
+            self.aoa_follows(v, persist)
+            self._aoa_unsaved = None if persist else v
 
     def _var_units(self, prog: dict) -> dict[str, str]:
         """A loop variable's unit: that of the output it is set to directly (set airspeed to v)."""
@@ -616,36 +712,45 @@ class SequenceRunner:
 
     # --- the end --------------------------------------------------------------------------------
     async def _finish(self, outcome: str, message: str, line: int | None, takeover: bool = False) -> None:
-        """Every end: the fan turns off, then at end runs (its sets at once; not the airspeed or
-        the fan). After a takeover by hand the fan stays as the operator set it: they hold it now.
-        Values of a ramp cut short are stored where they are."""
+        """Every end: the fan turns off first, then at end runs (its sets at once; not the
+        airspeed or the fan). After a takeover by hand the fan stays as the operator set it: they
+        hold it now. Values of a ramp cut short are stored where they are (the AoA too). Whatever
+        fails on the way (a node, the disk), the sequence is closed."""
         assert self.active
         self._ending = True
         self._end_req = None
         self.paused = False
-        self.doing = "Ending" if takeover else "Ending: the fan turns off"
         c = self.control
-        if c.mode != "stopped" and not takeover:
-            c.stop("sequence_end")
-        c.sequence_owner = None
-        for s in self.active["program"]["at_end"]:
-            o = self.outs.get(s["id"])
-            if s["t"] != "set" or o is None or o.kind in ("airspeed", "fan"):
-                continue
-            self._at(s)
-            self.doing = "Running at end"
-            try:
-                await self._x_set(s, {}, at_end=True)
-            except _End as e:
-                message = (message + " " if message else "") + f"At end, line {s['line']}: {e.message}"
-                if outcome == "finished":
-                    outcome, line = "failed", s["line"]
-            except Exception as e:  # noqa: BLE001 - the other lines of at end still run
-                log.exception("at end failed")
-                message = (message + " " if message else "") + f"At end, line {s['line']}: {e}"
-        with contextlib.suppress(Exception):
-            self.outputs.save()
-        self._close(outcome, message, line)
+        try:
+            if c.mode != "stopped" and not takeover:
+                c.stop("sequence_end")
+            c.sequence_owner = None
+            self.doing = "Ending" if takeover else "Ending: the fan turns off"
+            for s in self.active["program"]["at_end"]:
+                o = self.outs.get(s["id"])
+                if s["t"] != "set" or o is None or o.kind in ("airspeed", "fan"):
+                    continue
+                try:
+                    self._at(s)
+                    self.doing = "Running at end"
+                    await self._x_set(s, {}, at_end=True)
+                except _End as e:
+                    message = (message + " " if message else "") + f"At end, line {s['line']}: {e.message}"
+                    if outcome == "finished":
+                        outcome, line = "failed", s["line"]
+                except Exception as e:  # noqa: BLE001 - the other lines of at end still run
+                    log.exception("at end failed")
+                    message = (message + " " if message else "") + f"At end, line {s['line']}: {e}"
+                    if outcome == "finished":
+                        outcome, line = "failed", s["line"]
+            with contextlib.suppress(Exception):
+                self.outputs.save()
+            if self._aoa_unsaved is not None:
+                with contextlib.suppress(Exception):
+                    self.aoa_follows(self._aoa_unsaved, True)
+                self._aoa_unsaved = None
+        finally:
+            self._close(outcome, message, line)
 
     def _close(self, outcome: str, message: str, line: int | None) -> None:
         a = self.active
@@ -667,9 +772,10 @@ class SequenceRunner:
             self.cur = None
             self.loops = []
             self.paused = False
-            self._acc = None
+            self._cap = None
             self._ending = False
-            self.events("sequence.ended", data)
+            with contextlib.suppress(Exception):
+                self.events("sequence.ended", data)
 
     async def shutdown(self) -> None:
         await self.stop("The control software stopped.")
@@ -677,15 +783,29 @@ class SequenceRunner:
     # --- results --------------------------------------------------------------------------------
     @staticmethod
     def _columns(rows: list[dict]) -> list[dict]:
-        cols: dict[str, dict] = {}
+        """The columns of a table: its loop variables, the values set and the channels, each
+        with a key no other column has (a loop variable called airspeed is `airspeed_loop`,
+        beside the measured `airspeed`) and its name as written."""
+        found: dict[tuple[str, str], str] = {}
         for r in rows:
             for group in ("vars", "set", "values"):
                 units = (r.get("units") or {}).get(group) or {}
                 for k in r.get(group) or {}:
-                    key = f"set_{k}" if group == "set" else k
-                    cols.setdefault(key, {"key": key, "name": k, "group": group, "unit": units.get(k, "")})
-        order = {"vars": 0, "set": 1, "values": 2}
-        return sorted(cols.values(), key=lambda c: order[c["group"]])
+                    found.setdefault((group, k), units.get(k, ""))
+        order = {"values": 0, "vars": 1, "set": 2}  # the measured channels keep their names
+        taken: set[str] = set()
+        cols = []
+        for (group, name), unit in sorted(found.items(), key=lambda x: order[x[0][0]]):
+            key = {"vars": name, "set": f"set_{name}", "values": name}[group]
+            if key in taken or (group == "values" and f"{key}_std" in taken):
+                key = f"{name}_loop" if group == "vars" else key
+            base, i = key, 2
+            while key in taken:
+                key, i = f"{base}_{i}", i + 1
+            taken |= {key, f"{key}_std"} if group == "values" else {key}
+            cols.append({"key": key, "name": name, "group": group, "unit": unit})
+        show = {"vars": 0, "set": 1, "values": 2}
+        return sorted(cols, key=lambda c: show[c["group"]])
 
     def _rows(self, run_id: int) -> list[Any]:
         return self.db.query("SELECT * FROM results WHERE run_id=? ORDER BY id", (run_id,))
@@ -736,7 +856,7 @@ class SequenceRunner:
         for c in cols:
             group, name = c["group"], c["name"]
             if group == "values":
-                header += [name, f"{name}_std"]
+                header += [c["key"], f"{c['key']}_std"]
                 units += [c["unit"], c["unit"]]
                 getters += [lambda d, n=name: (d["values"].get(n) or [None])[0],
                             lambda d, n=name: (d["values"].get(n) or [None, None])[1]]
@@ -747,12 +867,17 @@ class SequenceRunner:
         buf = io.StringIO()
         w = csv.writer(buf, lineterminator="\n")
         w.writerow(_matlab_names(header))
-        w.writerow(units)
+        w.writerow([_text_cell(u) for u in units])
         for d in data:
             w.writerow(["" if (v := g(d)) is None else f"{v:.10g}" for g in getters])
         when = datetime.fromtimestamp(start / US).strftime("%Y-%m-%d_%H%M")
         fname = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{rows[0]['sequence']}_{table}_{when}").strip("_") + ".csv"
         return fname, buf.getvalue()
+
+
+def _text_cell(text: str) -> str:
+    """A text cell a spreadsheet will not read as a formula."""
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
 def _matlab_names(names: list[str]) -> list[str]:

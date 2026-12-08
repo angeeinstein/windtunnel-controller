@@ -97,8 +97,8 @@ def test_samples_check_clean_and_are_canonical(ctx):
 
 def test_semicolons_and_single_quotes_are_accepted():
     p, probs = L.parse("wait 3 s;\nmark 'it''s'\nmark 'a 100% b'\n")
-    assert [x["message"] for x in probs] == ["Put the text in double quotes: mark \"your text\""]
-    assert p["body"][0]["n"] == 3 and p["body"][1]["text"] == "a 100% b"
+    assert probs == []
+    assert p["body"][0]["n"] == 3 and p["body"][1]["text"] == "it's" and p["body"][2]["text"] == "a 100% b"
 
 
 SYNTAX = {
@@ -121,8 +121,8 @@ SYNTAX = {
     "wait until": "A wait line looks like",
     "wait until steady (max 2)": "A limit looks like (max 2 min) or (max 30 s)",
     "capture 10 s": 'A capture line looks like: capture 10 s as "polar"',
-    "capture 10 s as polar": 'Put the text in double quotes: capture 10 s as "polar"',
-    "mark hi": 'Put the text in double quotes: mark "your text"',
+    "capture 10 s as polar": 'Put the text in quotes: capture 10 s as "polar"',
+    "mark hi": 'Put the text in quotes: mark "your text"',
     "for v = foo\nend": "After = comes a list like [10 15 20] or a range like -4:2:12",
     "for v = [1:3]\nend": "Write the range without brackets",
     "for v = [1 x]\nend": "“x” is not a number",
@@ -221,7 +221,7 @@ def test_units_and_values_per_output(ctx):
     assert messages("set airspeed to 10 at 1 deg per s", ctx) == ["airspeed changes in m/s per s: write at 1 m/s per s."]
     assert messages("set fan to 10 at 1 m/s per s", ctx)[0].startswith("fan changes in % per s: write the rate without a unit")
     assert messages("set aoa to 10 at 2 deg per s\nset aoa to 5 at 2 ° per s\nset fan to 3 at 1 per s", ctx) == []
-    assert messages("set aoa to 3 over 0 s", ctx) == ["A ramp needs a time above 0 s."]
+    assert messages("set aoa to 3 over 0 s", ctx) == ["A ramp takes at least 0.1 s."]
 
 
 def test_limits_also_through_loop_values(ctx):
@@ -239,7 +239,7 @@ def test_missing_limits_and_loop_sizes(ctx):
     assert messages("wait until tair < 3", ctx) == ["wait until needs a limit, like (max 2 min), so it can never wait for ever."]
     assert messages("while tair > 3\nend", ctx) == ["while needs a limit, like (max 20 times), so it can never run for ever."]
     assert messages("while tair > 3 (max 2000 times)\nend", ctx) == ["A while's limit is 1 to 1000 times."]
-    assert messages("for v = 1:0.001:3\nend", ctx) == ["2001 values is too many (at most 1000)."]
+    assert messages("for v = 1:0.001:3\nend", ctx) == ["Too many values (more than 1000)."]
     assert messages("for v = 5:1:1\nend", ctx)[0].startswith("5:1:1 has no values")
     assert messages("for v = 1:0:3\nend", ctx) == ["The step of a range can't be 0."]
     assert messages("repeat 2000 times\nend", ctx) == ["repeat takes 1 to 1000 times."]
@@ -373,7 +373,7 @@ class Tunnel:
         await asyncio.sleep(0)
 
     async def run(self, code: str, name: str = "Test") -> dict:
-        seq = self.core.sequences.save(None, name, code)
+        seq = await self.core.sequences.save(None, name, code)
         ended: list[dict] = []
         events = self.core.ui.event
 
@@ -384,7 +384,7 @@ class Tunnel:
 
         self.core.sequences.events = spy
         self.t0 = self.clock
-        self.core.sequences.start(seq["id"])
+        await self.core.sequences.start(seq["id"])
         await asyncio.wait_for(self.core.sequences.task, 120)
         assert self.core.sequences.active is None and len(ended) == 1
         return ended[0]
@@ -433,7 +433,7 @@ async def test_a_polar_runs_end_to_end_with_results(tmp_path):
     evs = t.core.db.events(run["t0"], run["t1"] + 1, ["sequence.capture", "sequence.step", "sequence.ended"])
     assert sum(e["kind"] == "sequence.capture" for e in evs) == 27
     assert evs[-1]["kind"] == "sequence.ended" and evs[-2]["data"] == {"sequence": None, "step": None}
-    assert r.list()[-1]["last_run"]["outcome"] == "finished"
+    assert (await r.list())[-1]["last_run"]["outcome"] == "finished"
 
 
 async def test_stop_runs_at_end_and_turns_the_fan_off(tmp_path):
@@ -554,7 +554,7 @@ async def test_a_ramp_of_a_node_output_is_stored_only_at_its_end(tmp_path):
 async def test_an_offline_node_fails_the_set(tmp_path):
     t = Tunnel(tmp_path)
     del t.core.hub.sessions["wt-aoa"]
-    seq = t.core.sequences.save(None, "Off", "set aoa to 3")
+    seq = await t.core.sequences.save(None, "Off", "set aoa to 3")
     assert seq["offline"] == ["AoA servo"] and seq["runnable"] is True  # a warning only
     end = await t.run("set aoa to 3", "Off2")
     assert end["outcome"] == "failed" and "is offline" in end["message"]
@@ -563,19 +563,19 @@ async def test_an_offline_node_fails_the_set(tmp_path):
 async def test_start_needs_a_clean_check_and_one_at_a_time(tmp_path):
     t = Tunnel(tmp_path)
     r = t.core.sequences
-    bad = r.save(None, "Bad", "set airspeed to 99")
+    bad = await r.save(None, "Bad", "set airspeed to 99")
     assert bad["runnable"] is False
     with pytest.raises(Exception, match="Line 1: airspeed: 99 m/s is above the maximum airspeed of 30 m/s."):
-        r.start(bad["id"])
-    ok = r.save(None, "Ok", "wait 1 min")
-    r.start(ok["id"])
+        await r.start(bad["id"])
+    ok = await r.save(None, "Ok", "wait 1 min")
+    await r.start(ok["id"])
     with pytest.raises(Exception, match="“Ok” is running"):
-        r.start(ok["id"])
+        await r.start(ok["id"])
     st = r.status()
     assert set(st) == {"id", "name", "state", "line", "stmt_id", "loops", "elapsed_s", "left_s", "estimated", "doing",
                        "started", "run_id"}
     await r.stop()
-    assert r.active is None and t.core.sequences.list()[-1]["last_run"]["outcome"] == "stopped"
+    assert r.active is None and (await t.core.sequences.list())[-1]["last_run"]["outcome"] == "stopped"
 
 
 async def test_loops_in_the_status(tmp_path):
@@ -588,9 +588,9 @@ async def test_loops_in_the_status(tmp_path):
                                 {"var": None, "value": None, "index": 1, "count": 2}]
 
 
-def test_a_sequence_running_at_a_restart_is_closed_as_stopped(tmp_path):
+async def test_a_sequence_running_at_a_restart_is_closed_as_stopped(tmp_path):
     core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    seq = core.sequences.save(None, "Ramp", "wait 1 min")
+    seq = await core.sequences.save(None, "Ramp", "wait 1 min")
     run = core.runs.start("Sequence · Ramp", meta={"sequence": "Ramp", "sequence_id": seq["id"]})
     core.db.event("sequence.started", {"id": seq["id"], "name": "Ramp", "run_id": run["id"], "started": now_us()})
     core.db.event("sequence.step", {"sequence": "Ramp", "step": 1})
@@ -600,7 +600,7 @@ def test_a_sequence_running_at_a_restart_is_closed_as_stopped(tmp_path):
     ended = core2.db.last_event("sequence.ended", now_us() + 10**6)["data"]
     assert ended["outcome"] == "stopped" and ended["id"] == seq["id"]
     assert core2.runs.open_run() is None
-    assert core2.sequences.list()[-1]["last_run"]["outcome"] == "stopped"
+    assert (await core2.sequences.list())[-1]["last_run"]["outcome"] == "stopped"
     Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)  # nothing more to close
     assert len(core2.db.events(0, now_us() + 10**6, ["sequence.ended"])) == 1
 
@@ -677,3 +677,248 @@ def test_api(client):
     assert client.get("/api/sequences/results", params={"run": 999}).status_code == 404
     assert client.get("/api/sequences/results/runs").json() == {"runs": []}
     assert client.get("/api/sequences/results/export", params={"run": 1, "table": "x"}).status_code == 404
+
+
+# ---------------------------------------------------------------- review findings (language)
+PATHOLOGICAL = [
+    "wait " + "1" * 19000 + "x", "for v = " + "1" * 19000 + "x\nend", "set aoa to 1" + " " * 19000 + "x",
+    "set aoa to 1" + " over" * 3000 + "x", "set aoa to " + "1+" * 3000 + "1", "set aoa to " + "(" * 140 + "1" + ")" * 140,
+    "if tair>1\n" * 1500 + "wait 1 s\n" + "end\n" * 1500, "mark " + "'" * 19000,
+    "set aoa to " + "-" * 250 + "1", "for a = 1:1000\nfor b = 1:1000\nfor c = 1:1000\nmark \"x\"\nend\nend\nend",
+    "for a = 1:1000\nfor b = 1:1000\nfor c = 1:1000\nwait 0.1 s\nend\nend\nend",
+]
+
+
+@pytest.mark.parametrize("code", PATHOLOGICAL)
+def test_pathological_input_is_checked_quickly_and_never_crashes(code, ctx):
+    import time
+
+    t = time.perf_counter()
+    res = L.analyse(code, ctx)
+    limit = 0.6 if code.startswith("for a") else 0.05  # whole plans are capped at 100 000 statements
+    assert time.perf_counter() - t < limit
+    assert res["plan"]["duration_s"] <= L.PLAN_MAX_S + 1
+
+
+def test_long_lines_deep_nesting_and_long_expressions_are_syntax_problems(ctx):
+    assert messages("wait " + "1" * 400 + " s", ctx)[0].startswith("This line is too long")
+    assert "Blocks can go at most 20 deep inside each other." in messages("if tair > 1\n" * 25 + "end\n" * 25, ctx)
+    assert messages("set aoa to " + "1+" * 120 + "1", ctx)[0].startswith("This value or condition is too long")
+    tree = {"body": [{"t": "if", "branches": [{"cond": "tair > 1", "body": []}], "else": None}], "at_end": []}
+    node = tree["body"][0]
+    for _ in range(3000):  # a tree nested far too deep (the block editor's)
+        inner = {"t": "if", "branches": [{"cond": "tair > 1", "body": []}], "else": None}
+        node["branches"][0]["body"].append(inner)
+        node = inner
+    with pytest.raises(L.ProgramError):
+        L.format_program(tree)
+
+
+def test_old_mac_line_ends_and_numbers(ctx):
+    p, probs = L.parse("wait 1 s\rmark \"a\"\r\nwait 2 s")
+    assert probs == [] and [s["line"] for s in p["body"]] == [1, 2, 3]
+    for code in ("wait 0.00001 s", "set aoa to 1e-05 + 2.5e3", "for v = [1e-3 2.5E2]\nend", "for v = 0:1e-3:0.002\nend"):
+        p, probs = L.parse(code)
+        assert probs == []
+        p2, probs2 = L.parse(L.format_program(p))
+        assert probs2 == [] and L.strip_positions(p2) == L.strip_positions(p)
+    assert messages("set aoa to 1e400", ctx) == ["1e400 is too large a number."]
+    assert messages("wait 1e400 s", ctx) == ["1e400 is too large a number."]
+    assert messages("for v = 1:1e300\nend", ctx) == ["1e300 is too large a number."]
+    assert messages("for v = 1:1e12\nend", ctx) == ["Too many values (more than 1000)."]
+    assert messages("for v = 0:1e-300:1\nend", ctx) == ["Too many values (more than 1000)."]
+
+
+def test_limits_through_many_loop_values_and_every_switch_value(ctx):
+    assert messages("for a = 1:100\n    for b = 1:100\n        set model.flap to a + b\n    end\nend", ctx) == [
+        "flap: 200° is above its limit of 20° (a + b goes up to 200)."]
+    assert messages("for a = 0:0.5:1\n    set model.pump to a\nend", ctx) == [
+        "model.pump is a switch: set it to on or off (or 1 or 0)."]
+    assert messages("for a = [0 1]\n    set model.pump to a\nend", ctx) == []
+
+
+def test_values_that_cant_be_worked_out(ctx):
+    assert messages("set model.flap to 1/0", ctx) == [
+        "“1 / 0” can't be worked out (for example a division by 0 or the root of a negative number)."]
+    assert messages("for a = [0 1]\n    set model.flap to 10 / a\nend", ctx) == [
+        "“10 / a” can't be worked out for a = 0 (for example a division by 0 or the root of a negative number)."]
+    assert messages("if sqrt(-1) > 0\nend", ctx)[0].startswith("“sqrt(-1) > 0” can't be worked out")
+    assert messages("if tair / 0 > 1\nend", ctx) == []  # reads a channel: known only while running
+
+
+def test_comments_after_at_end_stay_after_it():
+    code = "set aoa to 1\n\nat end\n    set aoa to 0\nend\n% after the end\n% and more\n"
+    p, probs = L.parse(code)
+    assert probs == [] and [n["text"] for n in p["after"]] == ["after the end", "and more"]
+    assert L.format_program(p) == code
+    p, _ = L.parse("set aoa to 1\nat end\n    set aoa to 0\nend % on the end line\n")
+    assert L.format_program(p).endswith("end\n% on the end line\n")
+
+
+def test_review_messages(ctx):
+    assert messages("for pi = 1:2\nend", ctx) == ["“pi” is a constant (3.141593); pick another name for the loop value."]
+    assert messages("for sin = 1:2\nend", ctx) == ["“sin” is the name of a function; pick another name for the loop value."]
+    assert messages("if abs(tair > 3)\nend", ctx) == ["abs() takes numbers, not a condition."]
+    assert messages("sett airspeed to 3", ctx) == ["Unknown command “sett”. Did you mean set?"]  # not also "empty"
+    assert messages("set aoa to 1\nstop", ctx) == []  # a bare stop ends with a plain message of its own
+
+
+# ---------------------------------------------------------------- review findings (runner)
+async def test_stop_turns_the_fan_off_at_once_even_when_a_node_hangs(tmp_path):
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    hang = asyncio.Event()
+
+    async def stuck(msg):
+        await hang.wait()
+
+    t.core.hub.sessions["wt-aoa"].send = stuck
+    seq = await r.save(None, "Hang", "set airspeed to 8\nwait 1 s\nset aoa to 5\nwait 1 min")
+    await r.start(seq["id"])
+    while not (r.cur and r.cur["line"] == 3):  # noqa: ASYNC110 - the runner's own state
+        await asyncio.sleep(0.01)
+    assert t.control.mode == "airspeed"
+    stopping = asyncio.create_task(r.stop())
+    await asyncio.sleep(0)
+    assert t.control.mode == "stopped"  # at once, not after the node answers
+    await asyncio.wait_for(stopping, 10)
+    assert r.active is None and t.core.db.last_event("sequence.ended", now_us() + 10**6)["data"]["outcome"] == "stopped"
+    # a node that does not answer fails the sequence after a while
+    end = await t.run("set aoa to 5\nwait 1 min", "Hang2")
+    assert end["outcome"] == "failed" and end["message"] == "aoa: the node “AoA servo” does not answer."
+    hang.set()
+
+
+async def test_nothing_goes_on_while_paused(tmp_path):
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    seen: dict = {}
+
+    def check():
+        seen["status"] = r.status()
+        with pytest.raises(Exception, match="paused: continue it first"):
+            r.skip_wait()
+        seen["marks"] = len(t.core.db.events(0, now_us() + 10**6, ["sequence.mark"]))
+
+    t.timed += [[1, lambda: r.pause(True)], [20, check], [25, lambda: seen.update(later=len(
+        t.core.db.events(0, now_us() + 10**6, ["sequence.mark"])))], [26, lambda: r.pause(False)]]
+    end = await t.run('set fan to 40\nrepeat 30 times\n    mark "x"\nend\nwait until airspeed > 3 (max 1 min)\nmark "done"')
+    assert end["outcome"] == "finished"
+    assert seen["status"]["state"] == "paused" and seen["marks"] == seen["later"] < 30  # no line ran while paused
+
+
+async def test_a_stopped_aoa_ramp_stores_the_aoa_where_the_servo_is(tmp_path):
+    t = Tunnel(tmp_path, role=True)
+    t.timed.append([5, lambda: t.control.stop("user")])
+    end = await t.run("set airspeed to 5\nset aoa to 0\nset aoa to 10 over 20 s")
+    assert end["outcome"] == "stopped"
+    servo = t.core.db.get_setting("outputs")["aoa.aoa.angle"]
+    assert 0 < servo < 10 and t.core.db.get_setting("constants")["aoa"] == servo
+
+
+async def test_a_lowered_maximum_airspeed_fails_the_sequence(tmp_path):
+    t = Tunnel(tmp_path)
+    t.timed.append([5, lambda: t.control.update_settings({"max_airspeed": 6})])
+    end = await t.run("set airspeed to 8\nwait until steady (max 1 min)\nwait 1 min")
+    assert (end["outcome"], end["message"]) == ("failed", "The maximum airspeed was lowered to 6 m/s, below the sequence's 8 m/s.")
+    assert t.control.mode == "stopped"
+
+
+async def test_a_database_error_at_the_end_never_leaves_it_running(tmp_path):
+    import sqlite3
+
+    t = Tunnel(tmp_path)
+    event = t.core.db.event
+
+    def full(kind, data=None, t=None):
+        if kind == "sequence.step" and data.get("step") == 4:
+            raise sqlite3.OperationalError("database or disk is full")
+        return event(kind, data, t)
+
+    t.core.db.event = full
+    end = await t.run("set fan to 20\nwait 1 s\nat end\n    set aoa to 0\nend")
+    assert end["outcome"] == "failed" and "disk is full" in end["message"]
+    assert t.core.sequences.active is None and t.control.mode == "stopped"
+
+
+async def test_a_ramp_from_an_unknown_value_fails_instead_of_jumping(tmp_path):
+    t = Tunnel(tmp_path)
+    end = await t.run("set aoa to 5 over 2 s")
+    assert end["outcome"] == "failed" and end["message"].startswith("aoa: where it is now is not known")
+    assert not any("aoa.angle" in m["v"] for m in t.sent)
+
+
+async def test_run_time_and_rows_are_limited(tmp_path, monkeypatch):
+    from windtunnel import sequences as S
+
+    t = Tunnel(tmp_path)
+    monkeypatch.setattr(S, "MAX_RUN_S", 5.0)
+    end = await t.run("wait 1 min")
+    assert end["outcome"] == "failed" and end["message"].startswith("The sequence ran longer than")
+    monkeypatch.setattr(S, "MAX_RUN_S", 3600.0)
+    monkeypatch.setattr(S, "MAX_ROWS", 2)
+    end = await t.run('repeat 3 times\n    capture 1 s as "t"\nend', "B")
+    assert end["outcome"] == "failed" and end["message"] == "The results table “t” has 2 rows, as many as one run can have."
+
+
+async def test_a_pause_during_a_capture_starts_it_again(tmp_path):
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    t.timed += [[0.5, lambda: r.pause(True)], [5, lambda: r.pause(False)]]
+    end = await t.run('set fan to 20\ncapture 2 s as "t"')
+    row = r.results(end["run_id"])["tables"][0]["rows"][0]
+    assert 38 <= row["values"]["airspeed"][2] <= 44  # 2 s at 20 Hz, not the 0.5 s before the pause
+
+
+def test_captures_take_samples_by_when_they_were_measured(tmp_path):
+    from windtunnel.channels import Channel
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    r = core.sequences
+    core.store.define(Channel("late", "late", "N", kind="node"))
+    r._cap = {"t0": 1000, "t1": None, "acc": {}, "latest": {}}
+    core.store.add("late", [(900, 50.0, 0), (1000, 1.0, 0), (1500, 3.0, 0)])  # one measured before the capture
+    r._cap["t1"] = 2000
+    core.store.add("late", [(1900, 5.0, 0), (2100, 99.0, 0)])  # a late batch: one sample from inside
+    n, mean, _ = r._cap["acc"]["late"]
+    assert (n, mean) == (3, 3.0) and r._cap["latest"]["late"] == 2100
+
+
+def test_result_columns_never_collide_and_csv_cells_are_text_safe(tmp_path):
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    row = {"t": 2_000_000, "t0": 1, "t1": 2, "vars": {"airspeed": 10}, "set": {"airspeed": 10},
+           "values": {"airspeed": [9.9, 0.1, 100], "airspeed_std": [1, 0, 1]},
+           "units": {"vars": {"airspeed": "m/s"}, "set": {"airspeed": "m/s"}, "values": {"airspeed": "m/s", "airspeed_std": "=cmd"}}}
+    core.db.execute("INSERT INTO results(run_id, sequence_id, sequence, tbl, t, row) VALUES(7, 1, 'S', 't', 2000000, ?)",
+                    (json.dumps(row),))
+    cols = core.sequences.results(7)["tables"][0]["columns"]
+    assert [(c["key"], c["group"], c["name"]) for c in cols] == [
+        ("airspeed_loop", "vars", "airspeed"), ("set_airspeed", "set", "airspeed"),
+        ("airspeed", "values", "airspeed"), ("airspeed_std_2", "values", "airspeed_std")]
+    _, text = core.sequences.export_csv(7, "t")
+    head, units, data = text.splitlines()
+    assert head.split(",") == ["t", "airspeed_loop", "set_airspeed", "airspeed", "airspeed_std", "airspeed_std_2",
+                               "airspeed_std_2_std"]
+    assert units.split(",")[-1] == "'=cmd" and data.split(",")[3] == "9.9"
+
+
+async def test_one_sequence_that_cant_be_checked_does_not_break_the_list(tmp_path, monkeypatch):
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    real = L.analyse
+
+    def broken(code, ctx, tree=None):
+        if code == "boom":
+            raise RuntimeError("boom")
+        return real(code, ctx, tree)
+
+    monkeypatch.setattr(L, "analyse", broken)
+    core.db.execute("INSERT INTO sequences(name, code) VALUES('Bad', 'boom')")
+    entries = await core.sequences.list()
+    assert [e["runnable"] for e in entries] == [True, True, True, False][: len(entries)] or entries[-1]["runnable"] is False
+    assert entries[-1]["name"] == "Bad" and entries[-1]["runnable"] is False
+
+
+def test_the_check_endpoint_measures_a_program_before_it_reads_it(client):
+    big = {"body": [{"t": "mark", "text": "x" * 190} for _ in range(120)], "at_end": []}
+    r = client.post("/api/sequences/check", json={"program": big})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "too_long"

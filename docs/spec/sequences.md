@@ -12,8 +12,11 @@ This replaces the old sequences (a list of airspeed holds and ramps). There is o
 ## The language
 
 One statement per line. `%` starts a comment (to the end of the line). Blocks end with `end`.
-Names are case-sensitive. Numbers are plain (`40`, `-4`, `2.5`): percentages are written
-without `%`, which starts a comment, as in MATLAB.
+Names are case-sensitive. Numbers are plain (`40`, `-4`, `2.5`, `1e-3`): percentages are written
+without `%`, which starts a comment, as in MATLAB. Limits that keep the server quick whatever is
+typed: a line has at most 300 characters (its comment not counted), blocks go at most 20 deep, a
+value or condition has at most 200 numbers, names and signs, and numbers above 10^15 are refused.
+Times (waits, ramps, captures, limits) are at least 0.1 s: the runner works in steps of 0.1 s.
 
 ```matlab
 % Polar at three speeds
@@ -44,7 +47,7 @@ end
 | `wait until <cond> (max <n> s\|min)` | Until the condition is true. The limit is required. When a limit of a `wait until` passes first, the sequence ends as failed, saying so. |
 | `capture <n> s\|min as "<table>"` | Averages every measured channel over that time and adds one row to the results table (below). |
 | `mark "<text>"` | A marker in the recording (an event), shown on the plots. |
-| `stop "<text>"` | Ends the sequence with that message (it ends as stopped, not finished). |
+| `stop "<text>"` / `stop` | Ends the sequence with that message, or a plain one of its own (it ends as stopped, not finished). |
 | `for <var> = [a b c]` / `for <var> = a:step:b` / `for <var> = a:b` | A loop; at most 1000 values. |
 | `repeat <n> times` | A loop, n ≤ 1000. |
 | `while <cond> (max <n> times\|s\|min)` | A loop; the limit is required. |
@@ -84,7 +87,7 @@ editor edits the tree and asks the server for the code (same endpoint, with `pro
 one parser, one formatter and one checker.
 
 ```jsonc
-{ "body": [ <stmt>… ], "at_end": [ <set stmt>… ] }
+{ "body": [ <stmt>… ], "at_end": [ <set stmt>… ], "after": [ <note>… ] }   // after: comments after the at end block (only when there are some)
 // every stmt: { "id": "s12", "line": 3, "note": "trailing comment or null", ... }
 { "t": "set", "out": "airspeed", "value": "v", "mode": "step" | "over" | "rate",
   "dur": 10, "dur_unit": "s" | "min", "rate": 1, "rate_unit": "m/s" }   // value: expression text, or "on"/"off"/"cyan 80"
@@ -115,7 +118,11 @@ errors can still be saved (as a draft) so work is not lost. Checked:
 * unknown or ambiguous output and channel names (with the nearest names);
 * units: `over` takes s/min, `at … per s` the output's unit; a switch takes on/off;
 * values against each output's limits, also through loop values (`for v = [10 40]` with a
-  25 m/s maximum names the value), and the airspeed against the maximum airspeed;
+  25 m/s maximum names the value), and the airspeed against the maximum airspeed; a switch takes
+  0 or 1 for every loop value. Above 5000 combinations of loop values, each variable is tried at
+  evenly spread values, its lowest and highest included;
+* values and conditions made of numbers and loop values only that can't be worked out (a division
+  by 0, the root of a negative number), naming the loop value;
 * every `wait until` and `while` has a limit; loops at most 1000 values;
 * `wait until steady` while the sequence holds fan power, not an airspeed (warning);
 * warnings: an output's node is offline; a loop variable named like a channel; nothing captured
@@ -141,12 +148,16 @@ and each `capture` become events in the run.
 * `set airspeed/fan` sets the controller's target/manual value (a ramp: the server moves the
   target at 10 Hz, limited by the controller's own ramp rate). Node outputs are set through
   `Outputs.set`; a ramp is sent at 5 Hz and stored as the output's value only at its end (no
-  database write per step).
-* A run error (a stale channel in a condition, an output gone offline, a set the node refuses, the
-  controller stopping on its own: no airflow, overspeed) ends the sequence as `failed` with the
-  message and the line.
-* **STOP** (anywhere) or the sequence's Stop ends the sequence as `stopped`; then `at end` runs
-  (without airspeed/fan).
+  database write per step; the AoA it moves too). A ramp starts where the output is: when that is
+  not known (never set, and the node reports no value), the sequence fails instead of jumping.
+* A run error (a stale channel in a condition, an output gone offline, a node that does not answer
+  within 2 s, the controller stopping on its own: no airflow, overspeed; the maximum airspeed
+  lowered below the sequence's target; a run longer than 24 h; a results table with 10 000 rows
+  in one run) ends the sequence as `failed` with the message and the line. A line of `at end` that
+  fails makes a finished sequence `failed` too.
+* **STOP** (anywhere) or the sequence's Stop ends the sequence as `stopped`: Stop turns the fan
+  off at once, before anything else (also when a node hangs); then `at end` runs (without
+  airspeed/fan). A sequence that does not end within 5 s of Stop is cancelled and closed.
 * A **takeover by hand** (another mode chosen, or the airspeed/fan target changed on the Tunnel
   screen) also ends it as `stopped`, but the fan stays as the operator just set it: they hold it
   now, and turning it off under them would surprise them. `at end` still runs, without its
@@ -154,8 +165,11 @@ and each `capture` become events in the run.
 * At every other end (finished, failed, a `stop "…"` line, STOP or Stop) the fan turns off; then
   `at end`. Other outputs keep their last value unless `at end` sets them. A motor (a servo used
   as motor, later) goes to 0.
-* **Pause** freezes the program (waits stop counting, ramps hold where they are); the tunnel keeps
-  its state. **Skip wait** ends the current `wait` early. Both are recorded as events.
+* **Pause** freezes the program: no line starts, no condition is tested, waits stop counting, ramps
+  hold where they are; the tunnel keeps its state, and STOP, Stop and a takeover still end it. A
+  pause during a capture discards it: it starts again when the sequence goes on, so its times and
+  its values agree. **Skip wait** ends the current `wait` early (not while paused). Both are
+  recorded as events.
 * After a backend restart a sequence that was running is closed as `stopped` (as today).
 
 Status (in `GET /api/sequences` and the live state, 1 Hz and on change): `{id, name, state:
@@ -172,13 +186,17 @@ deleted).
   output the sequence has set (`airspeed`, `aoa`, …);
 * for every **measured and derived channel with a fresh value** during the capture: its mean,
   standard deviation and sample count (`{"lift": [mean, std, n]}`), with the unit kept per column.
+  Samples count by when they were measured, inside the capture's time; the capture waits up to 1 s
+  for samples measured before its end that arrive late (a node's batch).
 
 Stored in the database (new table `results(id, run_id, sequence_id, sequence, tbl, t, row JSON)`,
 the sequence's name kept; row `{t, t0, t1, vars, set, values, units: {vars, set, values}}`; one row per
 capture, append-only, never changed or deleted by the program: they are measurements).
-`GET /api/sequences/results?run=<id>` lists a run's tables with their columns and rows;
+`GET /api/sequences/results?run=<id>` lists a run's tables with their columns and rows (each column
+`{key, name, group: "vars" | "set" | "values", unit}`; keys never collide: a loop variable called
+like a channel is `<name>_loop`, a value set `set_<name>`);
 `GET /api/sequences/results/export?run=<id>&table=<t>` gives CSV (one column per value, plus
-`_std` columns; `t` in s from the run's start; a second header line with the units: MATLAB reads it
+`_std` columns; `t` in s from the run's start; text cells never start like a formula; a second header line with the units: MATLAB reads it
 with `readtable(file, "VariableUnitsLine", 2)`). The results
 screen plots any two columns, one line per value of the outer loop variable, with presets
 C_L vs α, C_D vs α, C_L vs C_D (drag polar) and lift vs α when those columns exist.

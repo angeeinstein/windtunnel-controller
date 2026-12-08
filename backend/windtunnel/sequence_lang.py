@@ -30,6 +30,8 @@ STEADY_ESTIMATE_S = 8.0  # what the plan counts for it once the setpoint is ther
 TICK_S = 0.1  # the runner's step; a loop round that takes no time waits this long
 PLAN_MAX_S = 4 * 3600.0
 PLAN_MAX_SPANS = 5000
+PLAN_MAX_STEPS = 100_000  # statements the plan steps through
+MIN_TIME_S = TICK_S  # the shortest wait, ramp, capture or limit: the runner works in whole ticks
 MAX_TEXT = 200
 TABLE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,30}")
 
@@ -39,8 +41,12 @@ COLOURS: dict[str, tuple[float, float]] = {
     "blue": (240, 100), "purple": (275, 100), "magenta": (300, 100), "white": (0, 0),
 }
 KEYWORDS = ["set", "wait", "capture", "mark", "stop", "for", "if", "elseif", "else", "while", "repeat", "end", "at"]
-NUM = r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
-POS = r"(?:\d+\.?\d*|\.\d+)"
+# Numbers: the digits after the point are optional, but never a second way to match the same
+# digits (\d+\.?\d* would backtrack quadratically on a long run of digits).
+POS = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+NUM = r"-?" + POS
+MAX_LINE = 300  # characters of code on one line (its comment not counted)
+MAX_DEPTH = 20  # blocks inside blocks
 UNIT_RE = re.compile(r"(\d)\s*(m/s|km/h|degC|°C|deg|°|rpm|Pa|N|s|min)(?![A-Za-z0-9_])")
 
 
@@ -99,6 +105,11 @@ class SyntaxProblem(Exception):
 
 class ProgramError(ValueError):
     """A program tree (from the block editor) that is not a program at all."""
+
+
+def ticks(dt: float) -> float:
+    """A time as the runner takes it: whole ticks of 0.1 s."""
+    return math.ceil(max(0.0, dt) / TICK_S - 1e-6) * TICK_S
 
 
 def number(x: float) -> int | float:
@@ -191,11 +202,20 @@ def _stmt(t: str, **kw: Any) -> dict:
     return {"t": t, "id": None, "line": None, "note": None, **kw}
 
 
+def _num(text: str) -> int | float:
+    """A number of the code (a time, a limit, a range's value); too large ones are refused."""
+    x = float(text)
+    if not math.isfinite(x) or abs(x) > 1e15:
+        raise SyntaxProblem(f"{text[:20]}{'…' if len(text) > 20 else ''} is too large a number.", text[:20])
+    return number(x)
+
+
 def _quoted(text: str, example: str) -> str:
-    m = re.fullmatch(r"\"([^\"]*)\"|'([^']*)'", text.strip())
+    m = re.fullmatch(r"\"([^\"]*)\"|'((?:[^']|'')*)'", text.strip())
     if not m:
-        raise SyntaxProblem(f"Put the text in double quotes: {example}")
-    out = m.group(1) if m.group(1) is not None else m.group(2)
+        raise SyntaxProblem(f"Put the text in quotes: {example}")
+    out = m.group(1) if m.group(1) is not None else m.group(2).replace("''", "'")  # MATLAB: '' is one '
+
     if '"' in out:
         raise SyntaxProblem("The text can't contain double quotes.")
     return out
@@ -205,7 +225,7 @@ def _limit(text: str, units: tuple[str, ...], example: str) -> tuple[int | float
     m = re.fullmatch(rf"\s*({POS})\s*(times|time|s|min)\s*", text)
     if not m or (m.group(2).startswith("time") and "times" not in units):
         raise SyntaxProblem(f"A limit looks like {example}.", "max")
-    return number(float(m.group(1))), "times" if m.group(2).startswith("time") else m.group(2)
+    return _num(m.group(1)), "times" if m.group(2).startswith("time") else m.group(2)
 
 
 def _split_limit(text: str) -> tuple[str, str | None]:
@@ -230,14 +250,14 @@ def _range(text: str) -> dict:
         for p in parts:
             if not re.fullmatch(NUM, p):
                 raise SyntaxProblem(f"“{p}” is not a number. A list holds numbers: [10 15 20].", p)
-            values.append(number(float(p)))
+            values.append(_num(p))
         return {"kind": "list", "values": values}
     m = re.fullmatch(rf"({NUM})\s*:\s*({NUM})(?:\s*:\s*({NUM}))?", text)
     if m:
         a, b, c = m.groups()
         if c is None:
-            return {"kind": "range", "from": number(float(a)), "step": 1, "to": number(float(b))}
-        return {"kind": "range", "from": number(float(a)), "step": number(float(b)), "to": number(float(c))}
+            return {"kind": "range", "from": _num(a), "step": 1, "to": _num(b)}
+        return {"kind": "range", "from": _num(a), "step": _num(b), "to": _num(c)}
     raise SyntaxProblem("After = comes a list like [10 15 20] or a range like -4:2:12 (start:step:stop), "
                         "written with numbers.")
 
@@ -246,16 +266,19 @@ def range_values(r: dict) -> tuple[list[float], str | None]:
     """The values of a for loop's range, or an error in plain words."""
     if r["kind"] == "list":
         vals = [float(v) for v in r["values"]]
-        return vals, (f"{len(vals)} values is too many (at most {MAX_VALUES})." if len(vals) > MAX_VALUES else None)
+        return vals, (f"Too many values (more than {MAX_VALUES})." if len(vals) > MAX_VALUES else None)
     a, step, b = float(r["from"]), float(r["step"]), float(r["to"])
     if step == 0:
         return [], "The step of a range can't be 0."
-    n = math.floor((b - a) / step + 1e-9) + 1
+    span = (b - a) / step
+    if not math.isfinite(span) or span > MAX_VALUES:
+        return [], f"Too many values (more than {MAX_VALUES})."
+    n = math.floor(span + 1e-9) + 1
     if n < 1:
         return [], (f"{num_text(a)}:{num_text(step)}:{num_text(b)} has no values: with a step of {num_text(step)} it "
                     f"never gets from {num_text(a)} to {num_text(b)}.")
     if n > MAX_VALUES:
-        return [], f"{n} values is too many (at most {MAX_VALUES})."
+        return [], f"Too many values (more than {MAX_VALUES})."
     return [round(a + i * step, 10) + 0.0 for i in range(n)], None
 
 
@@ -297,19 +320,23 @@ class Parser:
         prog: dict = {"body": [], "at_end": []}
         stack = [_Frame("root", None, prog["body"], 0)]
         at_end_seen = False
-        for ln, raw in enumerate(code.split("\n"), 1):
-            raw = raw.rstrip("\r")
+        at_end_closed = 0  # the line of the end that closed at end
+        for ln, raw in enumerate(re.split(r"\r\n|\r|\n", code), 1):
             code_part, note = split_comment(raw)
-            text = code_part.strip()
-            while text.endswith(";"):  # MATLAB habit: a semicolon at the end changes nothing
-                text = text[:-1].rstrip()
+            text = code_part.strip().rstrip("; \t")  # MATLAB habit: a semicolon at the end changes nothing
             top = stack[-1]
             if not text:
                 if note is not None:
                     top.list.append(self._put(_stmt("note", text=note), ln, None))
                 continue
             try:
+                if len(text) > MAX_LINE:
+                    raise SyntaxProblem(f"This line is too long: a line has at most {MAX_LINE} characters (its comment "
+                                        "not counted).", _word(text)[:20])
+                closing = len(stack) == 2 and stack[1].kind == "at_end"
                 at_end_seen = self._line(text, note, ln, stack, prog, at_end_seen)
+                if closing and len(stack) == 1:
+                    at_end_closed = ln
             except SyntaxProblem as e:
                 self.problems.append(problem(ln, None, "error", e.message, e.token or text.split()[0], syntax=True))
                 first = _word(text).lower()
@@ -320,6 +347,12 @@ class Parser:
                 word = "at end" if f.kind == "at_end" else f.kind
                 self.problems.append(problem(f.line, f.node["id"] if f.node else None, "error",
                                              f"This {word} has no end.", word.split()[0], syntax=True))
+        # Comments after the at end block stay after it.
+        after: list[dict] = []
+        while at_end_closed and prog["body"] and prog["body"][-1]["t"] == "note" and prog["body"][-1]["line"] >= at_end_closed:
+            after.insert(0, prog["body"].pop())
+        if after:
+            prog["after"] = after
         return prog, self.problems
 
     def _put(self, s: dict, ln: int, note: str | None) -> dict:
@@ -331,6 +364,8 @@ class Parser:
         word = _word(text)
 
         def opened(s: dict, kind: str, body: list) -> None:
+            if len(stack) > MAX_DEPTH:
+                raise SyntaxProblem(f"Blocks can go at most {MAX_DEPTH} deep inside each other.", kind)
             top.list.append(self._put(s, ln, note))
             stack.append(_Frame(kind, s, body, ln))
 
@@ -427,7 +462,7 @@ class Parser:
             if not m:
                 raise SyntaxProblem('A capture line looks like: capture 10 s as "polar"', "capture")
             table = _quoted(m.group(3), 'capture 10 s as "polar"')
-            top.list.append(self._put(_stmt("capture", n=number(float(m.group(1))), unit=m.group(2), table=table), ln, note))
+            top.list.append(self._put(_stmt("capture", n=_num(m.group(1)), unit=m.group(2), table=table), ln, note))
             return at_end_seen
         if word in ("mark", "stop"):
             rest = text[len(word):].strip()
@@ -453,9 +488,9 @@ class Parser:
         over = re.fullmatch(rf"(.*?)\s+over\s+({POS})\s*(s|min)", rest)
         rate = re.fullmatch(rf"(.*?)\s+at\s+({POS})\s*(m/s|deg|°)?\s*per\s+s", rest)
         if over:
-            rest, s["mode"], s["dur"], s["dur_unit"] = over.group(1), "over", number(float(over.group(2))), over.group(3)
+            rest, s["mode"], s["dur"], s["dur_unit"] = over.group(1), "over", _num(over.group(2)), over.group(3)
         elif rate:
-            rest, s["mode"], s["rate"] = rate.group(1), "rate", number(float(rate.group(2)))
+            rest, s["mode"], s["rate"] = rate.group(1), "rate", _num(rate.group(2))
             s["rate_unit"] = {"°": "deg"}.get(rate.group(3) or "", rate.group(3))
         elif re.search(r"\sover(\s|$)", rest):
             raise SyntaxProblem("A ramp looks like: set airspeed to 15 over 10 s  (in s or min).", "over")
@@ -469,7 +504,7 @@ class Parser:
         s = _stmt("wait", kind="time", n=None, unit=None, cond=None, max=None, max_unit=None)
         m = re.fullmatch(rf"wait\s+({POS})\s*(s|min)", text)
         if m:
-            s["n"], s["unit"] = number(float(m.group(1))), m.group(2)
+            s["n"], s["unit"] = _num(m.group(1)), m.group(2)
             return s
         m = re.fullmatch(r"wait\s+until\s+(.+)", text)
         if m:
@@ -649,6 +684,10 @@ def format_program(prog: dict) -> str:
         lines.append("at end")
         block(at_end, 1)
         lines.append("end")
+    after = prog.get("after") or []
+    if not isinstance(after, list) or any(not isinstance(n, dict) or n.get("t") != "note" for n in after):
+        raise ProgramError("Only comments come after the at end block.")
+    block(after, 0)
     return "\n".join(lines) + ("\n" if lines else "")
 
 
@@ -699,10 +738,11 @@ def keep_ids(new: dict, old: dict) -> None:
 
     pair(new["body"], old.get("body"))
     pair(new["at_end"], old.get("at_end"))
+    pair(new.get("after", []), old.get("after"))
     # New ids where one is taken twice now (a new id may equal one the editor kept).
     seen: set[str] = set()
     counter = itertools.count(1)
-    for s in list(walk(new["body"])) + list(walk(new["at_end"])):
+    for s in [*walk(new["body"]), *walk(new["at_end"]), *new.get("after", [])]:
         if s["id"] in seen:
             while (nid := f"s{next(counter)}") in seen or nid in used:
                 pass
@@ -841,27 +881,43 @@ def _types(n: Node, scope: dict[str, _Var], ctx: Context, errs: list[tuple[str, 
     return "bool" if op in ("==", "~=", "<", ">", "<=", ">=") else "num"
 
 
-def eval_range(f: Formula, scope: dict[str, _Var]) -> tuple[float, float] | None:
-    """The lowest and highest value of an expression over its loop values, when it uses loop
-    variables (and numbers) only."""
-    names = f.names
+MAX_COMBOS = 5000
+
+
+def _spread(values: list[float], k: int) -> list[float]:
+    """At most k of the values, evenly spread, the lowest and the highest included."""
+    vals = sorted(set(values))
+    if len(vals) <= k:
+        return vals
+    return [vals[round(i * (len(vals) - 1) / (k - 1))] for i in range(k)]
+
+
+def loop_values(f: Formula, scope: dict[str, _Var]) -> list[tuple[dict[str, float], float | None]] | None:
+    """The expression's value for each combination of its loop values ({} when it uses numbers
+    only), when it uses loop variables and numbers only; None when it reads a channel. Above
+    MAX_COMBOS combinations each variable is tried at evenly spread values, its lowest and
+    highest included (exact for expressions that rise or fall with each variable)."""
     vars_ = []
-    for n in names:
+    for n in f.names:
         v = scope.get(n)
         if v is None or v.values is None:
             return None
         vars_.append(v)
-    combos = 1
-    for v in vars_:
-        combos *= max(1, len(v.values or []))
-    if combos > 5000:
-        return None
-    lo, hi = math.inf, -math.inf
-    for vals in itertools.product(*[v.values or [] for v in vars_]):
-        x = f.evaluate(dict(zip([v.name for v in vars_], vals, strict=True)))
-        if x is not None:
-            lo, hi = min(lo, x), max(hi, x)
-    return (lo, hi) if lo <= hi else None
+    lists = [sorted(set(v.values or [])) for v in vars_]
+    if math.prod(len(x) for x in lists) > MAX_COMBOS:
+        k = max(2, int(MAX_COMBOS ** (1 / len(lists))))
+        lists = [_spread(x, k) for x in lists]
+    out = []
+    for vals in itertools.product(*lists):
+        env = dict(zip([v.name for v in vars_], vals, strict=True))
+        out.append((env, f.evaluate(env)))
+    return out
+
+
+def eval_range(f: Formula, scope: dict[str, _Var]) -> tuple[float, float] | None:
+    """The lowest and highest value of an expression over its loop values (see loop_values)."""
+    got = [x for _, x in loop_values(f, scope) or [] if x is not None]
+    return (min(got), max(got)) if got else None
 
 
 def _unit(v: float, unit: str) -> str:
@@ -873,8 +929,9 @@ RATE_UNIT = {"airspeed": "m/s", "angle": "deg", "hue": "deg", "fan": "", "level"
 
 
 class Checker:
-    def __init__(self, prog: dict, ctx: Context) -> None:
+    def __init__(self, prog: dict, ctx: Context, syntax_errors: bool = False) -> None:
         self.prog, self.ctx = prog, ctx
+        self.syntax_errors = syntax_errors  # then an empty program is not worth a problem of its own
         self.problems: list[dict] = []
         self.offline_warned: set[str] = set()
         self.holder: str | None = None  # airspeed or fan: what the sequence holds at this point
@@ -887,7 +944,7 @@ class Checker:
     def run(self) -> list[dict]:
         self.block(self.prog["body"], {}, False)
         self.block(self.prog.get("at_end") or [], {}, True)
-        if not any(s["t"] != "note" for s in self.prog["body"]):
+        if not any(s["t"] != "note" for s in self.prog["body"]) and not self.syntax_errors:
             self.add(None, "error", "The sequence is empty: add a line such as set airspeed to 10.")
         return self.problems
 
@@ -915,6 +972,13 @@ class Checker:
             self.add(s, "error", f"{label} needs a condition, like tair > 35.", None, line)
         if want == "num" and kind == "bool" and not errs:
             self.add(s, "error", f"{label} takes a number; “{f.text}” is a condition.", None, line)
+        if not errs and not unknown:
+            bad = next((env for env, x in loop_values(f, scope) or [] if x is None), None)
+            if bad is not None:
+                where = " for " + ", ".join(f"{k} = {num_text(v)}" for k, v in bad.items()) if bad else ""
+                self.add(s, "error", f"“{f.text}” can't be worked out{where} (for example a division by 0 or the "
+                                     "root of a negative number).", None, line)
+                return None
         return f
 
     def output(self, s: dict) -> Out | None:
@@ -974,8 +1038,8 @@ class Checker:
                 self.add(s, "error", f"{name} is a switch: set it to on or off.", word)
                 return
             f = self.expr(s, val, scope, "num", name)
-            r = eval_range(f, scope) if f else None
-            if (f and not f.names and f.evaluate({}) not in (0.0, 1.0)) or (r and not set(r) <= {0.0, 1.0}):
+            vals = loop_values(f, scope) if f else None
+            if vals and any(x not in (0.0, 1.0) for _, x in vals):
                 self.add(s, "error", f"{name} is a switch: set it to on or off (or 1 or 0).", val)
             return
         if o.kind == "light":
@@ -996,8 +1060,8 @@ class Checker:
         self._value(s, o, val, scope)
         if s["mode"] == "over":
             d = seconds(s["dur"], s["dur_unit"])
-            if not d > 0:
-                self.add(s, "error", "A ramp needs a time above 0 s.", "over")
+            if d < MIN_TIME_S - 1e-9:
+                self.add(s, "error", "A ramp takes at least 0.1 s.", "over")
             elif d > MAX_RAMP_S:
                 self.add(s, "error", "A ramp can take at most 1 h.", "over")
         elif s["mode"] == "rate":
@@ -1038,8 +1102,8 @@ class Checker:
     def s_wait(self, s: dict, scope: dict[str, _Var], at_end: bool) -> None:
         if s["kind"] == "time":
             d = seconds(s["n"], s["unit"])
-            if not d > 0:
-                self.add(s, "error", "A wait needs a time above 0 s.", "wait")
+            if d < MIN_TIME_S - 1e-9:
+                self.add(s, "error", "A wait takes at least 0.1 s.", "wait")
             elif d > MAX_WAIT_S:
                 self.add(s, "error", "A wait can be at most 2 h.", "wait")
             return
@@ -1052,8 +1116,8 @@ class Checker:
                                    "fan power: use set airspeed to … first, or wait a time.", "steady")
         if s["max"] is not None:
             d = seconds(s["max"], s["max_unit"])
-            if not d > 0:
-                self.add(s, "error", "A limit needs a time above 0 s.", "max")
+            if d < MIN_TIME_S - 1e-9:
+                self.add(s, "error", "A limit is at least 0.1 s.", "max")
             elif d > MAX_LIMIT_S:
                 self.add(s, "error", "A wait's limit can be at most 1 h.", "max")
 
@@ -1080,7 +1144,10 @@ class Checker:
         vals, err = range_values(s["range"])
         if err:
             self.add(s, "error", err, "=")
-        if var in FUNCTIONS or var in CONSTANTS:
+        if var in CONSTANTS:
+            self.add(s, "error", f"“{var}” is a constant ({num_text(round(CONSTANTS[var], 6))}); pick another name for the "
+                                 "loop value.", var)
+        elif var in FUNCTIONS:
             self.add(s, "error", f"“{var}” is the name of a function; pick another name for the loop value.", var)
         elif var in scope:
             self.add(s, "error", f"“{var}” is already the loop variable of the for on line {scope[var].line}: pick "
@@ -1105,8 +1172,8 @@ class Checker:
                 self.add(s, "error", f"A while's limit is 1 to {MAX_VALUES} times.", "max")
         else:
             d = seconds(s["max"], s["max_unit"])
-            if not 0 < d <= MAX_LIMIT_S:
-                self.add(s, "error", "A while's limit is above 0 s and at most 1 h.", "max")
+            if not MIN_TIME_S - 1e-9 <= d <= MAX_LIMIT_S:
+                self.add(s, "error", "A while's limit is 0.1 s to 1 h.", "max")
         self.block(s["body"], scope, at_end)
 
     def s_if(self, s: dict, scope: dict[str, _Var], at_end: bool) -> None:
@@ -1117,10 +1184,10 @@ class Checker:
             self.block(s["else"], scope, at_end)
 
 
-def check(prog: dict, ctx: Context) -> list[dict]:
+def check(prog: dict, ctx: Context, syntax_errors: bool = False) -> list[dict]:
     """The problems of a parsed program against the tunnel (without its syntax problems, which
     parse() gives)."""
-    return Checker(prog, ctx).run()
+    return Checker(prog, ctx, syntax_errors).run()
 
 
 # ---------------------------------------------------------------- the plan (a dry run)
@@ -1143,6 +1210,7 @@ class Planner:
         self.used: dict[str, Out] = {}
         self.estimates: list[tuple[float, float]] = []
         self.stopped = False
+        self.steps = 0  # statements stepped through: the plan's work is capped
 
     def out(self, name: str) -> Out | None:
         hits = self.ctx.resolve(name)
@@ -1173,6 +1241,7 @@ class Planner:
         self.free[o.key] = max(t1, t0)
 
     def advance(self, dt: float, estimate: bool = False) -> None:
+        dt = ticks(dt)
         if estimate:
             self.estimated = True
             self.estimates.append((self.t, self.t + dt))
@@ -1256,6 +1325,10 @@ class Planner:
         for s in stmts:
             if self.stopped:
                 return
+            self.steps += 1
+            if self.steps > PLAN_MAX_STEPS:
+                self.truncated = True
+                raise _PlanFull
             getattr(self, "p_" + s["t"])(s, env)
 
     def loop_round(self, body: list[dict], env: dict[str, float]) -> None:
@@ -1287,6 +1360,7 @@ class Planner:
         else:
             rate = float(s["rate"] or 0)
             d = delta / rate if rate > 0 else 0.0
+        d = ticks(d)
         self.change(o, to, self.t, self.t + max(d, own), "ramp", s["id"])
         self.advance(d)
 
@@ -1366,14 +1440,19 @@ def plan(prog: dict, ctx: Context) -> dict:
 def analyse(code: str, ctx: Context, tree: dict | None = None) -> dict:
     """What the check endpoint answers for code: {code, formatted, program, problems, plan}. With
     `tree` (the block editor's program that `code` was formatted from), its ids are kept."""
-    prog, problems = parse(code)
-    if tree is not None:
-        keep_ids(prog, tree)
-    problems = problems + check(prog, ctx)
-    problems.sort(key=lambda p: (p["line"] or 0, p["severity"] != "error"))
-    syntax_ok = not any(p["syntax"] for p in problems)
-    return {"code": code, "formatted": format_program(prog) if syntax_ok else None, "program": prog,
-            "problems": problems, "plan": plan(prog, ctx)}
+    try:
+        prog, problems = parse(code)
+        if tree is not None:
+            keep_ids(prog, tree)
+        syntax_ok = not any(p["syntax"] for p in problems)
+        problems = problems + check(prog, ctx, not syntax_ok)
+        problems.sort(key=lambda p: (p["line"] or 0, p["severity"] != "error"))
+        return {"code": code, "formatted": format_program(prog) if syntax_ok else None, "program": prog,
+                "problems": problems, "plan": plan(prog, ctx)}
+    except (RecursionError, ProgramError) as e:  # a backstop: the limits above should keep this from happening
+        msg = "The sequence is nested too deeply to be read." if isinstance(e, RecursionError) else str(e)
+        return {"code": code, "formatted": None, "program": {"body": [], "at_end": []},
+                "problems": [problem(None, None, "error", msg, None, syntax=True)], "plan": plan({"body": []}, ctx)}
 
 
 def analyse_program(tree: dict, ctx: Context) -> dict:

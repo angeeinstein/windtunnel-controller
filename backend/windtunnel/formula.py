@@ -30,6 +30,7 @@ BINARY: dict[str, Callable[[float, float], float]] = {
 }
 
 _TOKEN = re.compile(r"\s*(?:(\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z0-9_.]*)|(.))")
+MAX_TOKENS = 200  # a sequence's value or condition (its tree is walked recursively)
 # Conditions: comparisons and logic as in MATLAB. The second group are what other languages
 # write; each gets a message naming MATLAB's form.
 COMPARE: dict[str, Callable[[float, float], bool]] = {
@@ -139,7 +140,7 @@ class _Parser:
         if tok is None:
             raise FormulaError("A value is missing at the end." if self.logic else "The formula ends too early")
         if sym is not None and tok != ("sym", sym):
-            raise FormulaError(f"Expected '{sym}'")
+            raise FormulaError(f"A “{sym}” is missing here." if self.logic else f"Expected '{sym}'")
         self.i += 1
         return tok
 
@@ -180,7 +181,10 @@ class _Parser:
     def primary(self) -> Node:
         kind, val = self.take()
         if kind == "num":
-            return Node("num", value=float(val))
+            x = float(val)
+            if not math.isfinite(x):
+                raise FormulaError(f"{val[:20]} is too large a number.")
+            return Node("num", value=x)
         if kind == "name":
             if self.peek() == ("sym", "("):
                 if val not in FUNCTIONS:
@@ -188,10 +192,10 @@ class _Parser:
                 self.take("(")
                 args = []
                 if self.peek() != ("sym", ")"):
-                    args.append(self.expr())
+                    args.append(self.top())
                     while self.peek() == ("sym", ","):
                         self.take()
-                        args.append(self.expr())
+                        args.append(self.top())
                 self.take(")")
                 lo, hi = ARITY[val]
                 if not lo <= len(args) <= hi:
@@ -214,6 +218,8 @@ class Formula:
     def __init__(self, src: str, logic: bool = False) -> None:
         self.src = src
         toks = _tokens(src, logic)
+        if logic and len(toks) > MAX_TOKENS:
+            raise FormulaError(f"This value or condition is too long: at most {MAX_TOKENS} numbers, names and signs.")
         if not toks:
             raise FormulaError("A value or condition is missing." if logic else "The formula is empty")
         p = _Parser(toks, logic)
@@ -226,7 +232,10 @@ class Formula:
             if logic:
                 raise FormulaError(f"“{nxt}” is unexpected here. Is an operator such as * or && missing?")
             raise FormulaError(f"Unexpected '{nxt}'")
-        self.names = sorted(self._names(self.tree) - set(CONSTANTS))
+        try:
+            self.names = sorted(self._names(self.tree) - set(CONSTANTS))
+        except RecursionError as e:
+            raise FormulaError("The formula is nested too deeply") from e
 
     def _names(self, n: Node) -> set[str]:
         s = {str(n.value)} if n.op == "name" else set()
