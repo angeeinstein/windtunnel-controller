@@ -1171,3 +1171,15 @@ def test_the_tuning_refuses_while_a_sequence_starts(client):
     assert r.status_code == 409 and r.json()["error"] == {"code": "tunnel_running",
                                                          "message": "A sequence is running or starting: stop it first."}
     core.sequences._starting = None
+
+
+def test_an_output_keeps_its_last_value_to_the_end_of_the_plan(ctx):
+    plan = L.analyse("set light to on\nset airspeed to 10\nwait 30 s", ctx)["plan"]
+    assert plan["spans"]["light"] == [{"t0": 0.0, "t1": 0.0, "from": None, "to": 100.0, "kind": "step", "id": "s1"},
+                                      {"t0": 0.0, "t1": 30.0, "from": 100.0, "to": 100.0, "kind": "hold", "id": None}]
+    air = plan["spans"]["airspeed"]
+    assert air[-2]["kind"] == "hold" and air[-2]["t1"] == 30.0 and air[-1] == {
+        "t0": 30.0, "t1": 30.0, "from": 10.0, "to": 0.0, "kind": "step", "id": None}  # the fan stops at the end
+    plan = L.analyse("set aoa to 5\nwait 10 s\nat end\n    set aoa to 0\nend", ctx)["plan"]
+    assert [(x["t0"], x["t1"], x["to"], x["kind"]) for x in plan["spans"]["aoa"]] == [
+        (0.0, 0.0, 5, "step"), (0.0, 10.0, 5, "hold"), (10.0, 10.0, 0, "step")]

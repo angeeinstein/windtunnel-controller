@@ -1301,6 +1301,14 @@ class Planner:
                 o = self.out(s["out"])
                 if o and o.kind not in ("airspeed", "fan"):
                     self.change_safe(o, self.set_value(o, s["value"], {}), end, end, "step", s["id"])
+        for o in self.used.values():  # the others keep their last value to the end
+            if self.free[o.key] < end:
+                try:
+                    v = self.value[o.key]
+                    self.span(o, self.free[o.key], end, v, v, "hold", None)
+                    self.free[o.key] = end
+                except _PlanFull:
+                    break
         spans: dict[str, list[dict]] = {}
         for name, lane in self.spans.items():
             out = []
