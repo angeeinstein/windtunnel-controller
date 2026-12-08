@@ -808,6 +808,28 @@ async def test_nothing_goes_on_while_paused(tmp_path):
     assert seen["status"]["state"] == "paused" and seen["marks"] == seen["later"] < 30  # no line ran while paused
 
 
+async def test_a_loop_round_that_never_waits_still_yields(tmp_path):
+    """With a clock that moves between lines (as the real one does), a round of only conditions
+    and marks still waits one step, so the controller, the sensors and STOP are served."""
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    sleeps = 0
+    sleep = r.sleep
+
+    async def counted(dt):
+        nonlocal sleeps
+        sleeps += 1
+        await sleep(dt)
+
+    def moving():
+        t.clock += 0.001  # time passes between lines without anything waiting
+        return t.clock
+
+    r.sleep, r.now = counted, moving
+    end = await t.run('repeat 50 times\n    if 1 == 1\n        mark "x"\n    end\nend')
+    assert end["outcome"] == "finished" and sleeps >= 50
+
+
 async def test_slow_node_sends_do_not_stretch_a_ramp(tmp_path):
     """Each send to the node takes 0.4 s: a 2 s ramp of the AoA still takes about 2 s of tunnel
     time (the sends count as program time), not 2 s plus every send."""

@@ -83,6 +83,7 @@ class SequenceRunner:
         self.skip = False
         self.elapsed = 0.0
         self._mark = 0.0  # when program time was last counted (see _tick)
+        self._ticks = 0  # how many steps were waited: a loop round with none waits one
         self.cur: dict | None = None  # the statement running now
         self.loops: list[dict] = []
         self.doing = ""
@@ -404,6 +405,7 @@ class SequenceRunner:
         the line (none while paused). It includes the time a node took to take a value, so a ramp
         keeps its rate and a limit its length however long the sends take."""
         await self.sleep(L.TICK_S)
+        self._ticks += 1
         now = self.now()
         dt, self._mark = max(0.0, now - self._mark), now
         self._check()
@@ -438,10 +440,12 @@ class SequenceRunner:
             await getattr(self, "_x_" + s["t"])(s, env)
 
     async def _round(self, body: list[dict], env: dict[str, float]) -> None:
-        """One round of a loop; a round that took no time waits one tick (nothing spins)."""
-        t0 = self.elapsed
+        """One round of a loop; a round that did not wait waits one tick, so nothing spins and the
+        controller, the sensors and STOP are always served (counted in steps, not in time: the
+        time between lines advances even when nothing waited)."""
+        n = self._ticks
         await self._block(body, env)
-        if self.elapsed == t0:
+        if self._ticks == n:
             await self._tick()
 
     def _fail(self, message: str) -> _End:
