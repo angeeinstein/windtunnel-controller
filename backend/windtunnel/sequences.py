@@ -72,6 +72,7 @@ class SequenceRunner:
         self.paused = False
         self._starting: int | None = None  # the sequence being checked before it starts
         self._start_cancelled: str | None = None  # STOP or Stop came while it was checked
+        self.blocked: Callable[[], str | None] = lambda: None  # what else holds the tunnel (the tuning, Core sets it)
         self._reset()
         store.subscribe(self._on_samples)
         control.on_stop.append(self._on_stop)
@@ -240,6 +241,14 @@ class SequenceRunner:
             raise SequenceError("busy", f"{self.control.hold} is in progress. Start the sequence when it is done.")
         if self.control.saved_cfg is not None:
             raise SequenceError("busy", "The controller tuning is trying settings. Start the sequence when it is done.")
+        other = self.blocked()
+        if other:
+            raise SequenceError("busy", other)
+
+    @property
+    def engaged(self) -> bool:
+        """A sequence runs or is starting: the tunnel is not free for the tuning or an update."""
+        return self.active is not None or self._starting is not None
 
     async def start(self, seq_id: int) -> dict:
         """Starts a sequence: it must check without errors against the tunnel as it is now. It
@@ -645,6 +654,8 @@ class SequenceRunner:
                              f"step first (set {o.name} to …).")
         if ramp and frm is not None:
             d = L.seconds(s["dur"], s["dur_unit"]) if s["mode"] == "over" else abs(to - frm) / float(s["rate"])
+            if not math.isfinite(d) or d > L.MAX_RAMP_S:
+                raise self._fail(f"{o.name}: at this rate the ramp would take longer than 1 h.")
         unit = "°" if o.unit == "°" else f" {o.unit}" if o.unit else ""
         if d <= 0:
             self.doing = f"Setting {o.name} to {num_text(round(to, 3))}{unit}"

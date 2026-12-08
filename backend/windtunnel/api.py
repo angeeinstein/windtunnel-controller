@@ -193,7 +193,9 @@ async def start_tuning(body: TuningBody, c: Core = Depends(core)) -> dict:
         raise fail(409, "busy", "The controller tuning is already running.")
     if c.control.hold:
         raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
-    if c.control.mode != "stopped" or c.sequences.active:
+    if c.sequences.engaged:
+        raise fail(409, "tunnel_running", "A sequence is running or starting: stop it first.")
+    if c.control.mode != "stopped":
         raise fail(409, "tunnel_running", "Stop the fan first: the tuning starts from standstill.")
     if c.control.airspeed_now() is None:
         raise fail(409, "no_airspeed", "No current airspeed reading. Check that the Pitot node is online.")
@@ -1316,7 +1318,7 @@ async def ota(body: OtaBody, c: Core = Depends(core)) -> dict:
     fw = c.firmware_info()
     if not fw.get("version"):
         raise fail(409, "no_firmware", "No node firmware image is installed on this system.")
-    if c.control.mode != "stopped" or c.sequences.active:
+    if c.control.mode != "stopped" or c.sequences.engaged:
         # A node restarts after its update: the pitot node's airspeed would go away and stop the fan.
         raise fail(409, "tunnel_running", "Stop the fan first: a node restarts after its update.")
 
@@ -1495,7 +1497,7 @@ async def update_check(c: Core = Depends(core)) -> dict:
 
 
 def _agent_job(c: Core, action: str, title: str) -> dict:
-    if c.control.mode != "stopped" or c.sequences.active:
+    if c.control.mode != "stopped" or c.sequences.engaged:
         # The job restarts the backend, which stops the fan and cuts a program short.
         raise fail(409, "tunnel_running", f"Stop the fan first: {title.lower()} restarts the control software, "
                                           "which stops the fan.")

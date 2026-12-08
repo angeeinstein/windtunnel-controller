@@ -1075,3 +1075,73 @@ def test_the_names_endpoint_gives_the_names_the_check_uses(client):
     # each name is one the check accepts for that output
     for o in r["outputs"]:
         assert core.sequences.context().resolve(o["name"])[0].key == o["key"]
+
+
+# ---------------------------------------------------------------- sixth review
+def test_a_rate_too_slow_for_any_ramp_is_an_error_not_a_crash(ctx):
+    res = L.analyse("set fan to 50 at 1e-320 per s", ctx)
+    assert [p["message"] for p in res["problems"]] == [
+        "At 1e-320 per s a ramp of fan from 0 to 100 would take longer than 1 h: use a faster rate."]
+    assert res["plan"]["duration_s"] <= L.MAX_RAMP_S + 1
+    assert messages("set fan to 50 at 0.1 per s", ctx) == []  # 1000 s across the range
+    # an output without limits: the plan caps the ramp (the runner refuses it)
+    free = L.build_context([{**ENTRIES[0], "kind": "value", "unit": "", "min": None, "max": None, "roles": []}], {},
+                           CHANNELS, 25.0, 2.0)
+    assert L.analyse("set aoa to 50 at 1e-320 per s", free)["plan"]["duration_s"] <= L.MAX_RAMP_S + 1
+
+
+async def test_a_ramp_that_would_take_too_long_fails_in_the_runner(tmp_path):
+    t = Tunnel(tmp_path)
+    await t.core.outputs.set({"aoa.aoa.angle": 0.0})
+    seq = await t.core.sequences.save(None, "Slow", "set aoa to 5 at 0.001 deg per s")
+    assert seq["runnable"] is False  # the check refuses it: 40° at 0.001 °/s is 11 h
+    from windtunnel.sequences import SequenceRunner
+
+    r: SequenceRunner = t.core.sequences
+    r._reset()
+    r.active = {"id": seq["id"], "name": "Slow", "run_id": None, "started": 0, "program": {"body": [], "at_end": []},
+                "plan": {"duration_s": 0, "estimated": False}}
+    prog, _ = L.parse("set aoa to 5 at 0.001 deg per s")
+    s = prog["body"][0]
+    r.outs[s["id"]] = t.core.sequences.context().resolve("aoa")[0]
+    with pytest.raises(Exception, match="at this rate the ramp would take longer than 1 h"):
+        await r._x_set(s, {})
+    r.active = None
+
+
+async def test_the_tuning_and_a_starting_sequence_exclude_each_other(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace as NS
+
+    from windtunnel.sequences import SequenceError
+
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    seq = await r.save(None, "S", "wait 1 min")
+    held, entered = threading.Event(), threading.Event()
+    real = L.analyse
+
+    def slow(code, ctx, tree=None):
+        entered.set()
+        held.wait(5)
+        return real(code, ctx)
+
+    monkeypatch.setattr(L, "analyse", slow)
+    starting = asyncio.create_task(r.start(seq["id"]))
+    await asyncio.to_thread(entered.wait, 5)
+    assert r.engaged  # the tuning endpoint refuses now (tunnel_running)
+    t.core.tuning_job = NS(state="running")  # a tuning that got in anyway
+    held.set()
+    with pytest.raises(SequenceError, match="The controller tuning is running"):
+        await starting
+    assert r.active is None and t.core.runs.open_run() is None
+
+
+def test_the_tuning_refuses_while_a_sequence_starts(client):
+    core = client.app.state.core
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    core.sequences._starting = 1
+    r = client.post("/api/control/tuning", json={"confirm_empty": True})
+    assert r.status_code == 409 and r.json()["error"] == {"code": "tunnel_running",
+                                                         "message": "A sequence is running or starting: stop it first."}
+    core.sequences._starting = None

@@ -123,6 +123,8 @@ class Core:
         self.outputs = Outputs(self.hub, self.db, self.store, self.ui.event)
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.outputs, self.store, self.ui.event,
                                         self.aoa_follows)
+        self.sequences.blocked = lambda: ("The controller tuning is running. Start the sequence when it is done."
+                                          if self.tuning_job is not None and self.tuning_job.state == "running" else None)
         self.recorder = Recorder(self.store, self.db, self.writer, self.control, self.runs, self.sequences)
         # The tunnel: the real agent. A demo: the real one for what the machine can do, simulated
         # for the rest (agent_simulate). Tests and development without an agent: all simulated.

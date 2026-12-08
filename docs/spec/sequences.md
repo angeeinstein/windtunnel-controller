@@ -117,7 +117,8 @@ tree, so the block editor must not replace the code), and a plan. Errors block s
 errors can still be saved (as a draft) so work is not lost. Checked:
 * syntax (each with an example of the right form, and "did you mean …" for unknown words);
 * unknown or ambiguous output and channel names (with the nearest names);
-* units: `over` takes s/min, `at … per s` the output's unit; a switch takes on/off;
+* units: `over` takes s/min, `at … per s` the output's unit; a switch takes on/off; a rate so slow that
+  a ramp across the output's range would take over 1 h (the runner fails such a ramp too);
 * values against each output's limits, also through loop values (`for v = [10 40]` with a
   25 m/s maximum names the value), and the airspeed against the maximum airspeed; a switch takes
   0 or 1 for every loop value. Above 5000 combinations of loop values, each variable is tried at
@@ -145,7 +146,8 @@ no time takes one tick (0.1 s), in the plan as when running.
 One sequence runs at a time, in the backend (`SequenceRunner`, an async interpreter ticking at
 10 Hz). Starting needs a check without errors against the current setup (the maximum airspeed and
 the outputs as they are now), the fan stopped or under the operator (it takes over like today), and
-no other program or the tuning running. It starts a run (`Sequence · <name>`) as today; `mark` lines
+no other program or the tuning running (checked again after the check, which runs in a thread;
+while a sequence is starting, the tuning, updates and node updates are refused as while it runs). It starts a run (`Sequence · <name>`) as today; `mark` lines
 and each `capture` become events in the run.
 
 * `set airspeed/fan` sets the controller's target/manual value (a ramp: the server moves the

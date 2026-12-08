@@ -1089,6 +1089,9 @@ class Checker:
             want = RATE_UNIT.get(o.kind)
             if not s["rate"] > 0:
                 self.add(s, "error", "A rate needs to be above 0.", "at")
+            elif o.min is not None and o.max is not None and not (o.max - o.min) / s["rate"] <= MAX_RAMP_S:
+                self.add(s, "error", f"At {num_text(s['rate'])} per s a ramp of {name} from {num_text(o.min)} to "
+                                     f"{num_text(o.max)} would take longer than 1 h: use a faster rate.", "at")
             elif want is not None and (s["rate_unit"] or "") != want:
                 if want:
                     self.add(s, "error", f"{name} changes in {o.unit} per s: write at {num_text(s['rate'])} {want} per s.",
@@ -1380,6 +1383,9 @@ class Planner:
         else:
             rate = float(s["rate"] or 0)
             d = delta / rate if rate > 0 else 0.0
+        if not math.isfinite(d) or d > MAX_RAMP_S:  # the check says so; the runner refuses it
+            d = MAX_RAMP_S
+            self.estimated = True
         d = ticks(d)
         self.change(o, to, self.t, self.t + max(d, own), "ramp", s["id"])
         self.advance(d)
@@ -1469,8 +1475,10 @@ def analyse(code: str, ctx: Context, tree: dict | None = None) -> dict:
         problems.sort(key=lambda p: (p["line"] or 0, p["severity"] != "error"))
         return {"code": code, "formatted": format_program(prog) if syntax_ok else None, "program": prog,
                 "problems": problems, "plan": plan(prog, ctx)}
-    except (RecursionError, ProgramError) as e:  # a backstop: the limits above should keep this from happening
-        msg = "The sequence is nested too deeply to be read." if isinstance(e, RecursionError) else str(e)
+    except (RecursionError, ArithmeticError, ProgramError) as e:  # a backstop: the limits above should prevent it
+        msg = ("The sequence is nested too deeply to be read." if isinstance(e, RecursionError) else
+               "A number in the sequence is out of range: check its times and rates." if isinstance(e, ArithmeticError)
+               else str(e))
         return {"code": code, "formatted": None, "program": {"body": [], "at_end": []},
                 "problems": [problem(None, None, "error", msg, None, syntax=True)], "plan": plan({"body": []}, ctx)}
 
