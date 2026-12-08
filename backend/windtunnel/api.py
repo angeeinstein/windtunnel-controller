@@ -1211,6 +1211,10 @@ class OutputsBody(Body):
 @router.put("/outputs")
 async def set_outputs(body: OutputsBody, c: Core = Depends(core)) -> dict:
     try:
+        c.sequences.motors_by_hand(body.values)  # a motor a sequence drives: Stop ends it, more is refused
+    except SequenceError as e:
+        raise _sequence_error(e) from e
+    try:
         res = await c.outputs.set(body.values)
     except OutputError as e:
         raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e

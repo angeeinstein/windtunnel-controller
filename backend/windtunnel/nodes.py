@@ -262,6 +262,8 @@ class NodeHub:
         self.catalog_cache: dict[str, list] = {r["hash"]: json.loads(r["data"]) for r in db.query("SELECT * FROM catalogs")}
         self.on_session: list[Callable[[str], None]] = []  # called when a node connects, before it gets anything
         self.on_offline: list[Callable[[str], None]] = []  # called when a node's connection is gone
+        # called when a node's failsafe acted on an output (no command in time): device id, component
+        self.on_failsafe: list[Callable[[str, str], None]] = []
 
     # --- registry -----------------------------------------------------------------
     def node_rows(self) -> dict[str, dict]:
@@ -491,6 +493,9 @@ class NodeHub:
                     s.running_hash = config_hash(row.get("config"))
             self.db.event(f"node.{kind}", {**data, "device_id": s.device_id})
             self.events(f"node.{kind}", {**data, "device_id": s.device_id})
+            if kind == "actuator.failsafe" and isinstance(data.get("component"), str):
+                for fn in self.on_failsafe:
+                    fn(s.device_id, data["component"])
 
     @staticmethod
     def _clock_offset(s: Session, node_now: int) -> None:

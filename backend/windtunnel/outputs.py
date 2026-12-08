@@ -115,6 +115,9 @@ class Outputs:
         # its node connects again (after a dropped link or a reboot, which applies the first
         # setpoint without a rate limit). It starts again only when set again.
         hub.on_session.append(lambda did: self.stop_motors("node connected", did))
+        # the node's failsafe stopped a motor (commands late, the link still up): it stays stopped, the
+        # repeater must not bring its throttle back
+        hub.on_failsafe.append(lambda did, comp: self.stop_motors("node failsafe", did, comp))
         self.stop_motors("startup")
 
     # --- what there is ----------------------------------------------------------------------
@@ -288,9 +291,9 @@ class Outputs:
     def motor_nodes(self) -> set[str]:
         return {e["node"] for e in self.entries() if e["kind"] == "motor"}
 
-    def stop_motors(self, reason: str = "", node: str | None = None) -> None:
-        """Every motor (of one node, or all) to 0 % at once (STOP, an alarm, the end of a
-        sequence, a node that connects). Never waits for a node: the value is stored and sent in
+    def stop_motors(self, reason: str = "", node: str | None = None, component: str | None = None) -> None:
+        """Every motor (of one node, or all; or one component of a node) to 0 % at once (STOP, an
+        alarm, the end of a sequence, a node that connects, its failsafe acting). Never waits for a node: the value is stored and sent in
         the background (the repeater sends it too), so a node whose connection hangs cannot hold
         up a STOP."""
         changed: dict[str, float] = {}
@@ -301,13 +304,14 @@ class Outputs:
         known = {e["key"] for e in entries}
         alias = self.hub.alias_of(node) if node else None
         for k in [k for k in self.motors if k not in known and k in self.values]:
-            if alias is None and node is not None:
+            if (alias is None and node is not None) or component is not None:
                 break
             if node is None or k.startswith(f"{alias}."):
                 self.values.pop(k)
                 changed[k] = 0.0
         for e in entries:
-            if e["kind"] == "motor" and (node is None or e["node"] == node) and e["key"] not in self._held:
+            if (e["kind"] == "motor" and (node is None or e["node"] == node) and e["key"] not in self._held
+                    and (component is None or e["component"] == component)):
                 lo = e["motor"]["min_deg"]
                 if self.values.get(e["key"]) != lo:
                     changed[e["key"]] = 0.0

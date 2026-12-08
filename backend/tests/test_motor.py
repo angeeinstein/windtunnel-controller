@@ -473,7 +473,8 @@ async def test_nothing_is_repeated_for_a_motor_to_a_node_on_another_setup(tmp_pa
     assert sent[-1]["v"]["prop.angle"] == 72.0
 
 
-@pytest.mark.parametrize("how", ["connected again: its motor was stopped", "went offline: its failsafe stops its motor"])
+@pytest.mark.parametrize("how", ["connected again: its motor was stopped", "went offline: its failsafe stops its motor",
+                                 "stopped its motor: no command arrived in time (its failsafe)"])
 @pytest.mark.parametrize("code", ["set airspeed to 6\nset prop to 20\nset prop to 80 over 10 s\nwait 1 s",
                                   'set airspeed to 6\nset prop to 50\nwait 2 s\ncapture 3 s as "t"\nwait 1 s'])
 async def test_a_sequence_fails_when_its_motor_node_drops_or_connects_again(tmp_path, code, how):
@@ -483,6 +484,10 @@ async def test_a_sequence_fails_when_its_motor_node_drops_or_connects_again(tmp_
     after: list = []
 
     def event():
+        if how.startswith("stopped"):  # commands came late, the link still up
+            for fn in t.core.hub.on_failsafe:
+                fn("wt-prop", "prop")
+            return
         for fn in t.core.hub.on_session if how.startswith("connected") else t.core.hub.on_offline:
             fn("wt-prop")
 
@@ -594,3 +599,49 @@ async def test_every_stop_tells_the_screens_to_drop_an_unsent_throttle(tmp_path)
     seen.clear()
     o.stop_motors("alarm")
     assert seen == ["motors.stopped", "outputs.changed"]
+
+
+async def test_the_node_failsafe_keeps_a_motor_stopped(tmp_path):
+    """The node's failsafe acted (commands came late, the link still up): its throttle stored here
+    goes to 0 %, so the repeater does not bring it back; other motors and outputs keep theirs."""
+    from types import SimpleNamespace
+
+    t = Tunnel(tmp_path)
+    sent = add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    await o.set({K: 40.0, "propnode.strip.duty": 10.0})
+    await t.core.hub._event(SimpleNamespace(device_id="wt-prop"), {
+        "kind": "actuator.failsafe", "data": {"component": "prop", "action": "value", "reason": "timeout", "value": 0}})
+    assert entry(t)["value"] == 0.0 and o.values["propnode.strip.duty"] == 10.0
+    await o._send("wt-prop")
+    assert sent[-1]["v"] == {"prop.angle": 0.0, "strip.duty": 10.0}
+    await o.set({K: 30.0})
+    await t.core.hub._event(SimpleNamespace(device_id="wt-prop"), {  # another component: the motor is not touched
+        "kind": "actuator.failsafe", "data": {"component": "strip", "action": "hold", "reason": "timeout"}})
+    assert entry(t)["value"] == 30.0
+
+
+async def test_a_motor_the_sequence_drives_is_stopped_by_hand_only(tmp_path):
+    """The motor's Stop on a screen while a sequence ramps it: the sequence stops (it can't send
+    the motor again); a throttle above 0 % by hand is refused."""
+    from windtunnel.sequences import SequenceError
+
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    await t.core.outputs.set_motor(K, True, 100)
+    seen: list = []
+
+    def by_hand():
+        r = t.core.sequences
+        with pytest.raises(SequenceError) as err:
+            r.motors_by_hand({K: 30.0})
+        seen.append(err.value.code)
+        r.motors_by_hand({K: 0.0, "propnode.strip.duty": 5.0})
+        asyncio.get_running_loop().create_task(t.core.outputs.set({K: 0.0}))
+
+    t.timed += [[3, by_hand]]
+    end = await t.run("set airspeed to 6\nset prop to 20\nset prop to 80 over 10 s\nwait 1 s")
+    assert (end["outcome"], end["message"]) == ("stopped", "Stopped: the motor prop was stopped by hand.")
+    assert seen == ["running"] and entry(t)["value"] == 0.0
+    t.core.sequences.motors_by_hand({K: 50.0})  # no sequence now: anything goes (the outputs check the rest)
