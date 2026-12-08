@@ -1033,8 +1033,22 @@ def test_a_running_sequence_cannot_be_changed(client):
     assert client.post(f"/api/sequences/{a['id']}/start").status_code == 200
     r = client.put(f"/api/sequences/{a['id']}", json={"name": "B", "code": "wait 2 s"})
     assert r.status_code == 409 and r.json()["error"] == {"code": "running", "message": "Stop the sequence to change it."}
+    assert client.delete(f"/api/sequences/{a['id']}").json()["error"]["code"] == "running"
     client.post("/api/sequences/stop")
     assert client.put(f"/api/sequences/{a['id']}", json={"name": "B", "code": "wait 2 s"}).json()["name"] == "B"
+
+
+def test_a_sequence_being_started_cannot_be_deleted(client):
+    """While the check before the start runs (in a thread), deleting it is refused: otherwise the
+    deleted program would still start the fan once the check is done."""
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    a = client.post("/api/sequences", json={"name": "A", "code": "wait 1 min"}).json()
+    runner = client.app.state.core.sequences
+    runner._starting = a["id"]
+    r = client.delete(f"/api/sequences/{a['id']}")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "running"
+    runner._starting = None
+    assert client.delete(f"/api/sequences/{a['id']}").status_code == 200
 
 
 def test_many_loop_variables_in_one_value_are_checked_within_bounds(ctx):

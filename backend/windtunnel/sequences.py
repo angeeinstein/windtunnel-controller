@@ -206,7 +206,7 @@ class SequenceRunner:
 
     def delete(self, seq_id: int) -> None:
         """Deletes a sequence; its results stay (with its name)."""
-        if self.active and self.active["id"] == seq_id:
+        if seq_id in ((self.active or {}).get("id"), self._starting):  # also while it is being started
             raise SequenceError("running", "This sequence is running: stop it first.")
         if not self.db.execute("DELETE FROM sequences WHERE id=?", (seq_id,)).rowcount:
             raise SequenceError("not_found", "There is no such sequence.")
