@@ -80,6 +80,7 @@ class SequenceRunner:
         self._reset()
         store.subscribe(self._on_samples)
         control.on_stop.append(self._on_stop)
+        outputs.hub.on_session.append(self._on_node)
         self._recover()
 
     def _reset(self) -> None:
@@ -354,6 +355,17 @@ class SequenceRunner:
                 await asyncio.wait_for(asyncio.shield(task), 1.0)
         if self.active and self.task is task:  # never left active by a task that did not end
             self._close("stopped", message, self._line())
+
+    def _on_node(self, device_id: str) -> None:
+        """A node connected again (a dropped link, a reboot): its motors were set to 0 % (D64). A
+        sequence that set one of them can't go on as if it ran: it fails."""
+        if not self.active or self._ending or self._end_req:
+            return
+        hit = next((o for o in self.outs.values() if o.kind == "motor" and o.node == device_id
+                    and o.name in self.set_values), None)
+        if hit:
+            self._end_req = ("failed", f"The node “{hit.node_name}” connected again: its motor was stopped.",
+                             self._line())
 
     def _on_stop(self, reason: str) -> None:
         """The fan was stopped: by STOP (anywhere), or by the controller itself (an alarm)."""

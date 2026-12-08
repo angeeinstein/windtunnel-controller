@@ -106,6 +106,7 @@ class Outputs:
         self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
         self.motors: dict[str, dict] = dict(db.get_setting("output_motors", {}) or {})  # key -> {"max": %}
         self._zero: dict[str, float] = {}  # each motor's 0 % (its lowest angle), for motors_running()
+        self._held: set[str] = set()  # motors whose node's setup is changing: nothing is sent for them
         self._tasks: set[asyncio.Task] = set()
         # A motor never resumes by itself: not after a restart (a crash, a power cut), and not when
         # its node connects again (after a dropped link or a reboot, which applies the first
@@ -190,6 +191,8 @@ class Outputs:
             e = entries.get(key)
             if not e:
                 raise OutputError("not_found", f"There is no output {key}.")
+            if key in self._held:
+                raise OutputError("busy", "The node's setup is changing: set the motor again in a moment.")
             if not math.isfinite(value):
                 raise OutputError("invalid_value", "Enter a number.")
             if e["kind"] == "switch":
@@ -299,7 +302,7 @@ class Outputs:
                 self.values.pop(k)
                 changed[k] = 0.0
         for e in entries:
-            if e["kind"] == "motor" and (node is None or e["node"] == node):
+            if e["kind"] == "motor" and (node is None or e["node"] == node) and e["key"] not in self._held:
                 lo = e["motor"]["min_deg"]
                 if self.values.get(e["key"]) != lo:
                     changed[e["key"]] = 0.0
@@ -319,14 +322,34 @@ class Outputs:
             self.db.event("output.motors_stopped", {"reason": reason, "keys": sorted(changed)})
             self.events("outputs.changed", {"values": changed})
 
-    async def stop_motors_now(self, reason: str, node: str) -> None:
-        """A node's motors to 0 % and sent before going on (before its setup changes); a node
-        that does not answer within MOTOR_SEND_S is left to its failsafe."""
+    async def hold_motors(self, reason: str, node: str) -> None:
+        """Before a node's setup changes: its motors to 0 % and sent; then nothing is sent for them
+        (no stored value the repeater could send) until release_motors(), since an angle of the old
+        range can mean another throttle on the new one. A node that does not answer within
+        MOTOR_SEND_S is left to its failsafe."""
         self.stop_motors(reason, node)
         try:
             await asyncio.wait_for(self._send(node), MOTOR_SEND_S)
-        except Exception:  # noqa: BLE001 - the failsafe and the repeater still bring it to 0 %
+        except Exception:  # noqa: BLE001 - the failsafe brings it to 0 %
             log.warning("motor 0 %% not sent to %s before its setup changed", node)
+        for e in self.entries():
+            if e["kind"] == "motor" and e["node"] == node:
+                self._held.add(e["key"])
+                self.values.pop(e["key"], None)
+
+    def release_motors(self, node: str) -> None:
+        """After the setup: the node's motors at 0 % of their range now (sent once the node runs
+        that setup, see _send)."""
+        alias = self.hub.alias_of(node)
+        mine = {k for k in self._held if alias and k.startswith(f"{alias}.")}
+        self._held -= mine
+        for e in self.entries():
+            if e["key"] in mine and e["kind"] == "motor":
+                self.values[e["key"]] = e["motor"]["min_deg"]
+        if mine:
+            self.save()
+            self._send_soon(node)
+            self.events("outputs.changed", {"values": dict.fromkeys(sorted(mine), 0.0)})
 
     def _send_soon(self, device_id: str) -> None:
         try:
@@ -413,6 +436,11 @@ class Outputs:
                 raise OutputError("offline", "The node is offline.")
             return
         mine = {e["key"]: f"{e['component']}.{e['channel']}" for e in self.entries() if e["node"] == device_id}
+        motors = {e["key"] for e in self.entries() if e["node"] == device_id and e["kind"] == "motor"}
+        if motors and not self._runs_stored(device_id):
+            # its angle means a throttle only on the setup stored here: not to a node running another
+            # (so its lease runs out and its own failsafe acts)
+            mine = {k: n for k, n in mine.items() if k not in motors}
         v = {name: self.values[key] for key, name in mine.items() if key in self.values}
         if v:
             try:
@@ -420,6 +448,13 @@ class Outputs:
             except (NodeError, OSError, RuntimeError) as e:
                 if strict:
                     raise OutputError("send_failed", f"The value could not be sent to the node: {e}") from e
+
+    def _runs_stored(self, device_id: str) -> bool:
+        """Whether the node runs the setup stored here (as far as is known)."""
+        s = self.hub.sessions.get(device_id)
+        row = self.hub.node_rows().get(device_id) or {}
+        return (s is not None and not getattr(s, "config_error", None)
+                and getattr(s, "running_hash", None) == config_hash(row.get("config")))
 
     def _repeat_s(self, device_id: str) -> float:
         """How often a node's values are repeated: every 0.5 s (half the default lease of 1 s),

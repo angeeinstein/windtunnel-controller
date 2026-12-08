@@ -1293,17 +1293,23 @@ class ConfigBody(Body):
 
 @router.put("/nodes/{device_id}/config", dependencies=ADMIN)
 async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) -> dict:
-    if device_id in c.outputs.motor_nodes():
+    held = device_id in c.outputs.motor_nodes()
+    if held:
         # A new setup changes what a motor's angle means (its range, failsafe, rate limit): the
-        # motor is at 0 % first, and not while a sequence may drive it (D64).
+        # motor is at 0 % and nothing is sent for it until the new setup is in; and not while a
+        # sequence may drive it (D64).
         if c.sequences.engaged:
             raise fail(409, "running", "A sequence is running: change this node's setup when it is done "
                                        "(it drives a motor).")
-        await c.outputs.stop_motors_now("setup changed", device_id)
-    applied = await _node(c.hub.set_config(device_id, body.config))
-    # Outputs removed or renamed keep no old value, role or card; values outside narrowed limits
-    # are brought inside, and the AoA follows its servo there.
-    moved = c.outputs.prune()
+        await c.outputs.hold_motors("setup changed", device_id)
+    try:
+        applied = await _node(c.hub.set_config(device_id, body.config))
+        # Outputs removed or renamed keep no old value, role or card; values outside narrowed limits
+        # are brought inside, and the AoA follows its servo there.
+        moved = c.outputs.prune()
+    finally:
+        if held:
+            c.outputs.release_motors(device_id)
     aoa_key = c.outputs.roles.get("aoa")
     if aoa_key in moved:
         c.aoa_follows(moved[aoa_key])

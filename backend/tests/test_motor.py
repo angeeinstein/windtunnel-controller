@@ -265,13 +265,38 @@ async def test_a_motor_never_resumes_after_a_restart_or_a_reconnect(tmp_path):
     assert c2.db.last_event("output.motors_stopped", 2**62)["data"]["reason"] == "startup"
 
 
-def test_the_hub_asks_before_the_node_gets_anything():
-    import inspect
+async def test_a_reconnecting_node_gets_its_motor_at_0_before_anything_else(tmp_path):
+    """The node's real connection: when it connects again, the motor is at 0 % before the
+    session can be sent anything (the welcome, a repeated setpoint)."""
+    from types import SimpleNamespace
 
-    from windtunnel.nodes import NodeHub
+    from windtunnel.nodes import Session
 
-    src = inspect.getsource(NodeHub._serve)
-    assert src.index("for fn in self.on_session") < src.index("self.sessions[did] = sess") < src.index("await sess.send(welcome)")
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    await o.set({K: 50.0})
+    hub = t.core.hub
+    del hub.sessions["wt-prop"]  # the link dropped
+    seen: list = []
+    hub.on_session.append(lambda did: seen.append((did in hub.sessions, o.values[K], list(out))))
+    out: list = []
+
+    async def send_text(text):
+        out.append(json.loads(text))
+
+    async def receive_text():
+        raise ConnectionError("closed")
+
+    cfg = hub.node_rows()["wt-prop"]["config"]
+    sess = Session(ws=SimpleNamespace(send_text=send_text, receive_text=receive_text), device_id="wt-prop",
+                   hello={"fw": {"version": "1"}, "hw": {}, "catalog_hash": "h-sim", "config_hash": config_hash(cfg)},
+                   adopted=True)
+    with pytest.raises(ConnectionError):
+        await hub._serve(sess)
+    assert seen == [(False, 0.0, [])]  # not registered, nothing sent, the motor already at 0 %
+    assert out[0]["t"] == "welcome" and entry(t)["value"] == 0.0
 
 
 @pytest.mark.parametrize("change", ["failsafe_hold", "min_deg", "max_deg"])
@@ -382,3 +407,84 @@ async def test_a_motor_unknown_at_the_start_is_not_sent_at_all(tmp_path):
     # the node's driver list is not in the database: its outputs are unknown at the start
     c2 = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
     assert K not in c2.outputs.values and K not in c2.db.get_setting("outputs")
+
+
+# ---------------------------------------------------------------- re-review
+def test_a_setup_change_sends_no_old_angle_while_the_node_takes_it(client):
+    import time
+    from types import SimpleNamespace
+
+    core = client.app.state.core
+    core.hub.catalog_cache["h-sim"] = CATALOG
+    comps = [{"id": "prop", "driver": "servo_pwm", "pins": {"signal": 26}, "failsafe": FAILSAFE_0,
+              "params": {"min_us": 1000, "max_us": 2000, "min_deg": 0, "max_deg": 180, "max_rate_deg_s": 0}}]
+    cfg = {"schema": 1, "batch_ms": 100, "components": comps}
+    core.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                    ("wt-prop", "Prop node", "propnode", "", json.dumps(cfg), config_hash(cfg), "h-sim"))
+    log: list = []
+
+    async def send(msg):
+        log.append(("set", msg["v"].get("prop.angle")))
+
+    core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
+                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                   running_hash=config_hash(cfg))
+
+    async def command(did, cmd, args):  # the node re-creates its drivers: it takes a while
+        log.append(("config.set", None))
+        await asyncio.sleep(1.2)  # over two rounds of the repeater
+        log.append(("config.done", None))
+
+    core.hub.command = command
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    client.put(f"/api/outputs/{K}/motor", json={"on": True, "max": 100})
+    assert client.put("/api/outputs", json={"values": {K: 40}}).status_code == 200
+    time.sleep(0.6)
+    new = {**cfg, "components": [{**comps[0], "failsafe": {**FAILSAFE_0, "value": -90},
+                                  "params": {**comps[0]["params"], "min_deg": -90, "max_deg": 90}}]}
+    assert client.put("/api/nodes/wt-prop/config", json={"config": new}).status_code == 200
+    time.sleep(0.7)
+    start, done = log.index(("config.set", None)), log.index(("config.done", None))
+    assert log[start - 1] == ("set", 0.0)  # 0 % of the old range, sent before the setup
+    assert [x for x in log[start:done] if x[0] == "set" and x[1] is not None] == []  # no angle meanwhile
+    after = [x[1] for x in log[done:] if x[0] == "set" and x[1] is not None]
+    assert after and set(after) == {-90.0}  # then 0 % of the new range only
+    assert core.outputs.entries()[0]["value"] == 0.0
+
+
+async def test_nothing_is_repeated_for_a_motor_to_a_node_on_another_setup(tmp_path):
+    t = Tunnel(tmp_path)
+    sent = add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    await o.set({K: 40.0, "propnode.strip.duty": 10.0})
+    s = t.core.hub.sessions["wt-prop"]
+    s.running_hash = "sha256:an-older-setup"
+    n = len(sent)
+    await o._send("wt-prop")
+    assert len(sent) == n + 1 and sent[-1]["v"] == {"strip.duty": 10.0}  # the strip is repeated still
+    s.running_hash, s.config_error = config_hash(t.core.hub.node_rows()["wt-prop"]["config"]), "pin 26 is in use"
+    await o._send("wt-prop")
+    assert sent[-1]["v"] == {"strip.duty": 10.0}
+    s.config_error = None
+    await o._send("wt-prop")
+    assert sent[-1]["v"]["prop.angle"] == 72.0
+
+
+@pytest.mark.parametrize("code", ["set airspeed to 6\nset prop to 20\nset prop to 80 over 10 s\nwait 1 s",
+                                  'set airspeed to 6\nset prop to 50\nwait 2 s\ncapture 3 s as "t"\nwait 1 s'])
+async def test_a_sequence_fails_when_its_motor_node_connects_again(tmp_path, code):
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    await t.core.outputs.set_motor(K, True, 100)
+    after: list = []
+
+    def reconnect():
+        for fn in t.core.hub.on_session:
+            fn("wt-prop")
+
+    t.timed += [[3, reconnect], [3.5, lambda: after.append(entry(t)["value"])]]
+    end = await t.run(code)
+    assert (end["outcome"], end["message"]) == ("failed", "The node “Prop node” connected again: its motor was stopped.")
+    assert after == [] or after == [0.0]
+    assert entry(t)["value"] == 0.0 and t.core.db.query("SELECT COUNT(*) FROM results")[0][0] == 0
