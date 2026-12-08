@@ -483,8 +483,11 @@ export function alsoAtEnd(ctx: EdCtx, id: string): void {
 function AtEnd({ p, used }: { p: BlocksProps; used: string[] }) {
   const prog = p.program;
   const endOuts = new Set(prog.at_end.flatMap((s) => (s.t === 'set' ? [s.out] : [])));
-  const keep = used.filter((o) => !FAN.includes(o) && !endOuts.has(o));
-  const tail = p.ctx ? trailingSets(prog).filter((s) => !endOuts.has(s.out) && !FAN.includes(s.out)) : [];
+  // motors go to 0 % at every end, as the fan stops
+  const isMotor = (name: string) => findOutput(p.outs, name)?.kind === 'motor';
+  const motors = used.filter(isMotor);
+  const keep = used.filter((o) => !FAN.includes(o) && !endOuts.has(o) && !isMotor(o));
+  const tail = p.ctx ? trailingSets(prog).filter((s) => !endOuts.has(s.out) && !FAN.includes(s.out) && !isMotor(s.out)) : [];
   return (
     <section className="sq-atend">
       <div className="sq-ae-h">
@@ -496,6 +499,13 @@ function AtEnd({ p, used }: { p: BlocksProps; used: string[] }) {
         Fan turns off
         <span className="pill">always</span>
       </div>
+      {motors.map((m) => (
+        <div key={m} className="sq-fixed">
+          <Icon name="lock" />
+          {m} goes to 0 % (motor)
+          <span className="pill">always</span>
+        </div>
+      ))}
       {prog.at_end.length ? (
         <div className="sq-slot">
           <List list={prog.at_end} where="atend" p={p} />
@@ -589,7 +599,7 @@ function openMenu(p: BlocksProps, id: string, anchor: HTMLElement): void {
     else items.push({ icon: 'plus', label: 'Add “else”', fn: () => ctx.change(id, (x) => ((x as IfStmt).else = [])) });
     if (s.branches.length > 1) items.push({ icon: 'x', label: 'Remove the last “else if”', fn: () => ctx.change(id, (x) => void (x as IfStmt).branches.pop()) });
   }
-  if (s.t === 'set' && ref === 'root' && !FAN.includes(s.out)) items.push({ icon: 'flag', label: 'Also do it at the end', fn: () => alsoAtEnd(ctx, id) });
+  if (s.t === 'set' && ref === 'root' && !FAN.includes(s.out) && findOutput(p.outs, s.out)?.kind !== 'motor') items.push({ icon: 'flag', label: 'Also do it at the end', fn: () => alsoAtEnd(ctx, id) });
   items.push('-', {
     icon: 'trash',
     label: s.t === 'for' || s.t === 'while' || s.t === 'repeat' || s.t === 'if' ? 'Delete, with the blocks inside' : 'Delete',

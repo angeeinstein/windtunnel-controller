@@ -126,7 +126,7 @@ export interface OutputInfo {
   channel: string;
   driver: string;
   /** hue and sat: the colour of RGB LEDs (driver rgb_led), shown with its level as one light */
-  kind: 'switch' | 'level' | 'hue' | 'sat' | 'angle' | 'value';
+  kind: 'switch' | 'level' | 'hue' | 'sat' | 'angle' | 'value' | 'motor';
   unit: string;
   min: number | null;
   max: number | null;
@@ -136,6 +136,16 @@ export interface OutputInfo {
   roles: string[];
   /** a control on the Tunnel screen too (chosen in Configure) */
   dashboard: boolean;
+  /** a servo output that drives a motor controller (ESC): set in % throttle up to `max`, which
+      is 0 % at the servo's lowest angle and 100 % at its highest; null for any other output */
+  motor?: { max: number; min_deg: number; max_deg: number } | null;
+  /** a motor's failsafe brings it to 0 % (and the node does not slow it down): only then can it
+      be run above 0 % */
+  failsafe_ok?: boolean | null;
+  /** why a motor can't run (its failsafe, its rate limit, its node offline or not running its setup), in plain words */
+  failsafe_note?: string | null;
+  /** how fast the node lets it move by itself, per s (a servo's rate limit; a motor's in %/s), or null */
+  rate?: number | null;
 }
 
 /** A component as a configuration holds it (a template's, or a draft without pins). */

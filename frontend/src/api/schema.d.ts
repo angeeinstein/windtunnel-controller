@@ -980,7 +980,7 @@ export interface paths {
         };
         /**
          * Outputs
-         * @description Every output on the adopted nodes: kind (switch, level, hue, sat, angle, value), limits, the value
+         * @description Every output on the adopted nodes: kind (switch, level, hue, sat, angle, motor, value), limits, the value
          *     set here, the value the node drives (reported), its roles and whether the Tunnel screen shows it.
          */
         get: operations["outputs_api_outputs_get"];
@@ -1003,6 +1003,27 @@ export interface paths {
         get?: never;
         /** Set Output Dashboard */
         put: operations["set_output_dashboard_api_outputs__key__dashboard_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/outputs/{key}/motor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Output Motor
+         * @description A servo output used as a motor through its ESC (D64), with its maximum throttle; on: false
+         *     makes it a servo again. Either way it goes to its lowest end (0 %) at once.
+         */
+        put: operations["set_output_motor_api_outputs__key__motor_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2097,6 +2118,13 @@ export interface components {
              * @default
              */
             note?: string;
+        };
+        /** MotorBody */
+        MotorBody: {
+            /** On */
+            on: boolean;
+            /** Max */
+            max?: number | null;
         };
         /** OtaBody */
         OtaBody: {
@@ -4446,6 +4474,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DashboardBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_output_motor_api_outputs__key__motor_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MotorBody"];
             };
         };
         responses: {

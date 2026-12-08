@@ -759,7 +759,7 @@ class Out:
 
     key: str  # "airspeed", "fan", a node output's key, or a light's "<alias>.<component>"
     name: str  # how code names it (the shortest name that is not ambiguous)
-    kind: str  # airspeed | fan | angle | level | hue | sat | switch | light | value
+    kind: str  # airspeed | fan | angle | motor | level | hue | sat | switch | light | value
     unit: str = ""
     min: float | None = None
     max: float | None = None
@@ -769,6 +769,8 @@ class Out:
     rate: float | None = None  # how fast it moves by itself, per s (the controller's ramp, a servo's rate)
     parts: dict[str, str] = field(default_factory=dict)  # a light: {"level": key, "hue": key, "sat": key}
     role: str | None = None
+    failsafe_ok: bool | None = None  # a motor: its node brings it to 0 % without commands (D64)
+    failsafe_note: str | None = None  # why not, in plain words
     label: str = ""
 
     def info(self) -> dict:
@@ -812,8 +814,8 @@ def build_context(entries: list[dict], roles: dict[str, str], channels: list[dic
         for e in es:
             o = Out(e["key"], e["key"], e["kind"], e.get("unit") or "", e.get("min"), e.get("max"), node,
                     e["node_name"], e["online"], label=f"{comp}.{e['channel']}")
-            if e["kind"] == "angle":
-                o.rate = None  # a servo's own rate is in its params, not in the entry
+            o.rate = e.get("rate")  # a servo's own rate limit (°/s, a motor's in %/s)
+            o.failsafe_ok, o.failsafe_note = e.get("failsafe_ok"), e.get("failsafe_note")
             if "aoa" in (e.get("roles") or []):
                 o.role = "aoa"
             outs.append(o)
@@ -974,7 +976,8 @@ def _unit(v: float, unit: str) -> str:
     return f"{s}°" if unit == "°" else f"{s} {unit}" if unit else s
 
 
-RATE_UNIT = {"airspeed": "m/s", "angle": "deg", "hue": "deg", "fan": "", "level": "", "sat": ""}
+RATE_UNIT = {"airspeed": "m/s", "angle": "deg", "hue": "deg", "fan": "", "level": "", "sat": "", "motor": ""}
+MOTOR_FAILSAFE = "Set the motor's failsafe to 0 % first: Nodes → Configure → If no command arrives."
 
 
 class Checker:
@@ -1083,6 +1086,9 @@ class Checker:
             self.add(s, "error", "The fan always turns off when a sequence ends: at end can't set the airspeed or "
                                  "the fan.", s["out"])
             return
+        if at_end and o.kind == "motor":
+            self.add(s, "error", "Motors go to 0 % when a sequence ends: at end can't set them.", s["out"])
+            return
         if at_end and s["mode"] != "step":
             self.add(s, "warning", "At the end, outputs are set at once: the ramp is left out.",
                      "over" if s["mode"] == "over" else "at")
@@ -1120,6 +1126,10 @@ class Checker:
             self.add(s, "error", f"{name} takes a number{' in ' + o.unit if o.unit else ''}, not “{val}”.", word)
             return
         self._value(s, o, val, scope)
+        if o.kind == "motor" and not o.failsafe_ok:
+            t = self.tried
+            if not (t and t.complete and t.lo == t.hi == 0.0):  # only 0 % is allowed without it
+                self.add(s, "error", o.failsafe_note or MOTOR_FAILSAFE, s["out"])
         if s["mode"] == "over":
             d = seconds(s["dur"], s["dur_unit"])
             if d < MIN_TIME_S - 1e-9:
@@ -1158,6 +1168,9 @@ class Checker:
             if o.kind == "airspeed":
                 self.add(s, "error", f"airspeed: {_unit(r[1], 'm/s')} is above the maximum airspeed of "
                                      f"{_unit(hi, 'm/s')}{via}.", tok)
+            elif o.kind == "motor":
+                self.add(s, "error", f"{what}: {_unit(r[1], '%')} is above the motor's maximum throttle of "
+                                     f"{_unit(hi, '%')} (set on the Nodes screen){via}.", tok)
             else:
                 self.add(s, "error", f"{what}: {_unit(r[1], o.unit)} is above its limit of {_unit(hi, o.unit)}{via}.", tok)
         if lo is not None and r[0] < lo - 1e-9:
@@ -1347,12 +1360,12 @@ class Planner:
             pass
         end = self.t
         for o in list(self.used.values()):
-            if o.kind in ("airspeed", "fan"):
+            if o.kind in ("airspeed", "fan", "motor"):  # the fan stops, motors go to 0 %
                 self.change_safe(o, 0.0, end, end, "step", None)
         for s in self.prog.get("at_end") or []:
             if s["t"] == "set":
                 o = self.out(s["out"])
-                if o and o.kind not in ("airspeed", "fan"):
+                if o and o.kind not in ("airspeed", "fan", "motor"):
                     self.change_safe(o, self.set_value(o, s["value"], {}), end, end, "step", s["id"])
         for o in self.used.values():  # the others keep their last value to the end
             if self.free[o.key] < end:

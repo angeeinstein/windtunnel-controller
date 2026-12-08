@@ -672,6 +672,8 @@ def _require_still(c: Core) -> None:
         raise fail(409, "busy", f"{c.control.hold} is already in progress.")
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "Stop the fan first and wait for still air.")
+    if c.control.motors_running():
+        raise fail(409, "motor_running", "Set the motors to 0 % first and wait for still air.")
     # The 2 s mean. Before the first zero the limit is well above what the sensor's zero offset
     # alone can read (its offset can reach ~2 m/s), so that zero is not refused; after it, air
     # still coasting at 2-3 m/s must not be taken as zero or tare. Reversed tubing reads flow as
@@ -694,8 +696,8 @@ async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
         if c.control.hold == what:  # only its own hold
             c.control.hold = None
     # Belt and braces: the hold blocks starts, but a stop/start from elsewhere must not slip through.
-    if c.control.mode != "stopped":
-        raise fail(409, "fan_running", "The fan was started during the measurement. Nothing was saved.")
+    if c.control.mode != "stopped" or c.control.motors_running():
+        raise fail(409, "fan_running", "The fan or a motor was started during the measurement. Nothing was saved.")
 
 
 def _pitot_stats(c: Core, seconds: float) -> tuple[float | None, float | None, int]:
@@ -780,8 +782,8 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
             c.plant.test_load = (load.kind, load.grams, load.position_mm)
             await asyncio.sleep(0.5)
         await asyncio.sleep(body.seconds)
-        if c.control.mode != "stopped":
-            raise fail(409, "fan_running", "The fan was started during the measurement. Capture again.")
+        if c.control.mode != "stopped" or c.control.motors_running():
+            raise fail(409, "fan_running", "The fan or a motor was started during the measurement. Capture again.")
         cells = _cell_means(c, body.seconds)
     finally:
         if c.control.hold == what:  # only its own hold
@@ -1196,7 +1198,7 @@ async def zero_scaled(key: str, c: Core = Depends(core)) -> dict:
 # ---------------------------------------------------------------- outputs (D57)
 @router.get("/outputs")
 def outputs(c: Core = Depends(core)) -> dict:
-    """Every output on the adopted nodes: kind (switch, level, hue, sat, angle, value), limits, the value
+    """Every output on the adopted nodes: kind (switch, level, hue, sat, angle, motor, value), limits, the value
     set here, the value the node drives (reported), its roles and whether the Tunnel screen shows it."""
     return {"outputs": c.outputs.entries(), "roles": dict(c.outputs.roles)}
 
@@ -1208,6 +1210,10 @@ class OutputsBody(Body):
 # Without the PIN, like the fan: whoever runs the tunnel switches its lights and moves the model.
 @router.put("/outputs")
 async def set_outputs(body: OutputsBody, c: Core = Depends(core)) -> dict:
+    try:
+        c.sequences.motors_by_hand(body.values)  # a motor a sequence drives: Stop ends it, more is refused
+    except SequenceError as e:
+        raise _sequence_error(e) from e
     try:
         res = await c.outputs.set(body.values)
     except OutputError as e:
@@ -1226,6 +1232,23 @@ class DashboardBody(Body):
 def set_output_dashboard(key: str, body: DashboardBody, c: Core = Depends(core)) -> dict:
     c.outputs.set_dashboard(key, body.on)
     return {"key": key, "dashboard": body.on}
+
+
+class MotorBody(Body):
+    on: bool
+    max: float | None = Field(None, ge=1, le=100)  # the maximum throttle, %
+
+
+@router.put("/outputs/{key}/motor", dependencies=ADMIN)
+async def set_output_motor(key: str, body: MotorBody, c: Core = Depends(core)) -> dict:
+    """A servo output used as a motor through its ESC (D64), with its maximum throttle; on: false
+    makes it a servo again. Either way it goes to its lowest end (0 %) at once."""
+    if c.sequences.engaged:
+        raise fail(409, "running", "A sequence is running: change the motor when it is done.")
+    try:
+        return await c.outputs.set_motor(key, body.on, body.max)
+    except OutputError as e:
+        raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e
 
 
 class RoleBody(Body):
@@ -1276,10 +1299,23 @@ class ConfigBody(Body):
 
 @router.put("/nodes/{device_id}/config", dependencies=ADMIN)
 async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) -> dict:
-    applied = await _node(c.hub.set_config(device_id, body.config))
-    # Outputs removed or renamed keep no old value, role or card; values outside narrowed limits
-    # are brought inside, and the AoA follows its servo there.
-    moved = c.outputs.prune()
+    held = device_id in c.outputs.motor_nodes()
+    if held:
+        # A new setup changes what a motor's angle means (its range, failsafe, rate limit): the
+        # motor is at 0 % and nothing is sent for it until the new setup is in; and not while a
+        # sequence may drive it (D64).
+        if c.sequences.engaged:
+            raise fail(409, "running", "A sequence is running: change this node's setup when it is done "
+                                       "(it drives a motor).")
+        await c.outputs.hold_motors("setup changed", device_id)
+    try:
+        applied = await _node(c.hub.set_config(device_id, body.config))
+        # Outputs removed or renamed keep no old value, role or card; values outside narrowed limits
+        # are brought inside, and the AoA follows its servo there.
+        moved = c.outputs.prune()
+    finally:
+        if held:
+            c.outputs.release_motors(device_id)
     aoa_key = c.outputs.roles.get("aoa")
     if aoa_key in moved:
         c.aoa_follows(moved[aoa_key])

@@ -60,6 +60,10 @@ end
 * `fan` (%): fan power by hand (fan-power mode). Switching between `airspeed` and `fan` inside a
   sequence is allowed (bumpless, as on the Tunnel screen).
 * `aoa` (°): the output that has the AoA role (D57), if one is assigned.
+* A **motor** (D64: a servo output used through an ESC) is a percentage like a level: 0 % up to its
+  maximum throttle, ramps allowed (`set prop to 40 over 5 s`). The check refuses values above the
+  maximum throttle, and any value above 0 % while its node's failsafe does not bring it to 0 %
+  within 1 s (*Nodes → Configure → If no command arrives*).
 * Every node output (`Outputs.entries()`): by its **component name** (`light`, `pump`) when only
   one output has that name, else `<component>.<channel>`; a component with several outputs uses
   `<component>.<channel>` (`light.hue`). When two nodes have a component of the same name, the
@@ -167,10 +171,20 @@ and each `capture` become events in the run.
   screen) also ends it as `stopped`, but the fan stays as the operator just set it: they hold it
   now, and turning it off under them would surprise them. `at end` still runs, without its
   airspeed/fan lines. A takeover noticed only at the end (after a node that did not answer, or
-  before the sequence's Stop) leaves the fan to the operator just the same.
+  before the sequence's Stop) leaves the fan to the operator just the same. Motors still go to
+  0 %: the operator took over the fan, not them.
 * At every other end (finished, failed, a `stop "…"` line, STOP or Stop) the fan turns off; then
-  `at end`. Other outputs keep their last value unless `at end` sets them. A motor (a servo used
-  as motor, later) goes to 0.
+  `at end`. Other outputs keep their last value unless `at end` sets them.
+* At every end, a takeover too, every **motor** (D64) goes to 0 %, before `at end` (which can't set
+  motors). When the node of a motor the sequence has set goes offline (its failsafe stops the
+  motor), connects again (a dropped link, a reboot: the motor was set to 0 %), or reports that its
+  failsafe stopped the motor (commands came late), the sequence fails at once, so no results are
+  recorded with a throttle the motor no longer has (“The node “…” went offline: its failsafe stops
+  its motor.” / “… connected again: its motor was stopped.” / “… stopped its motor: no command
+  arrived in time (its failsafe).”).
+* A motor the sequence has set is the sequence's: its **Stop** on a screen (0 %) stops the sequence
+  (“Stopped: the motor … was stopped by hand.”); a throttle above 0 % set by hand is refused
+  (409 `running`) while the sequence runs.
 * **Pause** freezes the program: no line starts, no condition is tested, waits stop counting, ramps
   hold where they are; the tunnel keeps its state, and STOP, Stop and a takeover still end it. A
   pause during a capture discards it: it starts again when the sequence goes on, so its times and

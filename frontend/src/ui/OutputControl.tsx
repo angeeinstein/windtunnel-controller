@@ -7,8 +7,9 @@ import { useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { OutputInfo } from '../api/models';
 import { fmt } from '../lib/format';
+import { Icon } from '../lib/icons';
 import { controlsOf, type Control, type LightInfo, useOutputs } from '../lib/outputs';
-import { useLive } from '../store/live';
+import { stopsSoFar, useLive } from '../store/live';
 import { keypad } from './dialogs';
 import { Modal } from './Modal';
 import { openOverlay, toast } from './overlay-store';
@@ -61,6 +62,7 @@ function SingleControl({ o }: { o: OutputInfo }) {
     );
   }
   if (o.kind === 'level') return <LevelControl o={o} now={now} />;
+  if (o.kind === 'motor') return <MotorControl o={o} now={now} />;
   const lo = o.min ?? undefined;
   const hi = o.max ?? undefined;
   return (
@@ -92,7 +94,9 @@ function SingleControl({ o }: { o: OutputInfo }) {
 
 /** A value that is dragged (a slider, the colour wheel): it is sent while it moves (at most
     every 150 ms, the last position always), and the dragged position is shown until the server's
-    value catches up, or, when it was refused or lost, the server's value again. */
+    value catches up, or, when it was refused or lost, the server's value again. `now` sends a
+    value at once (a button, the keypad) and drops a position still waiting to be sent, so Stop
+    is never followed by the slider's last position. */
 function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<boolean>, same: (a: T, b: T) => boolean) {
   const [local, setLocal] = useState<T | null>(null);
   const [settled, setSettled] = useState(false); // the last position was accepted: show the server's next value
@@ -108,13 +112,20 @@ function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<
       setSettled(false);
     }
   }
-  const move = (v: T) => {
+  const push = (v: T, atOnce: boolean) => {
     setLocal(v);
     setSettled(false);
     if (trailing.current) window.clearTimeout(trailing.current);
-    const wait = 150 - (performance.now() - lastSent.current);
+    trailing.current = null;
+    const wait = atOnce ? 0 : 150 - (performance.now() - lastSent.current);
     const id = ++latest.current; // from now on, answers to earlier positions are ignored
+    const stops = stopsSoFar();
     const go = () => {
+      if (stopsSoFar() !== stops) {
+        // STOP was pressed on this page since it was dragged: never after it (a motor stays stopped)
+        setLocal(null);
+        return;
+      }
       lastSent.current = performance.now();
       trailing.current = null;
       void sendFn(v).then((ok) => {
@@ -126,7 +137,8 @@ function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<
     if (wait <= 0) go();
     else trailing.current = window.setTimeout(go, wait);
   };
-  return [local ?? server ?? fallback, move] as const;
+  const move = (v: T) => push(v, false);
+  return [local ?? server ?? fallback, move, (v: T) => push(v, true)] as const;
 }
 
 /** A slider for a dimmable output or a light's brightness (0-100 %). */
@@ -147,6 +159,66 @@ function LevelControl({ o, now, track }: { o: OutputInfo; now: number | null; tr
       />
       <span className="num">{fmt(shown, 0)} %</span>
       {!o.online ? <span className="muted">node offline</span> : null}
+    </div>
+  );
+}
+
+/** A motor: the servo signal to a motor controller (ESC), as throttle in % up to the highest
+    throttle set for it (Nodes → Configure). It runs above 0 % only while its failsafe brings it
+    to 0 % (the server refuses more otherwise); 0 % and Stop always work. */
+function MotorControl({ o, now: deg }: { o: OutputInfo; now: number | null }) {
+  const max = o.motor?.max ?? o.max ?? 100;
+  const ok = o.failsafe_ok !== false;
+  const top = ok ? max : 0;
+  // the node reports the servo angle it drives: as throttle, its angle range is 0 to 100 %
+  const m = o.motor;
+  const now = deg === null || !m || m.max_deg === m.min_deg ? null : ((deg - m.min_deg) / (m.max_deg - m.min_deg)) * 100;
+  const [shown, move, setNow] = useDragged<number>(o.value, now ?? 0, (v) => send(o, v), (a, b) => a === b);
+  const off = !o.online;
+  return (
+    <div className="outctl level motor" onClick={(e) => e.stopPropagation()}>
+      <span className="pill acc" title="A servo output that drives a motor controller (ESC), set as throttle">
+        Motor (ESC)
+      </span>
+      {ok ? null : (
+        // why, in the server's words: its failsafe, its rate limit, or the node offline or not yet
+        // running its setup
+        <span className="motor-why">Can't run: {o.failsafe_note ?? 'see Nodes → Configure.'}</span>
+      )}
+      <input
+        type="range"
+        min={0}
+        max={top || 1}
+        step={1}
+        value={Math.min(shown, top)}
+        disabled={off || !ok}
+        aria-label={`${o.component} throttle`}
+        onChange={(e) => move(Number(e.target.value))}
+      />
+      <button
+        className="btn sm num"
+        disabled={off}
+        title="Type the throttle"
+        onClick={() =>
+          keypad({
+            title: `${o.component}: throttle`,
+            unit: '%',
+            value: shown,
+            min: 0,
+            max: top,
+            dig: 0,
+            hint: ok ? `From 0 to ${fmt(max, 0)} % (its highest throttle).` : 'Only 0 %: its failsafe does not bring it to 0 % yet.',
+            onOk: setNow,
+          })
+        }
+      >
+        {fmt(shown, 0)} %
+      </button>
+      <button className="btn sm" disabled={off || shown === 0} onClick={() => setNow(0)}>
+        <Icon name="stop" />
+        Stop
+      </button>
+      {off ? <span className="muted">node offline</span> : now !== null && Math.abs(now - shown) >= 1 ? <span className="muted">now {fmt(now, 0)} %</span> : null}
     </div>
   );
 }

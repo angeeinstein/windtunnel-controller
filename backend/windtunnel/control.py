@@ -462,6 +462,7 @@ class ControlService:
         self.dv = 0.0  # filtered rate of change of the airspeed, m/s²
         self.hold: str | None = None  # e.g. "Zeroing": the fan must not start while still air is measured
         self.on_stop: list[Any] = []
+        self.motors_running: Callable[[], bool] = lambda: False  # a motor above 0 % (Outputs sets it, D64)
         self.on_start: list[Any] = []  # called before the fan starts (the recorder leaves idle compaction)
         self.sd = SdNotify()
         self.fan.safe_off()
@@ -764,9 +765,11 @@ class ControlService:
         # operator watchdog
         if self.ui_clients > 0:
             self.last_client_seen = monotonic()
-        elif (self.mode != "stopped" and self.cfg.operator_timeout_s > 0
-              and monotonic() - self.last_client_seen > self.cfg.operator_timeout_s):
-            self.raise_alarm("operator_lost", "No screen connected: the fan was stopped.")
+        elif (self.cfg.operator_timeout_s > 0 and monotonic() - self.last_client_seen > self.cfg.operator_timeout_s
+              and (self.mode != "stopped" or self.motors_running())):
+            # the fan, and a motor run by hand with the fan off (D64): stop() sets the motors to 0 %
+            self.raise_alarm("operator_lost", "No screen connected: the fan was stopped." if self.mode != "stopped"
+                             else "No screen connected: the motors were stopped.")
             self.stop("operator_lost")
         self.fan.set(self.output)
         if not self.fan.ok and self.mode != "stopped":

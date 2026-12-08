@@ -3,7 +3,7 @@
 import { api } from '../api/client';
 import type { Job } from '../api/models';
 import type { ClientMsg, ServerMsg } from '../api/ws';
-import { emitEvent, live, powerButtonState, setChannels, setConn, setLive, type PowerButtonMsg } from './live';
+import { emitEvent, live, noteStop, powerButtonState, setChannels, setConn, setLive, type PowerButtonMsg } from './live';
 import { seriesStore } from './series';
 
 const BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
@@ -204,7 +204,12 @@ class Connection {
       setLive({ setup: data as never });
     } else if (kind === 'controller.changed') {
       setLive({ controller: data as never });
-    } else if (kind === 'outputs.changed') {
+    } else if (kind === 'motors.stopped') {
+      // an alarm, STOP on another screen, the end of a sequence: a slider position not sent yet
+      // here must not follow it (it counts as a STOP on this page)
+      noteStop();
+    } else if (kind === 'outputs.changed' || kind === 'node.config.applied' || kind === 'node.config.error') {
+      // a node taking (or rejecting) its setup changes whether its motors may run (D64)
       setLive((s) => ({ outputsVersion: s.outputsVersion + 1 }));
     } else if (kind === 'run.started' || kind === 'run.ended') {
       setLive((s) => ({ runsVersion: s.runsVersion + 1 }));

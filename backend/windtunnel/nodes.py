@@ -10,6 +10,7 @@ import math
 import re
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -238,6 +239,7 @@ class Session:
     drops: int = 0
     ota: dict | None = None
     config_error: str | None = None  # the node rejected the stored config (e.g. a pin it cannot use)
+    running_hash: str | None = None  # the hash of the config the node runs, as far as is known
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     lags: deque[int] = field(default_factory=lambda: deque(maxlen=LAG_WINDOW))
     shift_us: int = 0  # added to this node's sample times (its clock offset, see CLOCK_SLACK_US)
@@ -258,6 +260,10 @@ class NodeHub:
         self.sessions: dict[str, Session] = {}
         self.pending_nodes: dict[str, dict] = {}  # not adopted yet: device_id → hello summary
         self.catalog_cache: dict[str, list] = {r["hash"]: json.loads(r["data"]) for r in db.query("SELECT * FROM catalogs")}
+        self.on_session: list[Callable[[str], None]] = []  # called when a node connects, before it gets anything
+        self.on_offline: list[Callable[[str], None]] = []  # called when a node's connection is gone
+        # called when a node's failsafe acted on an output (no command in time): device id, component
+        self.on_failsafe: list[Callable[[str, str], None]] = []
 
     # --- registry -----------------------------------------------------------------
     def node_rows(self) -> dict[str, dict]:
@@ -365,6 +371,8 @@ class NodeHub:
                 else:  # a new node is listed only while it is connected
                     self.pending_nodes.pop(did, None)
                 self.db.event("node.offline", {"device_id": did})
+                for fn in self.on_offline:
+                    fn(did)
                 self.events("node.offline", {"device_id": did})
 
     async def _serve(self, sess: Session) -> None:
@@ -380,6 +388,12 @@ class NodeHub:
             task.add_done_callback(self._bg.discard)
         row = self.node_rows().get(did)
         sess.adopted = row is not None
+        sess.running_hash = hello.get("config_hash")
+        for fn in self.on_session:  # before anything is sent to it (a motor never resumes by itself, D64)
+            try:
+                fn(did)
+            except Exception:  # noqa: BLE001 - one listener must not keep the node out
+                log.exception("session listener failed")
         self.sessions[did] = sess
         welcome: dict[str, Any] = {"t": "welcome", "proto": 1, "server_time_us": now_us(), "adopted": row is not None,
                                    "name": row["name"] if row else None, "encoding": "json",
@@ -474,8 +488,14 @@ class NodeHub:
         elif kind in ("component.error", "actuator.failsafe", "config.applied", "config.error"):
             if kind == "config.applied":  # e.g. the config pushed with welcome: the node may reject it
                 s.config_error = None if data.get("ok", True) else str((data.get("error") or {}).get("msg", "rejected"))
+                if data.get("ok", True):
+                    row = self.node_rows().get(s.device_id) or {}
+                    s.running_hash = config_hash(row.get("config"))
             self.db.event(f"node.{kind}", {**data, "device_id": s.device_id})
             self.events(f"node.{kind}", {**data, "device_id": s.device_id})
+            if kind == "actuator.failsafe" and isinstance(data.get("component"), str):
+                for fn in self.on_failsafe:
+                    fn(s.device_id, data["component"])
 
     @staticmethod
     def _clock_offset(s: Session, node_now: int) -> None:
@@ -707,6 +727,10 @@ class NodeHub:
         online = device_id in self.sessions
         if online:
             await self.command(device_id, "config.set", {"config": cfg})
+            # it runs this setup now; an earlier rejection no longer holds (the node reports nothing
+            # when the setup it keeps is sent again unchanged)
+            self.sessions[device_id].running_hash = config_hash(cfg)
+            self.sessions[device_id].config_error = None
         self.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id=?",
                         (json.dumps(cfg), config_hash(cfg), device_id))
         self._set_draft(device_id, None)  # sent: the configuration replaces the template's draft

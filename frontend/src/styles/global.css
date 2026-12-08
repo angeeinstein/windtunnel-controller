@@ -958,3 +958,6 @@ table.t tr.sq-newrow td{animation:sqrowin 1.2s ease-out}
 }
 @media (pointer:coarse){.sq-tok{min-height:44px}}
 @media (max-height:520px){.sq-runprog{max-height:300px}.sq-plotfig{height:260px}.sq-runhead{gap:8px;padding:10px 14px}.sq-rh1 h1{font-size:20px}.sq-rnow{font-size:17px}.sq-runhead .btn.lg{min-height:48px;font-size:16px}}
+/* why a motor can't run, in the server's words: its own line under the control */
+.outctl.motor{flex-wrap:wrap}
+.motor-why{flex-basis:100%;order:9;font-size:13px;color:var(--warn);line-height:1.3}

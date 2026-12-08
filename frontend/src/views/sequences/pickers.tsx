@@ -200,7 +200,7 @@ export function pickOutput(ctx: EdCtx, s: SetStmt, inEnd: boolean): void {
             </div>
             <Choices
               items={os.map((o) => {
-                const fixed = inEnd && (o.name === 'airspeed' || o.name === 'fan');
+                const fixed = inEnd && (o.name === 'airspeed' || o.name === 'fan' || o.kind === 'motor');
                 return {
                   key: o.name,
                   on: o.name === s.out,
@@ -210,7 +210,7 @@ export function pickOutput(ctx: EdCtx, s: SetStmt, inEnd: boolean): void {
                       <span className="mono">{o.name}</span> <span className="muted" style={{ fontWeight: 500 }}>· {o.label}</span>
                     </>
                   ),
-                  small: fixed ? 'Always off at the end' : (o.missing ?? o.desc),
+                  small: fixed ? (o.kind === 'motor' ? 'Always 0 % at the end' : 'Always off at the end') : (o.missing ?? o.desc),
                   right: rangeText(o),
                 };
               })}

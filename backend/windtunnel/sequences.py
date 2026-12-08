@@ -80,6 +80,10 @@ class SequenceRunner:
         self._reset()
         store.subscribe(self._on_samples)
         control.on_stop.append(self._on_stop)
+        outputs.hub.on_session.append(lambda did: self._on_node(did, "connected again: its motor was stopped"))
+        outputs.hub.on_offline.append(lambda did: self._on_node(did, "went offline: its failsafe stops its motor"))
+        outputs.hub.on_failsafe.append(lambda did, comp: self._on_node(
+            did, "stopped its motor: no command arrived in time (its failsafe)", comp))
         self._recover()
 
     def _reset(self) -> None:
@@ -354,6 +358,34 @@ class SequenceRunner:
                 await asyncio.wait_for(asyncio.shield(task), 1.0)
         if self.active and self.task is task:  # never left active by a task that did not end
             self._close("stopped", message, self._line())
+
+    def _on_node(self, device_id: str, what: str, component: str | None = None) -> None:
+        """A node went offline (its failsafe stops its motors), connected again (its motors were
+        set to 0 %, D64), or its failsafe stopped one motor (`component`; commands came late). A
+        sequence that set one of them can't go on as if it ran, nor record results with that
+        throttle: it fails at once."""
+        if not self.active or self._ending or self._end_req:
+            return
+        hit = next((o for o in self.outs.values() if o.kind == "motor" and o.node == device_id
+                    and o.name in self.set_values and (component is None or o.key.split(".")[1] == component)), None)
+        if hit:
+            self._end_req = ("failed", f"The node “{hit.node_name}” {what}.",
+                             self._line())
+
+    def motors_by_hand(self, values: dict[str, float]) -> None:
+        """Someone sets motors by hand (a screen's slider, its Stop). A motor this sequence has set
+        is the sequence's: 0 % (Stop) stops the sequence, which then can't send it again; more is
+        refused."""
+        if not self.active or self._ending:
+            return
+        mine = {o.key: o for o in self.outs.values() if o.kind == "motor" and o.name in self.set_values}
+        hit = [mine[k] for k in values if k in mine]
+        if not hit:
+            return
+        if any(values[o.key] > 0 for o in hit):
+            raise SequenceError("running", f"The sequence drives the motor {hit[0].name}: stop the sequence first.")
+        if not self._end_req:
+            self._end_req = ("stopped", f"Stopped: the motor {hit[0].name} was stopped by hand.", self._line())
 
     def _on_stop(self, reason: str) -> None:
         """The fan was stopped: by STOP (anywhere), or by the controller itself (an alarm)."""
@@ -726,11 +758,7 @@ class SequenceRunner:
             return c.target if c.mode == "airspeed" else (c.airspeed_now() or 0.0)
         if o.kind == "fan":
             return c.manual if c.mode == "manual" else c.output
-        v = self.outputs.values.get(o.key)
-        if v is None:
-            cur = self.store.current(f"{o.key}_cmd")
-            v = cur[1] if cur else None
-        return v
+        return self.outputs.shown_value(o.key)  # set here, else as the node reports it (a motor's in %)
 
     def _light(self, o: L.Out, text: str, env: dict[str, float]) -> dict[str, float]:
         if text == "off":
@@ -803,12 +831,13 @@ class SequenceRunner:
         c = self.control
         try:
             if c.mode != "stopped" and not takeover:
-                c.stop("sequence_end")
+                c.stop("sequence_end")  # which also sets the motors to 0 %
             c.sequence_owner = None
+            self.outputs.stop_motors("sequence_end")  # every end, a takeover too: it was about the fan (D64)
             self.doing = "Ending" if takeover else "Ending: the fan turns off"
             for s in self.active["program"]["at_end"]:
                 o = self.outs.get(s["id"])
-                if s["t"] != "set" or o is None or o.kind in ("airspeed", "fan"):
+                if s["t"] != "set" or o is None or o.kind in ("airspeed", "fan", "motor"):
                     continue
                 try:
                     self._at(s)
