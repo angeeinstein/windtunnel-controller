@@ -11,16 +11,20 @@ import { num } from '../../lib/sequences';
 import { onEvent } from '../../store/live';
 import { infoDialog } from '../../ui/dialogs';
 
-/** A row as flat numbers by column key: the loop values, the settings (`set_airspeed`), each
-    channel's mean, and its spread as `<name>_sd`. */
-export type Flat = Record<string, number | null>;
+/** A row as numbers by column key (the loop values, the settings, each channel's mean), and
+    each channel's spread (standard deviation) apart, by the same key: no spread can take the
+    place of a column (a loop variable may be called `lift_sd`). */
+export interface Flat {
+  v: Record<string, number | null>;
+  sd: Record<string, number | null>;
+}
 
 export interface Col {
   key: string;
   /** as written (a loop variable `airspeed` has the key `airspeed_loop`) */
   name: string;
   unit: string;
-  group: 'vars' | 'set' | 'values' | 'sd';
+  group: 'vars' | 'set' | 'values';
 }
 
 export function flatTable(t: ResultTable): { cols: Col[]; rows: Flat[]; vars: string[] } {
@@ -29,17 +33,16 @@ export function flatTable(t: ResultTable): { cols: Col[]; rows: Flat[]; vars: st
   const order = { vars: 0, set: 1, values: 2 };
   for (const c of [...t.columns].sort((a, b) => order[a.group] - order[b.group])) {
     cols.push({ key: c.key, name: c.group === 'set' ? `set ${c.name}` : c.name, unit: c.unit, group: c.group });
-    if (c.group === 'values') cols.push({ key: `${c.key}_sd`, name: `${c.name} spread`, unit: c.unit, group: 'sd' });
   }
   const rows = t.rows.map((r) => {
-    const f: Flat = {};
+    const f: Flat = { v: {}, sd: {} };
     for (const c of t.columns) {
-      if (c.group === 'vars') f[c.key] = r.vars?.[c.name] ?? null;
-      else if (c.group === 'set') f[c.key] = r.set?.[c.name] ?? null;
+      if (c.group === 'vars') f.v[c.key] = r.vars?.[c.name] ?? null;
+      else if (c.group === 'set') f.v[c.key] = r.set?.[c.name] ?? null;
       else {
         const v = r.values?.[c.name];
-        f[c.key] = v?.[0] ?? null;
-        f[`${c.key}_sd`] = v?.[1] ?? null;
+        f.v[c.key] = v?.[0] ?? null;
+        f.sd[c.key] = v?.[1] ?? null;
       }
     }
     return f;
@@ -49,13 +52,13 @@ export function flatTable(t: ResultTable): { cols: Col[]; rows: Flat[]; vars: st
 
 /** The columns the table shows: not the spreads (the CSV has them), and the raw node channels
     (`balance.drag.raw`) only when asked. */
-const shownCols = (cols: Col[], all: boolean) => cols.filter((c) => c.group !== 'sd' && (all || c.group !== 'values' || !c.key.includes('.')));
+const shownCols = (cols: Col[], all: boolean) => cols.filter((c) => all || c.group !== 'values' || !c.key.includes('.'));
 
 /** Decimals for a column, from its values' size. */
 function digitsFor(rows: Flat[], k: string): number {
   let m = 0;
   for (const r of rows) {
-    const v = r[k];
+    const v = r.v[k];
     if (v !== null && v !== undefined && Number.isFinite(v)) m = Math.max(m, Math.abs(v));
   }
   if (!m) return 2;
@@ -86,7 +89,7 @@ export function ResultsTable({ cols, rows, last, fresh, all = false }: { cols: C
             <td className="r num muted">{off + i + 1}</td>
             {show.map((c) => (
               <td key={c.key} className="r num">
-                {r[c.key] === null || r[c.key] === undefined ? '–' : fmt(r[c.key], dig[c.key]).replace('-', '−')}
+                {r.v[c.key] === null || r.v[c.key] === undefined ? '–' : fmt(r.v[c.key], dig[c.key]).replace('-', '−')}
               </td>
             ))}
           </tr>
@@ -135,7 +138,7 @@ const COLORS = ['--q', '--set', '--lift', '--drag', '--fan', '--c1', '--c4', '--
 /** The column for a preset's name (CL, cl, C_L …), preferring the measured one over a setting. */
 function colFor(cols: Col[], want: string): string | null {
   const norm = (k: string) => k.toLowerCase().replace(/_/g, '');
-  const hit = (pred: (k: string) => boolean) => cols.find((c) => c.group !== 'sd' && pred(c.key))?.key ?? null;
+  const hit = (pred: (k: string) => boolean) => cols.find((c) => pred(c.key))?.key ?? null;
   return hit((k) => norm(k) === want) ?? hit((k) => norm(k) === `set${want}`) ?? (want === 'aoa' ? hit((k) => norm(k) === 'alpha' || norm(k) === 'a') : null);
 }
 
@@ -271,7 +274,7 @@ function padded(series: XYSeries[]): [number, number] {
 }
 
 function PlotPanel({ cols, rows, vars }: { cols: Col[]; rows: Flat[]; vars: string[] }) {
-  const numeric = cols.filter((c) => c.group !== 'sd');
+  const numeric = cols;
   const presets = PRESETS.map(([x, y, label]) => ({ x: colFor(cols, x), y: colFor(cols, y), label })).filter((p): p is { x: string; y: string; label: string } => !!p.x && !!p.y);
   const [axes, setAxes] = useState<{ x: string; y: string } | null>(null);
   const x = axes?.x ?? presets[0]?.x ?? numeric[0]?.key ?? '';
@@ -285,16 +288,16 @@ function PlotPanel({ cols, rows, vars }: { cols: Col[]; rows: Flat[]; vars: stri
   const series = (() => {
     const groups = new Map<string, Flat[]>();
     for (const r of rows) {
-      if (r[x] === null || r[y] === null || r[x] === undefined || r[y] === undefined) continue;
-      const g = group ? `${col(group)?.name ?? group} = ${num(r[group])}` : y;
+      if (r.v[x] === null || r.v[y] === null || r.v[x] === undefined || r.v[y] === undefined) continue;
+      const g = group ? `${col(group)?.name ?? group} = ${num(r.v[group])}` : y;
       groups.set(g, [...(groups.get(g) ?? []), r]);
     }
     return [...groups.entries()].map(
       ([label, rs], i): XYSeries => ({
         label,
-        x: rs.map((r) => r[x] as number),
-        y: rs.map((r) => r[y] as number),
-        err: cols.some((c) => c.key === `${y}_sd`) ? rs.map((r) => r[`${y}_sd`] ?? null) : undefined,
+        x: rs.map((r) => r.v[x] as number),
+        y: rs.map((r) => r.v[y] as number),
+        err: col(y)?.group === 'values' ? rs.map((r) => r.sd[y] ?? null) : undefined,
         color: COLORS[i % COLORS.length],
         dots: true,
       }),
