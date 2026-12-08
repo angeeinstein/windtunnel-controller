@@ -38,10 +38,10 @@ end
 |---|---|
 | `set <out> to <expr>` | A step: the output goes to the value at once (a node output at its own rate limit). |
 | `set <out> to <expr> over <n> s\|min` | A ramp from the current value, taking that long. |
-| `set <out> to <expr> at <n> <unit> per s` | A ramp at that rate (`m/s`, `deg`/`°`, `%`). |
+| `set <out> to <expr> at <n> <unit> per s` | A ramp at that rate (`m/s`, `deg`/`°`; a percentage without a unit, `at 5 per s`, as `%` starts a comment). |
 | `wait <n> s\|min` | Waits. |
 | `wait until steady` | Until the airspeed controller reports steady; at most 2 min unless `(max …)` says otherwise. Only while the airspeed is controlled. |
-| `wait until <cond> (max <n> s\|min)` | Until the condition is true. The limit is required. |
+| `wait until <cond> (max <n> s\|min)` | Until the condition is true. The limit is required. When a limit of a `wait until` passes first, the sequence ends as failed, saying so. |
 | `capture <n> s\|min as "<table>"` | Averages every measured channel over that time and adds one row to the results table (below). |
 | `mark "<text>"` | A marker in the recording (an event), shown on the plots. |
 | `stop "<text>"` | Ends the sequence with that message (it ends as stopped, not finished). |
@@ -61,14 +61,14 @@ end
   one output has that name, else `<component>.<channel>`; a component with several outputs uses
   `<component>.<channel>` (`light.hue`). When two nodes have a component of the same name, the
   node's alias comes first (`smoke.light`). The check names the choices when a name is ambiguous.
-* Switches take `on`/`off` (or 1/0). A light (`rgb_led`) takes a brightness, `off`, or a colour
+* Switches take `on`/`off` (or 1/0). A light (`rgb_led`) takes a brightness, `off`, `on` (100), or a colour
   word and brightness: `set light to cyan 80` (colour words: red, orange, yellow, green, cyan,
   blue, purple, magenta, white; they set hue and saturation).
 
 **Expressions** use the formula engine (`formula.py`): numbers, `+ - * / ^`, the functions there,
-`pi`, every channel by its key (as on the Channels screen: `airspeed`, `tair`, `lift`, `CL` …), and
-the loop variables. Conditions add `== ~= < > <= >=`, `&&`, `||`, `~` and parentheses. A loop
-variable may not share a channel's name (the check says so). A channel without a fresh value
+`pi`, every channel by the name formulas use (its key unless renamed, as on the Channels screen:
+`airspeed`, `tair`, `lift`, `cl` …), and the loop variables. Conditions add `== ~= < > <= >=`, `&&`, `||`, `~` and parentheses. A loop
+variable named like a channel hides it inside its loop (the check warns). A channel without a fresh value
 makes a condition fail with a run error (the sequence stops: it never acts on stale data).
 
 **Not part of the language** (each gets a plain error naming what to use instead): assignments
@@ -101,11 +101,15 @@ one parser, one formatter and one checker.
 Formatting is canonical (4-space indent, one space around operators, comments kept), and
 `parse(format(p)) == p` for every program the parser returns (a tested property). `id`s are kept
 by the block editor so a selection survives a round trip; the server makes new ones where missing.
+A trailing `;` is dropped and single quotes are read as double quotes (MATLAB habits). A comment on
+an `else`, `elseif` or `at end` line becomes the first line of that block, one on an `end` line
+the line after the block.
 
 ## The check
 
 `check(program, context)` returns problems `{line, id, severity: "error" | "warning", message,
-token}` in plain words, and a plan. Errors block saving as runnable and running; a sequence with
+token, syntax}` in plain words (`syntax: true`: the line could not be read and is missing from the
+tree, so the block editor must not replace the code), and a plan. Errors block saving as runnable and running; a sequence with
 errors can still be saved (as a draft) so work is not lost. Checked:
 * syntax (each with an example of the right form, and "did you mean …" for unknown words);
 * unknown or ambiguous output and channel names (with the nearest names);
@@ -121,7 +125,10 @@ The **plan** is a dry run on the program with the tunnel's model (the airspeed f
 rate, `wait until steady` counts as an estimate of 8 s, a `wait until` as its limit, `while` as its
 limit): the estimated duration (with `estimated: true` when it contains estimates), the number of
 captures per table, the outputs used, and per output a list of spans `{t0, t1, from, to, kind:
-"step" | "ramp" | "hold" | "estimate"}` for the timeline. It is capped at 4 h of plan and 5000 spans.
+"step" | "ramp" | "hold" | "estimate", id}` for the timeline (`spans` by output name, `lanes`
+{unit, kind, min, max} per output, `marks` [{t, text, id}]). It is capped at 4 h of plan and 5000
+spans (`truncated: true`). A condition on measured values counts as false; a loop round that takes
+no time takes one tick (0.1 s), in the plan as when running.
 
 ## Running
 
@@ -148,8 +155,10 @@ and each `capture` become events in the run.
 
 Status (in `GET /api/sequences` and the live state, 1 Hz and on change): `{id, name, state:
 "running" | "paused", line, stmt_id, loops: [{var, value, index, count}], elapsed_s, left_s,
-estimated, doing: "Ramping airspeed to 15.0 m/s", started}`. Events: `sequence.started`,
-`sequence.ended {id, outcome: "finished" | "stopped" | "failed", message, line}`, `results.changed`.
+estimated, doing: "Ramping airspeed to 15.0 m/s", started, run_id}`. Events: `sequence.started`,
+`sequence.ended {id, name, outcome: "finished" | "stopped" | "failed", message, line, run_id}`,
+`results.changed {run_id, sequence_id, table, row}`, `sequence.mark`, `sequences.changed` (saved or
+deleted).
 
 ## Results tables
 
@@ -159,11 +168,13 @@ estimated, doing: "Ramping airspeed to 15.0 m/s", started}`. Events: `sequence.s
 * for every **measured and derived channel with a fresh value** during the capture: its mean,
   standard deviation and sample count (`{"lift": [mean, std, n]}`), with the unit kept per column.
 
-Stored in the database (new table `results(id, run_id, sequence_id, tbl, t, row JSON)`; one row per
+Stored in the database (new table `results(id, run_id, sequence_id, sequence, tbl, t, row JSON)`,
+the sequence's name kept; row `{t, t0, t1, vars, set, values, units: {vars, set, values}}`; one row per
 capture, append-only, never changed or deleted by the program: they are measurements).
 `GET /api/sequences/results?run=<id>` lists a run's tables with their columns and rows;
 `GET /api/sequences/results/export?run=<id>&table=<t>` gives CSV (one column per value, plus
-`_std` columns; a header line with the units; readable with MATLAB's `readtable`). The results
+`_std` columns; `t` in s from the run's start; a second header line with the units: MATLAB reads it
+with `readtable(file, "VariableUnitsLine", 2)`). The results
 screen plots any two columns, one line per value of the outer loop variable, with presets
 C_L vs α, C_D vs α, C_L vs C_D (drag polar) and lift vs α when those columns exist.
 
@@ -171,24 +182,21 @@ C_L vs α, C_D vs α, C_L vs C_D (drag polar) and lift vs α when those columns 
 
 | Endpoint | |
 |---|---|
-| `GET /api/sequences` | `{sequences: [{id, name, code, updated, runnable, duration_s, estimated, outputs, last_run}], status}` |
+| `GET /api/sequences` | `{sequences: [{id, name, code, updated, runnable, duration_s, estimated, outputs, last_run, offline}], status}`; `last_run` `{run_id, started, ended, outcome, message, line}`, `offline` the offline nodes it uses. |
 | 🔒 `POST /api/sequences {name, code}` / 🔒 `PUT /api/sequences/{id} {name, code}` | Saves (also with errors, as a draft: `runnable: false`). Name 1–80 characters, unique. Code at most 20 000 characters. |
 | 🔒 `DELETE /api/sequences/{id}` | Deletes the sequence; its results stay (with the sequence's name). |
-| `POST /api/sequences/check {code} \| {program}` | → `{code, program, problems, plan}` (no PIN; nothing saved). |
+| `POST /api/sequences/check {code} \| {program}` | → `{code, formatted, program, problems, plan}` (no PIN; nothing saved). `code`: the code sent, or the program written as code; lines and problems refer to it. `formatted`: its canonical form, `null` while a line can't be read. |
 | `POST /api/sequences/{id}/start` | 409 `cannot_start` with the first error, or what is busy. |
 | `POST /api/sequences/pause {paused}` · `POST /api/sequences/skip-wait` · `POST /api/sequences/stop` | |
-| `GET /api/sequences/results?run=` · `GET /api/sequences/results/runs?sequence=` · `GET …/export` | Results (above); the list of runs of a sequence that have results. |
+| `GET /api/sequences/results?run=` · `GET /api/sequences/results/runs?sequence=` · `GET …/export` | Results (above); the list of runs that have results, of one sequence or (without `sequence`) all: `{runs: [{run_id, run, sequence_id, sequence, t0, t1, tables: [{name, rows}]}]}`. |
 
 Starting, pausing and stopping need no PIN (as today: operating the tunnel); editing does.
 
 ## Old sequences
 
-The old list-of-steps sequences are converted once, by a database migration, into code that does
-the same: a hold `v` for `d` s → `set airspeed to v` + `wait d s`; a ramp → `set airspeed to a`
-(when it does not start where the previous step ended) + `set airspeed to b over d s`. The old
-`end: hold` (the fan kept running) has no equivalent: the fan always stops at the end now, and the
-converted code says so in a comment. The examples shipped with the demo are replaced by the
-mockup's samples.
+The database migration removes the old list-of-steps sequences (the owner decided nothing from
+the test installs needs keeping) and adds the samples (a polar at three speeds, a speed sweep and
+smoke visualisation) to every database.
 
 ## Screens
 
