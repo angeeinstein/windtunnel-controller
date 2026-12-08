@@ -138,7 +138,7 @@ export interface OutputInfo {
   dashboard: boolean;
   /** a servo output that drives a motor controller (ESC): set in % throttle up to `max`, which
       is 0 % at the servo's lowest angle and 100 % at its highest; null for any other output */
-  motor?: { max: number } | null;
+  motor?: { max: number; min_deg: number; max_deg: number } | null;
   /** a motor's failsafe brings it to 0 % (and the node does not slow it down): only then can it
       be run above 0 % */
   failsafe_ok?: boolean | null;

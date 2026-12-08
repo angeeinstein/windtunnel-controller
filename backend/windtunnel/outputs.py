@@ -409,8 +409,9 @@ class Outputs:
             if k not in now:
                 continue
             lo, hi = now[k]["min"], now[k]["max"]
-            if now[k]["kind"] == "motor":  # a new setup: the motor is at 0 % of it (an angle kept would mean
-                lo = hi = now[k]["motor"]["min_deg"]  # another throttle on a new range)
+            if now[k]["kind"] == "motor":  # kept in degrees: inside its range up to its highest throttle (the
+                m = now[k]["motor"]  # motors of a node whose setup changes are at 0 % already, see hold_motors)
+                lo, hi = m["min_deg"], _deg(m["max"], m)
             nv = min(max(v, lo), hi) if lo is not None and hi is not None else v
             values[k] = nv
             if nv != v:

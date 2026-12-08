@@ -232,13 +232,15 @@ def test_the_motor_endpoint_and_the_names(client):
 K = "propnode.prop.angle"
 
 
-def set_config(t: Tunnel, change) -> None:
-    """The node's setup changed (as PUT /api/nodes/{id}/config stores it), and the node runs it."""
+async def set_config(t: Tunnel, change) -> None:
+    """The node's setup changed (as PUT /api/nodes/{id}/config changes it), and the node runs it."""
     cfg = t.core.hub.node_rows()["wt-prop"]["config"]
     change(cfg["components"][0])
+    await t.core.outputs.hold_motors("setup changed", "wt-prop")
     t.core.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id='wt-prop'", (json.dumps(cfg), config_hash(cfg)))
     t.core.hub.sessions["wt-prop"].running_hash = config_hash(cfg)
     t.core.outputs.prune()
+    t.core.outputs.release_motors("wt-prop")
 
 
 async def test_a_motor_never_resumes_after_a_restart_or_a_reconnect(tmp_path):
@@ -307,11 +309,11 @@ async def test_a_new_node_setup_puts_its_motor_to_0(tmp_path, change):
     await o.set_motor(K, True, 100)
     await o.set({K: 80.0})
     if change == "failsafe_hold":
-        set_config(t, lambda c: c.update(failsafe={"timeout_ms": 1000, "action": "hold"}))
+        await set_config(t, lambda c: c.update(failsafe={"timeout_ms": 1000, "action": "hold"}))
     elif change == "min_deg":
-        set_config(t, lambda c: (c["params"].update(min_deg=-90), c["failsafe"].update(value=-90)))
+        await set_config(t, lambda c: (c["params"].update(min_deg=-90), c["failsafe"].update(value=-90)))
     else:
-        set_config(t, lambda c: c["params"].update(max_deg=90))
+        await set_config(t, lambda c: c["params"].update(max_deg=90))
     e = entry(t)
     assert e["value"] == 0.0 and o.values[K] == e["motor"]["min_deg"]
     if change == "failsafe_hold":
@@ -363,7 +365,7 @@ async def test_a_motor_needs_no_rate_limit_and_the_setup_the_node_runs(tmp_path)
     assert e["failsafe_ok"] is False and e["failsafe_note"] == MOTOR_RATE and e["rate"] == 50.0
     with pytest.raises(OutputError, match="rate limit to 0"):
         await o.set({K: 10.0})
-    set_config(t, lambda c: c["params"].update(max_rate_deg_s=0))
+    await set_config(t, lambda c: c["params"].update(max_rate_deg_s=0))
     assert entry(t)["failsafe_ok"] is True
     s = t.core.hub.sessions["wt-prop"]
     s.running_hash = "sha256:other"  # the node still runs an older setup
@@ -488,3 +490,16 @@ async def test_a_sequence_fails_when_its_motor_node_connects_again(tmp_path, cod
     assert (end["outcome"], end["message"]) == ("failed", "The node “Prop node” connected again: its motor was stopped.")
     assert after == [] or after == [0.0]
     assert entry(t)["value"] == 0.0 and t.core.db.query("SELECT COUNT(*) FROM results")[0][0] == 0
+
+
+async def test_another_node_set_up_or_forgotten_leaves_a_running_motor_alone(tmp_path):
+    # prune() runs after any node's setup changes or a node is forgotten: a motor on another node
+    # keeps its throttle (only the node whose setup changes stops its motors, see hold_motors)
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 60)
+    await o.set({K: 50.0})
+    assert o.prune() == {} and entry(t)["value"] == 50.0 and o.values[K] == 90.0
+    o.values[K] = 150.0  # above its highest throttle (60 % = 108°): brought inside, in degrees
+    assert o.prune() == {K: 108.0} and entry(t)["value"] == 60.0

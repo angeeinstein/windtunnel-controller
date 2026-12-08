@@ -94,7 +94,9 @@ function SingleControl({ o }: { o: OutputInfo }) {
 
 /** A value that is dragged (a slider, the colour wheel): it is sent while it moves (at most
     every 150 ms, the last position always), and the dragged position is shown until the server's
-    value catches up, or, when it was refused or lost, the server's value again. */
+    value catches up, or, when it was refused or lost, the server's value again. `now` sends a
+    value at once (a button, the keypad) and drops a position still waiting to be sent, so Stop
+    is never followed by the slider's last position. */
 function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<boolean>, same: (a: T, b: T) => boolean) {
   const [local, setLocal] = useState<T | null>(null);
   const [settled, setSettled] = useState(false); // the last position was accepted: show the server's next value
@@ -110,11 +112,12 @@ function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<
       setSettled(false);
     }
   }
-  const move = (v: T) => {
+  const push = (v: T, atOnce: boolean) => {
     setLocal(v);
     setSettled(false);
     if (trailing.current) window.clearTimeout(trailing.current);
-    const wait = 150 - (performance.now() - lastSent.current);
+    trailing.current = null;
+    const wait = atOnce ? 0 : 150 - (performance.now() - lastSent.current);
     const id = ++latest.current; // from now on, answers to earlier positions are ignored
     const go = () => {
       lastSent.current = performance.now();
@@ -128,7 +131,8 @@ function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<
     if (wait <= 0) go();
     else trailing.current = window.setTimeout(go, wait);
   };
-  return [local ?? server ?? fallback, move] as const;
+  const move = (v: T) => push(v, false);
+  return [local ?? server ?? fallback, move, (v: T) => push(v, true)] as const;
 }
 
 /** A slider for a dimmable output or a light's brightness (0-100 %). */
@@ -156,11 +160,14 @@ function LevelControl({ o, now, track }: { o: OutputInfo; now: number | null; tr
 /** A motor: the servo signal to a motor controller (ESC), as throttle in % up to the highest
     throttle set for it (Nodes → Configure). It runs above 0 % only while its failsafe brings it
     to 0 % (the server refuses more otherwise); 0 % and Stop always work. */
-function MotorControl({ o, now }: { o: OutputInfo; now: number | null }) {
+function MotorControl({ o, now: deg }: { o: OutputInfo; now: number | null }) {
   const max = o.motor?.max ?? o.max ?? 100;
   const ok = o.failsafe_ok !== false;
   const top = ok ? max : 0;
-  const [shown, move] = useDragged<number>(o.value, now ?? 0, (v) => send(o, v), (a, b) => a === b);
+  // the node reports the servo angle it drives: as throttle, its angle range is 0 to 100 %
+  const m = o.motor;
+  const now = deg === null || !m || m.max_deg === m.min_deg ? null : ((deg - m.min_deg) / (m.max_deg - m.min_deg)) * 100;
+  const [shown, move, setNow] = useDragged<number>(o.value, now ?? 0, (v) => send(o, v), (a, b) => a === b);
   const off = !o.online;
   return (
     <div className="outctl level motor" onClick={(e) => e.stopPropagation()}>
@@ -195,13 +202,13 @@ function MotorControl({ o, now }: { o: OutputInfo; now: number | null }) {
             max: top,
             dig: 0,
             hint: ok ? `From 0 to ${fmt(max, 0)} % (its highest throttle).` : 'Only 0 %: its failsafe does not bring it to 0 % yet.',
-            onOk: (v) => void send(o, v),
+            onOk: setNow,
           })
         }
       >
         {fmt(shown, 0)} %
       </button>
-      <button className="btn sm" disabled={off || shown === 0} onClick={() => void send(o, 0)}>
+      <button className="btn sm" disabled={off || shown === 0} onClick={() => setNow(0)}>
         <Icon name="stop" />
         Stop
       </button>
