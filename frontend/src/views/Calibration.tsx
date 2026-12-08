@@ -277,7 +277,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
   useEffect(
     () => () => {
       // also when a start is still on its way: fanAt(0) counts as a STOP, which that start checks
-      // A program started from elsewhere meanwhile is not the wizard's to stop.
+      // A sequence started from elsewhere meanwhile is not the wizard's to stop.
       if (startedFan.current && !useLive.getState().sequence) fanAt(0);
     },
     [],
@@ -615,7 +615,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
             Stop
           </button>
           <span className="muted num" style={{ fontSize: 14 }}>
-            now {fmt(output, 0)} %{program ? ` · program “${program}” is running` : ''}
+            now {fmt(output, 0)} %{program ? ` · sequence “${program}” is running` : ''}
           </span>
         </div>
         <PointTable pts={pts} setPts={setPts} xHead="Sensor s [Pa]" yHead="Reference [Pa]" xDig={2} />

@@ -21,6 +21,7 @@ import { NodesView } from './views/Nodes';
 import { ModelView } from './views/ModelView';
 import { SystemView } from './views/System';
 import { uplinkName } from './ui/uplink';
+import { progressOf } from './lib/sequences';
 
 type NavItem = [route: string, label: string, icon: IconName, admin?: boolean] | 'sep';
 const NAV: NavItem[] = [
@@ -113,6 +114,7 @@ function Chips() {
   const control = useLive((s) => s.control);
   const nodes = useLive((s) => s.nodes);
   const run = useLive((s) => s.run);
+  const sequence = useLive((s) => s.sequence);
   const uplink = useLive((s) => s.system?.uplink);
   const writerError = useLive((s) => s.system?.writer_error ?? null);
   const simulated = useLive((s) => s.simulated);
@@ -131,6 +133,12 @@ function Chips() {
         <i className={`dot ${running ? 'ok' : ''}`} />
         {fanTxt}
       </span>
+      {sequence ? (
+        <span className="chip" onClick={() => go(`sequences?run=${sequence.id}`)}>
+          <i className={`dot ${sequence.state === 'paused' ? 'warn' : 'rec'}`} />
+          Sequence: {sequence.name} · {sequence.state === 'paused' ? 'paused' : `${Math.round(progressOf(sequence) * 100)} %`}
+        </span>
+      ) : null}
       {nodes.map((n) => (
         <span key={n.device_id} className="chip" onClick={() => go('nodes')}>
           <i className={`dot ${!n.adopted ? 'warn' : n.online && !n.safe_mode ? 'ok' : 'crit'}`} />
