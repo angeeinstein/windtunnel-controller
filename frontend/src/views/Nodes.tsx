@@ -15,6 +15,7 @@ import { OutputControl } from '../ui/OutputControl';
 import { LIGHT_PARTS, controlsOf, useOutputs } from '../lib/outputs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
+import { FailsafeEdit, failsafeOf, failsafeProblem, failsafeText, hasOutputs, openAddComponent } from './NodeParts';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 type PinRole = 'input' | 'output' | 'io' | 'analog';
@@ -294,7 +295,7 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
                         <b className="mono">{c.id}</b>
                         {c.status !== 'ok' && n.online ? (
                           <div style={{ color: 'var(--warn)', fontSize: 13 }}>
-                            {c.status}
+                            {c.status === 'failsafe' ? 'in failsafe: no command arrived in time' : c.status}
                             {c.error ? `: ${c.error}` : ''}
                           </div>
                         ) : null}
@@ -304,6 +305,7 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
                       <td className="num">{pinsText(c)}</td>
                       <td>
                         {paramsText(c)}
+                        {failsafeText(c) ? <div className="muted" style={{ fontSize: 13 }}>{failsafeText(c)}</div> : null}
                         {pinNotes(c, n.pins, true).length ? (
                           <div style={{ color: 'var(--warn)', fontSize: 13 }}>{pinNotes(c, n.pins, true).join(' · ')}</div>
                         ) : null}
@@ -537,8 +539,11 @@ function ConfigDialog({
   const dashChanged = Object.entries(dash).filter(([k, v]) => v !== (outputs?.find((o) => o.key === k)?.dashboard ?? false));
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const [newDrv, setNewDrv] = useState('');
-  const [newId, setNewId] = useState('');
+  // A component just added: shown and marked, as it lands at the end of the list.
+  const [added, setAdded] = useState<string | null>(null);
+  useEffect(() => {
+    if (added) document.getElementById(`comp-${added}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [added]);
   useEffect(() => {
     api
       .get('/api/nodes/{device_id}/catalog', { path: { device_id: n.device_id } })
@@ -555,8 +560,15 @@ function ConfigDialog({
       for (const p of desc?.params ?? []) params[p.name] = p.default;
       const pins: Record<string, number> = {};
       for (const p of desc?.pins ?? []) pins[p.name] = c.pins[p.name] ?? 0;
-      return { id: c.id, driver: d, pins, params, uses: {} };
+      return { id: c.id, driver: d, pins, params, uses: {} }; // the failsafe goes back to the node's default
     });
+
+  const addComponent = (driver: string, id: string) => {
+    const params: Record<string, unknown> = {};
+    for (const p of cat(driver)?.params ?? []) params[p.name] = p.default;
+    setComps((cs) => [...cs, { id, driver, pins: {}, params, uses: {} }]);
+    setAdded(id);
+  };
 
   const send = () =>
     adminAction(async () => {
@@ -585,7 +597,8 @@ function ConfigDialog({
     comps.map((c) => {
       const out: Record<string, unknown> = { id: c.id, driver: c.driver, pins: c.pins, params: c.params };
       if (Object.keys(c.uses).length) out.uses = c.uses;
-      if (c.failsafe) out.failsafe = c.failsafe;
+      // Every output says what it does without commands, even when it is the node's default.
+      if (hasOutputs(cat(c.driver))) out.failsafe = failsafeOf(c);
       return out;
     });
 
@@ -624,12 +637,18 @@ function ConfigDialog({
 
   const chip = n.chip ? chipName(n.chip) : 'node';
   const problems = drivers ? configProblems(comps, cat, n.pins, chip) : new Map<string, string>();
+  if (drivers)
+    comps.forEach((c, i) => {
+      const bad = hasOutputs(cat(c.driver)) ? failsafeProblem(c, cat(c.driver)) : null;
+      if (bad) problems.set(`${i}.failsafe`, bad);
+    });
   const dismiss = useDismiss(close);
-  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || !!newId || dashChanged.length > 0;
+  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || dashChanged.length > 0;
   const unsaved = `Discard your changes to ${n.name}? They have not been sent to the node.`;
   return (
     <Modal
       title={`Configure ${n.name}`}
+      className="nodecfg"
       close={close}
       unsaved={changed ? unsaved : null}
       footer={
@@ -671,12 +690,33 @@ function ConfigDialog({
           <input id="node-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
         </div>
         {!drivers ? <div className="muted">{err || 'Loading the driver list…'}</div> : null}
+        {drivers ? (
+          <div className="comphead">
+            <h3>
+              Components <span className="muted">({comps.length})</span>
+            </h3>
+            <button
+              className="btn sm pri"
+              onClick={() =>
+                openAddComponent(
+                  drivers,
+                  comps.map((c) => c.id),
+                  addComponent,
+                )
+              }
+            >
+              <Icon name="plus" />
+              Add component
+            </button>
+          </div>
+        ) : null}
+        {drivers && !comps.length ? <p className="muted" style={{ margin: 0 }}>No components yet: add the sensors and outputs wired to this node.</p> : null}
         {drivers
           ? comps.map((c, i) => {
               const desc = cat(c.driver);
               const notes = pinNotes(c, n.pins);
               return (
-                <div key={i} className="panel" style={{ boxShadow: 'none' }}>
+                <div key={i} id={`comp-${c.id}`} className={`compcard ${added === c.id ? 'added' : ''}`}>
                   <div className="ph">
                     <b className="mono">{c.id}</b>
                     <select
@@ -785,6 +825,13 @@ function ConfigDialog({
                           </label>
                         );
                       })}
+                    {hasOutputs(desc) ? (
+                      <FailsafeEdit
+                        c={c}
+                        desc={desc}
+                        onChange={(f) => upd(i, (x) => ({ ...x, failsafe: { ...f } }))}
+                      />
+                    ) : null}
                     {notes.length ? (
                       <div className="note warn" style={{ gridColumn: '1/-1', fontSize: 14 }}>
                         {notes.map((t) => (
@@ -797,44 +844,6 @@ function ConfigDialog({
               );
             })
           : null}
-        {drivers ? (
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <div className="field" style={{ flex: '1 1 140px' }}>
-              <label className="label" htmlFor="nc-drv">
-                Add component
-              </label>
-              <select id="nc-drv" value={newDrv} onChange={(e) => setNewDrv(e.target.value)}>
-                <option value="">Choose a driver (e.g. servo_pwm for an AoA servo)</option>
-                {drivers.map((d) => (
-                  <option key={d.driver} value={d.driver}>
-                    {d.driver} · {d.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field" style={{ flex: '1 1 120px' }}>
-              <label className="label" htmlFor="nc-id">
-                Component name
-              </label>
-              <input id="nc-id" className="mono" value={newId} placeholder="e.g. aoa" onChange={(e) => setNewId(e.target.value.replace(/[^a-z0-9_]/gi, '').toLowerCase())} />
-            </div>
-            <button
-              className="btn"
-              disabled={!newDrv || !newId || comps.some((c) => c.id === newId)}
-              onClick={() => {
-                const desc = cat(newDrv);
-                const params: Record<string, unknown> = {};
-                for (const p of desc?.params ?? []) params[p.name] = p.default;
-                setComps((cs) => [...cs, { id: newId, driver: newDrv, pins: {}, params, uses: {} }]);
-                setNewId('');
-                setNewDrv('');
-              }}
-            >
-              <Icon name="plus" />
-              Add component
-            </button>
-          </div>
-        ) : null}
         {problems.size ? (
           <div className="note warn">
             {problems.size === 1 ? 'One setting is' : `${problems.size} settings are`} marked above: the node would refuse this configuration. Fix{' '}
