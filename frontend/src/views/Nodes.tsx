@@ -609,12 +609,19 @@ function ConfigDialog({
       try {
         if (name.trim() && name !== n.name) await api.patch('/api/nodes/{device_id}', { path: { device_id: n.device_id }, body: { name: name.trim() } });
         const components = configComponents();
+        // An existing servo becomes a motor before its new setup goes out: it is at 0 % then, and the
+        // server holds it while the node takes the setup (an angle kept could be throttle on a new
+        // range). A servo that is new has no value yet: it becomes a motor after.
+        const exists = (k: string) => !!outputs?.some((o) => o.key === k);
+        const first = motorChanged.filter(([k, m]) => m.on && exists(k));
+        for (const [key, m] of first) await api.put('/api/outputs/{key}/motor', { path: { key }, body: { on: true, max: m.max } });
         const r = await api.put('/api/nodes/{device_id}/config', {
           path: { device_id: n.device_id },
           body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } },
         });
         for (const [key, on] of dashChanged) await api.put('/api/outputs/{key}/dashboard', { path: { key }, body: { on } });
-        for (const [key, m] of motorChanged) await api.put('/api/outputs/{key}/motor', { path: { key }, body: { on: m.on, max: m.max } });
+        for (const [key, m] of motorChanged.filter((x) => !first.includes(x)))
+          await api.put('/api/outputs/{key}/motor', { path: { key }, body: { on: m.on, max: m.max } });
         close();
         onDone();
         toast(r.applied ? `${name}: configuration checked and applied` : `${name} is offline: the configuration is saved and goes to the node when it connects`);
