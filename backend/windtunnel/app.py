@@ -123,6 +123,7 @@ class Core:
         self.outputs = Outputs(self.hub, self.db, self.store, self.ui.event)
         self.control.on_stop.append(self.outputs.stop_motors)  # every fan stop (STOP, an alarm): motors to 0 % (D64)
         self.control.motors_running = self.outputs.motors_running  # the no-screen watchdog stops them too
+        self.outputs.still = lambda: self.control.hold  # no motor runs while still air is measured
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.outputs, self.store, self.ui.event,
                                         self.aoa_follows)
         self.sequences.blocked = lambda: ("The controller tuning is running. Start the sequence when it is done."

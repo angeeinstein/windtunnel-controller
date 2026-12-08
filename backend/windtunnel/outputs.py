@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections.abc import Callable
 from typing import Any
 
 from .nodes import NodeError, NodeHub, config_hash
@@ -105,6 +106,8 @@ class Outputs:
         self.roles: dict[str, str] = dict(db.get_setting("output_roles", {}) or {})
         self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
         self.motors: dict[str, dict] = dict(db.get_setting("output_motors", {}) or {})  # key -> {"max": %}
+        # still air being measured ("Zeroing", Core sets it to the fan's hold): no motor above 0 % then
+        self.still: Callable[[], str | None] = lambda: None
         self._zero: dict[str, float] = {}  # each motor's 0 % (its lowest angle), for motors_running()
         self._held: set[str] = set()  # motors whose node's setup is changing: nothing is sent for them
         self._tasks: set[asyncio.Task] = set()
@@ -209,6 +212,8 @@ class Outputs:
             if e["kind"] == "motor":
                 if value > 0 and not e["failsafe_ok"]:
                     raise OutputError("motor_failsafe", e["failsafe_note"] or MOTOR_FAILSAFE)
+                if value > 0 and (hold := self.still()):
+                    raise OutputError("busy", f"{hold} is in progress: the motor can run when it is done.")
                 value = _deg(value, e["motor"])  # the node gets the servo angle
             if strict and not e["online"]:
                 raise OutputError("offline", f"The node “{e['node_name']}” is offline: {e['component']} can't be set.")

@@ -534,3 +534,26 @@ async def test_the_hub_tells_when_a_node_goes_offline(tmp_path):
     await hub.handle(SimpleNamespace(accept=nothing, close=nothing, send_text=nothing, receive_text=receive_text,
                                      client=None))
     assert registered == [True] and gone == [(did, False)]
+
+
+async def test_no_motor_runs_while_still_air_is_measured(tmp_path):
+    """Zeroing, taring, a balance calibration hold the fan off while still air is averaged: a motor
+    can't start then (0 % still works), and none may be running when it begins."""
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    t.control.hold = "Zeroing"
+    with pytest.raises(OutputError) as err:
+        await o.set({K: 20.0})
+    assert err.value.code == "busy" and err.value.message == "Zeroing is in progress: the motor can run when it is done."
+    assert (await o.set({K: 0.0}))[0]["value"] == 0.0
+    t.control.hold = None
+    await o.set({K: 20.0})
+    from fastapi import HTTPException
+
+    from windtunnel.api import _require_still
+
+    with pytest.raises(HTTPException) as err2:
+        _require_still(t.core)
+    assert "Set the motors to 0 % first" in str(err2.value.detail)

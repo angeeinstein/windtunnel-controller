@@ -204,7 +204,8 @@ class Connection {
       setLive({ setup: data as never });
     } else if (kind === 'controller.changed') {
       setLive({ controller: data as never });
-    } else if (kind === 'outputs.changed') {
+    } else if (kind === 'outputs.changed' || kind === 'node.config.applied' || kind === 'node.config.error') {
+      // a node taking (or rejecting) its setup changes whether its motors may run (D64)
       setLive((s) => ({ outputsVersion: s.outputsVersion + 1 }));
     } else if (kind === 'run.started' || kind === 'run.ended') {
       setLive((s) => ({ runsVersion: s.runsVersion + 1 }));

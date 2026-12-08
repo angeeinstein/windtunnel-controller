@@ -672,6 +672,8 @@ def _require_still(c: Core) -> None:
         raise fail(409, "busy", f"{c.control.hold} is already in progress.")
     if c.control.mode != "stopped":
         raise fail(409, "fan_running", "Stop the fan first and wait for still air.")
+    if c.control.motors_running():
+        raise fail(409, "motor_running", "Set the motors to 0 % first and wait for still air.")
     # The 2 s mean. Before the first zero the limit is well above what the sensor's zero offset
     # alone can read (its offset can reach ~2 m/s), so that zero is not refused; after it, air
     # still coasting at 2-3 m/s must not be taken as zero or tare. Reversed tubing reads flow as
@@ -694,8 +696,8 @@ async def _still_air_window(c: Core, what: str, seconds: float = 2.0) -> None:
         if c.control.hold == what:  # only its own hold
             c.control.hold = None
     # Belt and braces: the hold blocks starts, but a stop/start from elsewhere must not slip through.
-    if c.control.mode != "stopped":
-        raise fail(409, "fan_running", "The fan was started during the measurement. Nothing was saved.")
+    if c.control.mode != "stopped" or c.control.motors_running():
+        raise fail(409, "fan_running", "The fan or a motor was started during the measurement. Nothing was saved.")
 
 
 def _pitot_stats(c: Core, seconds: float) -> tuple[float | None, float | None, int]:
@@ -780,8 +782,8 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
             c.plant.test_load = (load.kind, load.grams, load.position_mm)
             await asyncio.sleep(0.5)
         await asyncio.sleep(body.seconds)
-        if c.control.mode != "stopped":
-            raise fail(409, "fan_running", "The fan was started during the measurement. Capture again.")
+        if c.control.mode != "stopped" or c.control.motors_running():
+            raise fail(409, "fan_running", "The fan or a motor was started during the measurement. Capture again.")
         cells = _cell_means(c, body.seconds)
     finally:
         if c.control.hold == what:  # only its own hold
