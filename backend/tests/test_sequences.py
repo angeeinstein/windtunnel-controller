@@ -491,15 +491,21 @@ async def test_pause_freezes_and_skip_ends_a_wait(tmp_path):
         r.pause(True)
 
 
-async def test_taking_over_by_hand_ends_it_as_stopped(tmp_path):
+async def test_taking_over_by_hand_ends_it_as_stopped_and_leaves_the_fan_to_the_operator(tmp_path):
     t = Tunnel(tmp_path)
     t.timed.append([5, lambda: t.control.set_target(4.0)])
-    end = await t.run("set airspeed to 8\nwait 1 min")
+    code = "set airspeed to 8\nset aoa to 5\nwait 1 min\n\nat end\n    set aoa to -2\nend\n"
+    end = await t.run(code)
     assert (end["outcome"], end["message"]) == ("stopped", "The airspeed target was changed by hand.")
+    # the fan runs on as the operator set it; at end still runs for the other outputs
+    assert t.control.mode == "airspeed" and t.control.target == 4.0 and t.control.sequence_owner is None
+    assert t.core.outputs.values["aoa.aoa.angle"] == -2 and t.core.runs.open_run() is None
+    t.control.stop("user")
     t.timed.append([5, lambda: t.control.set_mode("manual")])
     end = await t.run("set airspeed to 8\nwait 1 min", "B")
     assert (end["outcome"], end["message"]) == ("stopped", "The fan was switched to fan power by hand.")
-    assert t.control.mode == "stopped"
+    assert t.control.mode == "manual" and t.control.output > 0
+    t.control.stop("user")
 
 
 async def test_the_controller_stopping_on_its_own_fails_it(tmp_path):

@@ -145,10 +145,15 @@ and each `capture` become events in the run.
 * A run error (a stale channel in a condition, an output gone offline, a set the node refuses, the
   controller stopping on its own: no airflow, overspeed) ends the sequence as `failed` with the
   message and the line.
-* **STOP** (anywhere), another mode chosen by hand, or the operator changing the airspeed/fan
-  target by hand ends the sequence as `stopped`; then `at end` runs (without airspeed/fan).
-* At every end (finished, stopped, failed) the fan turns off; then `at end`. Other outputs keep
-  their last value unless `at end` sets them. A motor (a servo used as motor, later) goes to 0.
+* **STOP** (anywhere) or the sequence's Stop ends the sequence as `stopped`; then `at end` runs
+  (without airspeed/fan).
+* A **takeover by hand** (another mode chosen, or the airspeed/fan target changed on the Tunnel
+  screen) also ends it as `stopped`, but the fan stays as the operator just set it: they hold it
+  now, and turning it off under them would surprise them. `at end` still runs, without its
+  airspeed/fan lines.
+* At every other end (finished, failed, a `stop "…"` line, STOP or Stop) the fan turns off; then
+  `at end`. Other outputs keep their last value unless `at end` sets them. A motor (a servo used
+  as motor, later) goes to 0.
 * **Pause** freezes the program (waits stop counting, ramps hold where they are); the tunnel keeps
   its state. **Skip wait** ends the current `wait` early. Both are recorded as events.
 * After a backend restart a sequence that was running is closed as `stopped` (as today).

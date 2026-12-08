@@ -45,9 +45,10 @@ class SequenceError(ValueError):
 class _End(Exception):
     """The program ends here: stopped (stop line, STOP, taken over by hand) or failed (a run error)."""
 
-    def __init__(self, outcome: str, message: str, line: int | None) -> None:
+    def __init__(self, outcome: str, message: str, line: int | None, takeover: bool = False) -> None:
         super().__init__(message)
         self.outcome, self.message, self.line = outcome, message, line
+        self.takeover = takeover  # the operator took the fan over by hand: it is left as they set it
 
 
 def _problem_text(p: dict) -> str:
@@ -270,18 +271,18 @@ class SequenceRunner:
     # --- the interpreter ------------------------------------------------------------------------
     async def _main(self) -> None:
         assert self.active
-        outcome, message, line = "finished", "", None
+        outcome, message, line, takeover = "finished", "", None, False
         try:
             await self._block(self.active["program"]["body"], {})
         except _End as e:
-            outcome, message, line = e.outcome, e.message, e.line
+            outcome, message, line, takeover = e.outcome, e.message, e.line, e.takeover
         except asyncio.CancelledError:
             self._close("stopped", "The control software stopped while the sequence was running.", self._line())
             raise
         except Exception as e:  # noqa: BLE001 - whatever went wrong, the sequence ends and the fan stops
             log.exception("sequence failed")
             outcome, message, line = "failed", f"An error in the control software: {e}", self._line()
-        await self._finish(outcome, message, line)
+        await self._finish(outcome, message, line, takeover)
 
     def _check(self) -> None:
         """Ends the program when asked to (STOP, Stop, an alarm) or when the operator took over
@@ -297,11 +298,11 @@ class SequenceRunner:
             if c.mode == "stopped":
                 raise _End("stopped", "The fan was stopped.", line)
             what = "fan power" if c.mode == "manual" else "airspeed control" if c.mode == "airspeed" else c.mode
-            raise _End("stopped", f"The fan was switched to {what} by hand.", line)
+            raise _End("stopped", f"The fan was switched to {what} by hand.", line, takeover=True)
         if mode == "airspeed" and abs(c.target - target) > 1e-6:
-            raise _End("stopped", "The airspeed target was changed by hand.", line)
+            raise _End("stopped", "The airspeed target was changed by hand.", line, takeover=True)
         if mode == "manual" and abs(c.manual - manual) > 1e-6:
-            raise _End("stopped", "The fan power was changed by hand.", line)
+            raise _End("stopped", "The fan power was changed by hand.", line, takeover=True)
 
     async def _tick(self) -> float:
         """One step of 0.1 s; the program time that passed (none while paused)."""
@@ -614,16 +615,17 @@ class SequenceRunner:
         return {s["var"]: units.get(s["var"], "") for s in L.walk(prog["body"]) if s["t"] == "for"}
 
     # --- the end --------------------------------------------------------------------------------
-    async def _finish(self, outcome: str, message: str, line: int | None) -> None:
+    async def _finish(self, outcome: str, message: str, line: int | None, takeover: bool = False) -> None:
         """Every end: the fan turns off, then at end runs (its sets at once; not the airspeed or
-        the fan). Values of a ramp cut short are stored where they are."""
+        the fan). After a takeover by hand the fan stays as the operator set it: they hold it now.
+        Values of a ramp cut short are stored where they are."""
         assert self.active
         self._ending = True
         self._end_req = None
         self.paused = False
-        self.doing = "Ending: the fan turns off"
+        self.doing = "Ending" if takeover else "Ending: the fan turns off"
         c = self.control
-        if c.mode != "stopped":
+        if c.mode != "stopped" and not takeover:
             c.stop("sequence_end")
         c.sequence_owner = None
         for s in self.active["program"]["at_end"]:
