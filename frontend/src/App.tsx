@@ -57,7 +57,7 @@ export function stopAll(): void {
   connection.send({ t: 'stop' });
   api
     .post('/api/control/stop')
-    .then(() => toast('Stopped: fan setpoint 0 V'))
+    .then(() => toast('Stopped: fan setpoint 0 V; motors, if any, at 0 %'))
     .catch((e: unknown) => toast(`STOP over the network failed: ${errorMessage(e)}`, 'err'));
 }
 
