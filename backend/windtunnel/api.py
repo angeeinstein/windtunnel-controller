@@ -1196,7 +1196,7 @@ async def zero_scaled(key: str, c: Core = Depends(core)) -> dict:
 # ---------------------------------------------------------------- outputs (D57)
 @router.get("/outputs")
 def outputs(c: Core = Depends(core)) -> dict:
-    """Every output on the adopted nodes: kind (switch, level, hue, sat, angle, value), limits, the value
+    """Every output on the adopted nodes: kind (switch, level, hue, sat, angle, motor, value), limits, the value
     set here, the value the node drives (reported), its roles and whether the Tunnel screen shows it."""
     return {"outputs": c.outputs.entries(), "roles": dict(c.outputs.roles)}
 
@@ -1226,6 +1226,23 @@ class DashboardBody(Body):
 def set_output_dashboard(key: str, body: DashboardBody, c: Core = Depends(core)) -> dict:
     c.outputs.set_dashboard(key, body.on)
     return {"key": key, "dashboard": body.on}
+
+
+class MotorBody(Body):
+    on: bool
+    max: float | None = Field(None, ge=1, le=100)  # the maximum throttle, %
+
+
+@router.put("/outputs/{key}/motor", dependencies=ADMIN)
+async def set_output_motor(key: str, body: MotorBody, c: Core = Depends(core)) -> dict:
+    """A servo output used as a motor through its ESC (D64), with its maximum throttle; on: false
+    makes it a servo again. Either way it goes to its lowest end (0 %) at once."""
+    if c.sequences.engaged:
+        raise fail(409, "running", "A sequence is running: change the motor when it is done.")
+    try:
+        return await c.outputs.set_motor(key, body.on, body.max)
+    except OutputError as e:
+        raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e
 
 
 class RoleBody(Body):

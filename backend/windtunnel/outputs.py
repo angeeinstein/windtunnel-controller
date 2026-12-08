@@ -4,7 +4,13 @@ brightness, hue and saturation of RGB LEDs (`rgb_led`), set from the screens. Th
 second, so the node's lease (failsafe after 1 s without a setpoint) never runs out while the
 server is there, and sends it again when the node reconnects. Which output moves the model's angle
 of attack is chosen explicitly (setting "output_roles"), never guessed from a name; which ones
-have a control on the Tunnel screen too is chosen in Configure (setting "output_dashboard")."""
+have a control on the Tunnel screen too is chosen in Configure (setting "output_dashboard").
+
+A servo output can drive a motor through its ESC (D64, setting "output_motors"): it stays the
+same servo signal on the node, shown and set as 0-100 % throttle, mapped linearly onto the
+servo's angle range (and so onto its pulse range, min_us to max_us, which ESCs read as 0 to full
+throttle), up to a maximum throttle. Above 0 % only while the node's failsafe brings it to 0 %
+within 1 s; every fan stop (STOP, an alarm) and every end of a sequence sets it to 0 %."""
 
 from __future__ import annotations
 
@@ -31,8 +37,32 @@ class OutputError(Exception):
 
 # How the screens show each output, and its limits: a switch, a level in %, the hue (0-360°) or
 # saturation (%) of a light, an angle (limits from the servo's params), or a plain value.
+MOTOR_FAILSAFE_MS = 1000  # a motor's node must bring it to 0 % within this long without commands
+MOTOR_SEND_S = 2.0  # a motor's 0 % is sent at once, given up after this long (the repeater goes on)
+MOTOR_FAILSAFE = "Set the motor's failsafe to 0 % first: Nodes → Configure → If no command arrives."
 LIMITS = {"switch": (0.0, 1.0), "level": (0.0, 100.0), "hue": (0.0, 360.0), "sat": (0.0, 100.0)}
 UNITS = {"level": "%", "hue": "°", "sat": "%", "angle": "°"}
+
+
+UNITS["motor"] = "%"
+
+
+def _pct(deg: float, motor: dict) -> float:
+    """A motor's servo angle as throttle: its angle range is 0 to 100 %."""
+    return (float(deg) - motor["min_deg"]) / (motor["max_deg"] - motor["min_deg"]) * 100.0
+
+
+def _deg(pct: float, motor: dict) -> float:
+    return motor["min_deg"] + float(pct) / 100.0 * (motor["max_deg"] - motor["min_deg"])
+
+
+def _failsafe_to_min(comp: dict, params: dict) -> bool:
+    """Whether a servo's node brings it to its lowest end (a motor's 0 %) within 1 s when no
+    command arrives (or the link drops)."""
+    fs = comp.get("failsafe") if isinstance(comp.get("failsafe"), dict) else {}
+    lo, t, v = params.get("min_deg"), fs.get("timeout_ms"), fs.get("value")
+    return (fs.get("action") == "value" and isinstance(t, (int, float)) and 0 < t <= MOTOR_FAILSAFE_MS
+            and isinstance(v, (int, float)) and lo is not None and abs(float(v) - float(lo)) < 1e-9)
 
 
 def _kind(driver: str, channel: str, unit: str) -> str:
@@ -60,6 +90,8 @@ class Outputs:
         self._next_version = 0
         self.roles: dict[str, str] = dict(db.get_setting("output_roles", {}) or {})
         self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
+        self.motors: dict[str, dict] = dict(db.get_setting("output_motors", {}) or {})  # key -> {"max": %}
+        self._tasks: set[asyncio.Task] = set()
 
     # --- what there is ----------------------------------------------------------------------
     def entries(self) -> list[dict]:
@@ -80,18 +112,31 @@ class Outputs:
                     key = f"{row['alias']}.{comp['id']}.{ch['name']}"
                     kind = _kind(comp["driver"], ch["name"], ch.get("unit", ""))
                     lo, hi = LIMITS.get(kind, (None, None))
+                    servo = comp["driver"] == "servo_pwm" and kind == "angle"
+                    rate = None
                     if kind == "angle":
                         lo, hi = params.get("min_deg"), params.get("max_deg")
+                        rate = float(params.get("max_rate_deg_s") or 0) or None
                     now = self.store.current(f"{key}_cmd")
+                    value, reported = self.values.get(key), now[1] if now else None
+                    motor = None
+                    if servo and key in self.motors and lo is not None and hi is not None and hi > lo:
+                        span = float(hi) - float(lo)
+                        motor = {"max": float(self.motors[key]["max"]), "min_deg": float(lo), "max_deg": float(hi),
+                                 "min_us": params.get("min_us"), "max_us": params.get("max_us")}
+                        kind, lo, hi = "motor", 0.0, motor["max"]
+                        value, reported = (None if x is None else _pct(x, motor) for x in (value, reported))
+                        rate = rate and rate / span * 100.0
                     out.append({
                         "key": key, "node": did, "node_name": row["name"], "component": comp["id"],
                         "channel": ch["name"], "driver": comp["driver"], "kind": kind,
                         "unit": UNITS.get(kind, ch.get("unit", "")),
                         "min": lo, "max": hi, "online": did in online,
-                        "value": self.values.get(key),
-                        "reported": now[1] if now else None,
+                        "value": value, "reported": reported, "rate": rate,
                         "roles": [r for r, k in self.roles.items() if k == key],
                         "dashboard": key in self.dashboard,
+                        "motor": motor,
+                        "failsafe_ok": _failsafe_to_min(comp, params) if servo else None,
                     })
         return out
 
@@ -130,7 +175,14 @@ class Outputs:
             lo, hi = e["min"], e["max"]
             if lo is not None and hi is not None and not lo <= value <= hi:
                 unit = e["unit"]
+                if e["kind"] == "motor":
+                    raise OutputError("out_of_range", f"The motor {e['component']} on {e['node_name']} goes from 0 % to "
+                                                      f"its maximum throttle of {hi:g} % (set on the Nodes screen).")
                 raise OutputError("out_of_range", f"{e['component']} on {e['node_name']} goes from {lo:g}{unit} to {hi:g}{unit}.")
+            if e["kind"] == "motor":
+                if value > 0 and not e["failsafe_ok"]:
+                    raise OutputError("motor_failsafe", MOTOR_FAILSAFE)
+                value = _deg(value, e["motor"])  # the node gets the servo angle
             if strict and not e["online"]:
                 raise OutputError("offline", f"The node “{e['node_name']}” is offline: {e['component']} can't be set.")
             checked[key] = value
@@ -157,8 +209,88 @@ class Outputs:
             raise
         if persist:
             self.save()
-        self.events("outputs.changed", {"values": checked})
-        return [{**entries[k], "value": v} for k, v in checked.items()]
+        shown = {k: values[k] if entries[k]["kind"] == "motor" else v for k, v in checked.items()}
+        self.events("outputs.changed", {"values": shown})
+        return [{**entries[k], "value": v} for k, v in shown.items()]
+
+    def shown_value(self, key: str) -> float | None:
+        """The value set here as the screens and sequences see it (a motor's in %)."""
+        e = next((x for x in self.entries() if x["key"] == key), None)
+        if e is None:
+            return self.values.get(key)
+        return e["value"] if e["value"] is not None else e["reported"]
+
+    # --- motors (D64) ---------------------------------------------------------------------------
+    async def set_motor(self, key: str, on: bool, max_pct: float | None) -> dict:
+        """Uses a servo output as a motor (through its ESC) with a maximum throttle, or as a servo
+        again. Either way the output goes to its lowest end (0 %) at once: an angle it held must
+        never become a throttle."""
+        e = self._entry(key)
+        if e["driver"] != "servo_pwm" or e["kind"] not in ("angle", "motor"):
+            raise OutputError("not_a_servo", "Only a servo output (servo_pwm) can drive a motor through its ESC.")
+        if on:
+            if max_pct is None or not (math.isfinite(max_pct) and 1.0 <= max_pct <= 100.0):
+                raise OutputError("invalid_value", "The maximum throttle is 1 to 100 %.")
+            if key in self.roles.values():
+                raise OutputError("invalid_value", "This servo moves the angle of attack: choose another output for "
+                                                   "it first.")
+            self.motors[key] = {"max": float(max_pct)}
+        else:
+            self.motors.pop(key, None)
+        self.db.set_setting("output_motors", self.motors)
+        self.db.event("output.motor", {"key": key, "motor": self.motors.get(key)})
+        if e["min"] is not None or e["kind"] == "motor":
+            lo = e["motor"]["min_deg"] if e["kind"] == "motor" else float(e["min"])
+            self.values[key] = lo
+            self._next_version += 1
+            self._version[key] = self._next_version
+            self.save()
+            self._send_soon(e["node"])
+        self.events("outputs.changed", {"key": key, "motor": self.motors.get(key)})
+        return self._entry(key)
+
+    def stop_motors(self, reason: str = "") -> None:
+        """Every motor to 0 % at once (STOP, an alarm, the end of a sequence). Never waits for a
+        node: the value is stored and sent in the background (the repeater sends it too), so a
+        node whose connection hangs cannot hold up a STOP."""
+        changed: dict[str, float] = {}
+        nodes: set[str] = set()
+        for e in self.entries():
+            if e["kind"] == "motor":
+                lo = e["motor"]["min_deg"]
+                if self.values.get(e["key"]) != lo:
+                    changed[e["key"]] = 0.0
+                self.values[e["key"]] = lo
+                self._next_version += 1
+                self._version[e["key"]] = self._next_version
+                nodes.add(e["node"])
+        if not nodes:
+            return
+        try:
+            self.save()
+        except Exception:  # noqa: BLE001 - the motors go to 0 % whatever the disk does
+            log.exception("could not store the motors' 0 %")
+        for did in nodes:
+            self._send_soon(did)
+        if changed:
+            self.db.event("output.motors_stopped", {"reason": reason, "keys": sorted(changed)})
+            self.events("outputs.changed", {"values": changed})
+
+    def _send_soon(self, device_id: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no event loop (a test, or shutting down): the repeater sends it when it runs
+
+        async def send() -> None:
+            try:
+                await asyncio.wait_for(self._send(device_id), MOTOR_SEND_S)
+            except Exception:  # noqa: BLE001 - the repeater tries again
+                log.warning("motor 0 %% not sent to %s yet", device_id)
+
+        task = loop.create_task(send())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def save(self) -> None:
         """Store the values set here (they are sent again after a restart)."""
@@ -202,17 +334,21 @@ class Outputs:
             if k not in now:
                 continue
             lo, hi = now[k]["min"], now[k]["max"]
+            if now[k]["kind"] == "motor":  # values are kept as the servo angle
+                lo, hi = now[k]["motor"]["min_deg"], _deg(now[k]["max"], now[k]["motor"])
             nv = min(max(v, lo), hi) if lo is not None and hi is not None else v
             values[k] = nv
             if nv != v:
                 moved[k] = nv
         roles = {r: k for r, k in self.roles.items() if k in keys}
         dashboard = self.dashboard & keys
-        if (values, roles, dashboard) != (self.values, self.roles, self.dashboard):
-            self.values, self.roles, self.dashboard = values, roles, dashboard
+        motors = {k: m for k, m in self.motors.items() if k in keys and now[k]["driver"] == "servo_pwm"}
+        if (values, roles, dashboard, motors) != (self.values, self.roles, self.dashboard, self.motors):
+            self.values, self.roles, self.dashboard, self.motors = values, roles, dashboard, motors
             self.db.set_setting("outputs", self.values)
             self.db.set_setting("output_roles", self.roles)
             self.db.set_setting("output_dashboard", sorted(self.dashboard))
+            self.db.set_setting("output_motors", self.motors)
             self.events("outputs.changed", {})
         return moved
 

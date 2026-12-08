@@ -726,11 +726,7 @@ class SequenceRunner:
             return c.target if c.mode == "airspeed" else (c.airspeed_now() or 0.0)
         if o.kind == "fan":
             return c.manual if c.mode == "manual" else c.output
-        v = self.outputs.values.get(o.key)
-        if v is None:
-            cur = self.store.current(f"{o.key}_cmd")
-            v = cur[1] if cur else None
-        return v
+        return self.outputs.shown_value(o.key)  # set here, else as the node reports it (a motor's in %)
 
     def _light(self, o: L.Out, text: str, env: dict[str, float]) -> dict[str, float]:
         if text == "off":
@@ -803,12 +799,13 @@ class SequenceRunner:
         c = self.control
         try:
             if c.mode != "stopped" and not takeover:
-                c.stop("sequence_end")
+                c.stop("sequence_end")  # which also sets the motors to 0 %
             c.sequence_owner = None
+            self.outputs.stop_motors("sequence_end")  # every end, a takeover too: it was about the fan (D64)
             self.doing = "Ending" if takeover else "Ending: the fan turns off"
             for s in self.active["program"]["at_end"]:
                 o = self.outs.get(s["id"])
-                if s["t"] != "set" or o is None or o.kind in ("airspeed", "fan"):
+                if s["t"] != "set" or o is None or o.kind in ("airspeed", "fan", "motor"):
                     continue
                 try:
                     self._at(s)

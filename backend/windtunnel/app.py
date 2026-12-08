@@ -121,6 +121,7 @@ class Core:
         self.auth = Auth(self.db, Auth.DEMO_PIN if settings.simulated else f"{secrets.randbelow(10**4):04d}")
         self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
         self.outputs = Outputs(self.hub, self.db, self.store, self.ui.event)
+        self.control.on_stop.append(self.outputs.stop_motors)  # every fan stop (STOP, an alarm): motors to 0 % (D64)
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.outputs, self.store, self.ui.event,
                                         self.aoa_follows)
         self.sequences.blocked = lambda: ("The controller tuning is running. Start the sequence when it is done."
