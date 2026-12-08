@@ -28,7 +28,7 @@ import { CodeRead } from './CodeView';
 import { useChanNames, useSeqOutputs } from './data';
 import { go, startSequence } from './Editor';
 import { ResultsTable, flatTable, useResults } from './Results';
-import { Timeline } from './Timeline';
+import { Timeline, TimelineLegend } from './Timeline';
 
 let lastView: 'blocks' | 'code' = 'blocks';
 
@@ -137,6 +137,7 @@ export function RunView({ seqId }: { seqId: number | null }) {
               </div>
               <div className="pb">
                 <Timeline plan={res.plan} outs={outs} at={status ? status.elapsed_s : null} />
+                <TimelineLegend plan={res.plan} />
               </div>
             </section>
           ) : null}
@@ -226,8 +227,7 @@ function Ended({ name, seq, ev, runId, warnings }: { name: string; seq: Sequence
       {ended ? (
         <div className={`note ${cls === 'ok' ? 'ok' : cls === 'crit' ? 'crit' : 'warn'} sq-endbox`}>
           <b>
-            {ended.outcome === 'finished' ? 'Finished.' : ended.outcome === 'failed' ? 'Stopped by a problem.' : 'Stopped.'}
-            {ended.message ? ` ${ended.message}` : ''}
+            {ended.outcome === 'failed' ? `Stopped by a problem: ${ended.message || 'see the recording'}` : ended.message || (ended.outcome === 'finished' ? 'Finished.' : 'Stopped.')}
             {ended.line ? ` (line ${ended.line})` : ''}
           </b>
           <span>The fan is off. Other outputs keep their last value unless the sequence sets them under At the end.</span>

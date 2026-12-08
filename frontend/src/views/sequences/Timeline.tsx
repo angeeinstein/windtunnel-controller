@@ -36,7 +36,8 @@ export function Timeline({ plan, outs, at }: { plan: Plan; outs: SeqOutput[]; at
     const bar = o?.kind === 'switch' || o?.kind === 'light';
     return { k, o, bar, h: bar ? 34 : 62 };
   });
-  const H = lanes.reduce((a, l) => a + l.h, 0) + 26;
+  const marks = plan.marks ?? [];
+  const H = lanes.reduce((a, l) => a + l.h, 0) + (marks.length ? 30 : 0) + 26;
   const tot = Math.max(1, plan.duration_s * 1.02);
   const x0 = 8;
   const x1 = W - 8;
@@ -118,6 +119,23 @@ export function Timeline({ plan, outs, at }: { plan: Plan; outs: SeqOutput[]; at
     }
     y = bot;
   });
+  if (marks.length) {
+    // the marks: a triangle at each, its text on hover
+    parts.push(
+      <text key="ml" x={x0} y={y + 12} className="lb">
+        marks
+      </text>,
+    );
+    marks.forEach((m, i) =>
+      parts.push(
+        <path key={`m${i}`} d={`M${X(m.t)} ${y + 16}l5 9h-10z`} fill="var(--fan)">
+          <title>{m.text}</title>
+        </path>,
+      ),
+    );
+    y += 30;
+    parts.push(<line key="mb" x1={0} x2={W} y1={y} y2={y} stroke="var(--line-2)" />);
+  }
   const steps = [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
   const stp = steps.find((s) => tot / s <= (W - 16) / 64) ?? 14400;
   for (let t = 0; t <= tot; t += stp) {
@@ -154,12 +172,20 @@ export function Timeline({ plan, outs, at }: { plan: Plan; outs: SeqOutput[]; at
 /** The lanes' legend. */
 export function TimelineLegend({ plan }: { plan: Plan }) {
   const est = Object.values(plan.spans).some((ss) => ss.some((s) => s.kind === 'estimate'));
-  return est ? (
+  return est || plan.marks?.length ? (
     <div className="sq-legend">
-      <span>
-        <i style={{ background: 'repeating-linear-gradient(45deg,var(--q) 0 2px,transparent 2px 5px)', border: '1px solid var(--q)' }} />
-        waiting until steady (estimated)
-      </span>
+      {est ? (
+        <span>
+          <i style={{ background: 'repeating-linear-gradient(45deg,var(--q) 0 2px,transparent 2px 5px)', border: '1px solid var(--q)' }} />
+          waiting (estimated)
+        </span>
+      ) : null}
+      {plan.marks?.length ? (
+        <span>
+          <i style={{ background: 'var(--fan)', width: 10, clipPath: 'polygon(50% 0,100% 100%,0 100%)' }} />
+          mark
+        </span>
+      ) : null}
     </div>
   ) : null;
 }
