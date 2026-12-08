@@ -1015,6 +1015,24 @@ async def test_a_failed_strict_set_keeps_the_values_before_it(tmp_path):
         await asyncio.wait_for(o.set({"aoa.aoa.angle": 9.0}, strict=True), 0.2)
     assert o.values == {"aoa.aoa.angle": 3.0}
     hang.set()
+    # an operator sets the same output while the sequence's send hangs: when that send then
+    # fails, the operator's newer value stays (only the failed call's own values roll back)
+    release, calls = asyncio.Event(), []
+
+    async def first_hangs(msg):
+        calls.append(msg)
+        if len(calls) == 1:
+            await release.wait()
+            raise OSError("connection reset")
+
+    t.core.hub.sessions["wt-aoa"].send = first_hangs
+    seq_send = asyncio.create_task(o.set({"aoa.aoa.angle": 10.0}, strict=True))
+    await asyncio.sleep(0)
+    await o.set({"aoa.aoa.angle": -5.0})
+    release.set()
+    with pytest.raises(OutputError):
+        await seq_send
+    assert o.values == {"aoa.aoa.angle": -5.0}
 
 
 def test_runs_and_sequences_never_reuse_an_id(tmp_path):

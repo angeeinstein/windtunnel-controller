@@ -54,6 +54,10 @@ class Outputs:
         self.store = store
         self.events = events  # callable(kind, data): the screens get "outputs.changed"
         self.values: dict[str, float] = {k: float(v) for k, v in (db.get_setting("outputs", {}) or {}).items()}
+        # Which set() call each value is from: a failed send rolls back only its own values, not
+        # one set meanwhile by another call (an operator's, while a sequence's send hangs).
+        self._version: dict[str, int] = {}
+        self._next_version = 0
         self.roles: dict[str, str] = dict(db.get_setting("output_roles", {}) or {})
         self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
 
@@ -133,7 +137,10 @@ class Outputs:
         # Not in the event log (a slider sends several a second): the node records what it
         # drives in the `<key>_cmd` channels.
         before = {k: self.values.get(k) for k in checked}
+        self._next_version += 1
+        mine = self._next_version
         self.values.update(checked)
+        self._version.update(dict.fromkeys(checked, mine))
         try:
             for did in dict.fromkeys(entries[k]["node"] for k in checked):
                 await self._send(did, strict)
@@ -141,6 +148,8 @@ class Outputs:
             # Not sent (strict: the node went away, or the send was cut off): the values before
             # stay, so the repeater never sends a command that failed later on.
             for k, v in before.items():
+                if self._version.get(k) != mine:
+                    continue  # set again meanwhile: that newer value stays
                 if v is None:
                     self.values.pop(k, None)
                 else:
