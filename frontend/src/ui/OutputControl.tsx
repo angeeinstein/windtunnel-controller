@@ -167,7 +167,11 @@ function MotorControl({ o, now }: { o: OutputInfo; now: number | null }) {
       <span className="pill acc" title="A servo output that drives a motor controller (ESC), set as throttle">
         Motor (ESC)
       </span>
-      {ok ? null : (
+      {ok ? null : o.rate ? (
+        <span className="pill warn" title="The node slows this output down (its rate limit), which also slows its stop. Set the rate limit to 0 in Nodes → Configure.">
+          rate limit not 0: can't run
+        </span>
+      ) : (
         <span className="pill warn" title="Its failsafe does not bring it to 0 % throttle. Set that in Nodes → Configure.">
           failsafe not 0 %: can't run
         </span>

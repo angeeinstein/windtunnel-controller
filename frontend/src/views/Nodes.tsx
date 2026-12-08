@@ -619,7 +619,9 @@ function ConfigDialog({
         onDone();
         toast(r.applied ? `${name}: configuration checked and applied` : `${name} is offline: the configuration is saved and goes to the node when it connects`);
       } catch (e) {
+        // also as a toast: the note is at the end of the dialog (e.g. "A sequence is running …")
         setErr(errorMessage(e));
+        fail(e);
       } finally {
         setBusy(false);
       }
@@ -631,8 +633,11 @@ function ConfigDialog({
       const out: Record<string, unknown> = { id: c.id, driver: c.driver, pins: c.pins, params: c.params };
       if (Object.keys(c.uses).length) out.uses = c.uses;
       // Every output says what it does without commands, even when it is the node's default.
-      // a motor stops at 0 % throttle, the servo's lowest angle
-      if (isMotor(c)) out.failsafe = motorFailsafe(c, cat(c.driver));
+      // a motor stops at 0 % throttle, the servo's lowest angle, at once (no rate limit on the node)
+      if (isMotor(c)) {
+        out.failsafe = motorFailsafe(c, cat(c.driver));
+        out.params = { ...c.params, max_rate_deg_s: 0 };
+      }
       else if (hasOutputs(cat(c.driver))) out.failsafe = failsafeOf(c);
       return out;
     });
@@ -712,6 +717,9 @@ function ConfigDialog({
           <div className="note crit">
             {safeModeText(n.safe_mode)} The node started without this configuration. Check it, for example the pins and the wiring, before sending it again.
           </div>
+        ) : null}
+        {(outputs ?? []).some((o) => o.node === n.device_id && o.kind === 'motor' && ((o.value ?? 0) > 0 || (o.reported ?? 0) > 0)) ? (
+          <div className="note warn">A motor on this node is running. Sending stops its motors: they stay at 0 % until someone sets them again.</div>
         ) : null}
         {draft ? (
           <div className="note">
@@ -828,7 +836,14 @@ function ConfigDialog({
                         </select>
                       </div>
                     ))}
-                    {(desc?.params ?? []).map((p) => (
+                    {(desc?.params ?? []).map((p) =>
+                      p.name === 'max_rate_deg_s' && isMotor(c) ? (
+                        <div className="field" key={`par-${p.name}`}>
+                          <span className="label">{p.name.replace(/_/g, ' ')}</span>
+                          <span style={{ minHeight: 44, display: 'flex', alignItems: 'center', fontWeight: 600 }}>0 (no limit)</span>
+                          <span className="hint muted">A motor stops at once; its controller (ESC) ramps by itself, and sequences can ramp.</span>
+                        </div>
+                      ) : (
                       <ParamField
                         key={`par-${p.name}`}
                         p={p}
@@ -836,7 +851,8 @@ function ConfigDialog({
                         problem={problems.get(`${i}.params.${p.name}`)}
                         onChange={(v) => upd(i, (x) => ({ ...x, params: { ...x.params, [p.name]: v } }))}
                       />
-                    ))}
+                      ),
+                    )}
                     {(desc?.channels ?? [])
                       // RGB LEDs are one light on the screens: one choice for its three outputs
                       .filter((ch) => ch.dir === 'out' && (c.driver !== 'rgb_led' || ch.name === LIGHT_PARTS[0]))
@@ -874,8 +890,13 @@ function ConfigDialog({
                         problem={problems.get(`${i}.motor`)}
                         onChange={(m) => {
                           setMotors((ms) => ({ ...ms, [servoKey(c)!]: m }));
-                          // a motor must stop within 1 s
-                          if (m.on && failsafeOf(c).timeout_ms > MOTOR_MAX_MS) upd(i, (x) => ({ ...x, failsafe: { ...failsafeOf(x), timeout_ms: MOTOR_MAX_MS } }));
+                          // a motor must stop within 1 s, and at once: no rate limit on the node
+                          if (m.on)
+                            upd(i, (x) => ({
+                              ...x,
+                              params: { ...x.params, max_rate_deg_s: 0 },
+                              failsafe: { ...failsafeOf(x), timeout_ms: Math.min(failsafeOf(x).timeout_ms, MOTOR_MAX_MS) },
+                            }));
                         }}
                       />
                     ) : null}

@@ -242,7 +242,8 @@ export function MotorFailsafe({ c, onChange }: { c: { id: string; failsafe?: Rec
         <b>If no command arrives</b>
       </div>
       <p className="hint muted" style={{ margin: 0 }}>
-        A motor stops on its own when the tunnel computer cannot be reached, for example when the Wi-Fi drops. It runs again with the next command.
+        A motor stops on its own when the tunnel computer cannot be reached, for example when the Wi-Fi drops. After a lost connection, a restart or a
+        change of the node's setup it stays at 0 % until someone sets it again.
       </p>
       <div className="fs-row">
         <div className={`field ${bad ? 'bad' : ''}`}>

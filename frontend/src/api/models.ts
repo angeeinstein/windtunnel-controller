@@ -139,8 +139,11 @@ export interface OutputInfo {
   /** a servo output that drives a motor controller (ESC): set in % throttle up to `max`, which
       is 0 % at the servo's lowest angle and 100 % at its highest; null for any other output */
   motor?: { max: number } | null;
-  /** a motor's failsafe brings it to 0 %: only then can it be run above 0 % */
-  failsafe_ok?: boolean;
+  /** a motor's failsafe brings it to 0 % (and the node does not slow it down): only then can it
+      be run above 0 % */
+  failsafe_ok?: boolean | null;
+  /** how fast the node lets it move by itself, per s (a servo's rate limit; a motor's in %/s), or null */
+  rate?: number | null;
 }
 
 /** A component as a configuration holds it (a template's, or a draft without pins). */
