@@ -421,6 +421,28 @@ export interface CheckResult {
   plan: Plan;
 }
 
+/** GET /api/sequences/names: the outputs and channels exactly as the language names them. */
+export interface SequenceNames {
+  outputs: {
+    name: string;
+    key: string;
+    /** airspeed | fan | angle | level | hue | sat | switch | light | value */
+    kind: string;
+    unit: string;
+    min: number | null;
+    max: number | null;
+    online: boolean;
+    label: string;
+    node: string | null;
+    node_name: string | null;
+    /** the tunnel's own (airspeed, fan) */
+    builtin: boolean;
+  }[];
+  channels: { name: string; key: string; unit: string }[];
+  /** names the tunnel keeps for itself */
+  reserved: string[];
+}
+
 export interface SequenceRunInfo {
   run_id: number;
   started: number;

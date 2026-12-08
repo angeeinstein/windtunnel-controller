@@ -1,27 +1,49 @@
-/* What the sequence screens read from elsewhere: the outputs (named as the language names them)
-   and the channels a condition can compare. */
-import { useMemo } from 'react';
-import { useOutputs } from '../../lib/outputs';
+/* What the sequence screens read from elsewhere: the outputs and channels exactly as the language
+   names them (GET /api/sequences/names: the server decides the names, also where two are alike
+   or a name is the tunnel's own), loaded again when the outputs, nodes or channels change. */
+import { useEffect, useMemo } from 'react';
+import { create } from 'zustand';
+import { api } from '../../api/client';
+import type { SequenceNames } from '../../api/models';
 import { seqOutputs, type SeqOutput } from '../../lib/sequences';
 import { useLive } from '../../store/live';
 import type { ChanName } from './pickers';
 
-export function useSeqOutputs(): SeqOutput[] {
-  const { outputs, roles } = useOutputs();
-  const max = useLive((s) => s.control?.max_airspeed ?? 30);
-  return useMemo(() => seqOutputs(outputs ?? [], roles, max), [outputs, roles, max]);
+const useNamesStore = create<{ names: SequenceNames | null; key: string }>()(() => ({ names: null, key: '' }));
+let loading = '';
+
+function useNames(): SequenceNames | null {
+  const version = useLive((s) => s.outputsVersion);
+  const nodes = useLive((s) => s.nodes.map((n) => `${n.device_id}:${n.online}:${n.adopted}:${n.alias}:${n.name}:${JSON.stringify(n.config?.components ?? [])}`).join('|'));
+  const chans = useLive((s) => s.channelOrder.map((k) => s.channels[k]?.name ?? k).join(','));
+  const max = useLive((s) => s.control?.max_airspeed ?? 0);
+  const key = `${version}|${nodes}|${chans}|${max}`;
+  useEffect(() => {
+    if (useNamesStore.getState().key === key || loading === key) return;
+    loading = key;
+    api
+      .get('/api/sequences/names')
+      .then((names) => useNamesStore.setState({ names, key }))
+      .catch(() => (loading = ''));
+  }, [key]);
+  return useNamesStore((s) => s.names);
 }
 
-/** The measured and derived channels, by the name formulas use (D60). */
+export function useSeqOutputs(): SeqOutput[] {
+  const names = useNames();
+  return useMemo(() => (names ? seqOutputs(names) : []), [names]);
+}
+
+/** The channels a condition can compare, by their names in code, with the label the Channels
+    screen gives them. */
 export function useChanNames(): ChanName[] {
+  const names = useNames();
   const channels = useLive((s) => s.channels);
-  const order = useLive((s) => s.channelOrder);
   return useMemo(
     () =>
-      order
-        .map((k) => channels[k])
-        .filter((c) => c && c.kind !== 'system' && !c.key.endsWith('_cmd'))
-        .map((c) => ({ name: c.name || c.key, label: c.label, unit: c.unit })),
-    [channels, order],
+      (names?.channels ?? [])
+        .filter((c) => !c.key.endsWith('_cmd') && channels[c.key]?.kind !== 'system')
+        .map((c) => ({ name: c.name, label: channels[c.key]?.label ?? c.name, unit: c.unit })),
+    [names, channels],
   );
 }

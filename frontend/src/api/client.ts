@@ -64,6 +64,7 @@ interface ResponseMap {
   'post /api/sequences': M.Sequence;
   'put /api/sequences/{seq_id}': M.Sequence;
   'post /api/sequences/check': M.CheckResult;
+  'get /api/sequences/names': M.SequenceNames;
   'post /api/sequences/{seq_id}/start': { status: M.SequenceStatus };
   'post /api/sequences/pause': { status: M.SequenceStatus | null };
   'post /api/sequences/skip-wait': { status: M.SequenceStatus | null };

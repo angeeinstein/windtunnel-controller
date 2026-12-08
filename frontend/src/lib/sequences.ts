@@ -3,7 +3,7 @@
    itself. These helpers name the outputs for the pickers, walk and change the program tree the
    block editor edits, and format what the screens show. */
 import { api, errorMessage } from '../api/client';
-import type { CheckResult, LoopRange, OutputInfo, Problem, Program, Run, SequenceEnded, SequenceStatus, Stmt } from '../api/models';
+import type { CheckResult, LoopRange, Problem, Program, Run, SequenceEnded, SequenceNames, SequenceStatus, Stmt } from '../api/models';
 import { create } from 'zustand';
 import { onEvent, useLive } from '../store/live';
 import { toast } from '../ui/overlay-store';
@@ -144,8 +144,6 @@ export const COLOURS: Record<string, string> = {
   white: '#ffffff',
 };
 
-const kindOf = (o: OutputInfo): OutKind => (o.kind === 'switch' ? 'switch' : o.kind === 'angle' ? 'angle' : o.kind === 'level' ? 'level' : 'value');
-
 const LABEL: Record<OutKind, string> = { speed: 'Airspeed', level: 'Level', angle: 'Servo', switch: 'Switch', light: 'Light', value: 'Output' };
 
 const DESC: Record<OutKind, string> = {
@@ -157,69 +155,46 @@ const DESC: Record<OutKind, string> = {
   value: 'A value',
 };
 
-/** The tunnel's outputs and every node output, named as the language names them. */
-export function seqOutputs(outputs: OutputInfo[], roles: Record<string, string>, maxAirspeed: number): SeqOutput[] {
-  const aoaKey = roles.aoa ?? Object.entries(roles).find(([, r]) => r === 'aoa')?.[0];
-  const aoaOut = outputs.find((o) => o.key === aoaKey || o.roles?.includes('aoa'));
-  const list: SeqOutput[] = [
-    { name: 'airspeed', key: null, label: 'Airspeed', desc: DESC.speed, group: 'Tunnel', node: null, nodeName: null, online: true, kind: 'speed', unit: 'm/s', min: 0, max: maxAirspeed, rate: 1 },
-    { name: 'fan', key: null, label: 'Fan power', desc: 'Fan power by hand, without airspeed control', group: 'Tunnel', node: null, nodeName: null, online: true, kind: 'level', unit: '%', min: 0, max: 100, rate: 5 },
-    aoaOut
-      ? {
-          name: 'aoa',
-          key: aoaOut.key,
-          label: 'Angle of attack',
-          desc: `The AoA servo (${aoaOut.node_name} · ${aoaOut.component}.${aoaOut.channel})`,
-          group: 'Tunnel',
-          node: aoaOut.node,
-          nodeName: aoaOut.node_name,
-          online: aoaOut.online,
-          kind: 'angle',
-          unit: '°',
-          min: aoaOut.min,
-          max: aoaOut.max,
-          rate: 10,
-        }
-      : { name: 'aoa', key: null, label: 'Angle of attack', desc: 'No output moves the model yet', group: 'Tunnel', node: null, nodeName: null, online: false, kind: 'angle', unit: '°', min: null, max: null, rate: 10, missing: 'No output has the AoA role: choose one on the Nodes screen.' },
-  ];
-  // one entry per light (rgb_led), else one per output
-  type Entry = { o: OutputInfo; light: boolean; base: string; parts: number };
-  const groups = new Map<string, OutputInfo[]>();
-  for (const o of outputs) {
-    if (aoaOut && o.key === aoaOut.key) continue; // named aoa, in the tunnel's group
-    const g = `${o.node}|${o.component}`;
-    groups.set(g, [...(groups.get(g) ?? []), o]);
-  }
-  const entries: Entry[] = [];
-  for (const os of groups.values()) {
-    if (os[0].driver === 'rgb_led') {
-      const lvl = os.find((o) => o.channel === 'level') ?? os[0];
-      entries.push({ o: lvl, light: true, base: lvl.component, parts: 1 });
-    } else for (const o of os) entries.push({ o, light: false, base: os.length === 1 ? o.component : `${o.component}.${o.channel}`, parts: os.length });
-  }
-  const nodesOf = new Map<string, Set<string>>();
-  for (const e of entries) nodesOf.set(e.base, (nodesOf.get(e.base) ?? new Set()).add(e.o.node));
-  for (const e of entries) {
-    const alias = e.o.key.split('.')[0];
-    const name = (nodesOf.get(e.base)?.size ?? 0) > 1 ? `${alias}.${e.base}` : e.base;
-    const kind: OutKind = e.light ? 'light' : kindOf(e.o);
+const KIND: Record<string, OutKind> = { airspeed: 'speed', fan: 'level', angle: 'angle', level: 'level', switch: 'switch', light: 'light', value: 'value' };
+
+/** The outputs as the pickers show them, from the server's names (GET /api/sequences/names): the
+    server names them, the browser only groups and describes them. A light's hue, saturation and
+    brightness are set through the light, so they are not listed on their own. */
+export function seqOutputs(names: SequenceNames): SeqOutput[] {
+  const lights = names.outputs.filter((o) => o.kind === 'light').map((o) => `${o.key}.`);
+  const list: SeqOutput[] = [];
+  for (const o of names.outputs) {
+    const kind = KIND[o.kind];
+    if (!kind || lights.some((l) => o.key.startsWith(l))) continue;
+    const aoa = o.name === 'aoa' && !o.builtin;
     list.push({
-      name,
-      key: e.o.key,
-      label: LABEL[kind],
-      desc: kind === 'angle' && e.o.channel ? `${DESC.angle} (${e.o.component}.${e.o.channel})` : DESC[kind],
-      group: e.o.node_name,
-      node: e.o.node,
-      nodeName: e.o.node_name,
-      online: e.o.online,
+      name: o.name,
+      key: o.builtin ? null : o.kind === 'light' ? `${o.key}.level` : o.key,
+      label: o.kind === 'fan' ? 'Fan power' : aoa ? 'Angle of attack' : LABEL[kind],
+      desc:
+        o.kind === 'fan'
+          ? 'Fan power by hand, without airspeed control'
+          : aoa
+            ? `The AoA servo (${o.node_name} · ${o.label})`
+            : kind === 'angle' && o.label
+              ? `${DESC.angle} (${o.label})`
+              : DESC[kind],
+      group: o.builtin || aoa ? 'Tunnel' : (o.node_name ?? 'Node'),
+      node: o.node,
+      nodeName: o.node_name,
+      online: o.online,
       kind,
-      unit: kind === 'light' ? '%' : e.o.unit || (kind === 'angle' ? '°' : ''),
-      min: kind === 'light' ? 0 : e.o.min,
-      max: kind === 'light' ? 100 : e.o.max,
-      rate: kind === 'angle' ? 10 : 5,
+      unit: o.unit === 'deg' ? '°' : o.unit,
+      min: o.min,
+      max: o.max,
+      rate: kind === 'angle' ? 10 : kind === 'speed' ? 1 : 5,
     });
   }
-  return list;
+  if (!list.some((o) => o.name === 'aoa'))
+    list.push({ name: 'aoa', key: null, label: 'Angle of attack', desc: 'No output moves the model yet', group: 'Tunnel', node: null, nodeName: null, online: false, kind: 'angle', unit: '°', min: null, max: null, rate: 10, missing: 'No output has the AoA role: choose one on the Nodes screen.' });
+  // the tunnel's first: airspeed, fan, aoa
+  const rank = (o: SeqOutput) => (o.group === 'Tunnel' ? ['airspeed', 'fan', 'aoa'].indexOf(o.name) : 9);
+  return list.sort((a, b) => rank(a) - rank(b));
 }
 
 export const canRamp = (o: SeqOutput | undefined) => !o || !['switch', 'light'].includes(o.kind);
