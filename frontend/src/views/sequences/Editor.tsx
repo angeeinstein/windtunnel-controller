@@ -80,6 +80,10 @@ export function SeqEditor({ id }: { id: number }) {
   // The blocks show the tree of the code checked last. While newer code waits for its check (or
   // the check failed), they wait too: an edit from the old tree would undo the typing.
   const [stale, setStale] = useState(false);
+  // A block edit lives in the tree until the server's check answers with its code. Meanwhile
+  // (and when that check failed, until it is sent again) the code, Undo and Redo show and change
+  // the older program, so they wait: nothing may replace the edit.
+  const [blockWait, setBlockWait] = useState(false);
   const progRef = useRef<Program | null>(null);
   progRef.current = res?.program ?? null;
 
@@ -115,12 +119,14 @@ export function SeqEditor({ id }: { id: number }) {
   const check = (body: { code: string } | { program: Program }, fromBlocks: boolean) => {
     const n = ++reqN.current;
     if (!fromBlocks) setStale(true);
+    else setBlockWait(true);
     const answer = checkSequence(body).then(
       (r) => {
         if (n !== reqN.current) return;
         failed.current = null;
         setCheckErr('');
         setStale(false);
+        setBlockWait(false);
         setRes(r);
         if (fromBlocks) {
           setCode(r.code);
@@ -382,10 +388,10 @@ export function SeqEditor({ id }: { id: number }) {
               Code
             </button>
           </div>
-          <button className="iconbtn" aria-label="Undo" title="Undo" disabled={hist.pos <= 0 || runningThis} onClick={() => jump(-1)}>
+          <button className="iconbtn" aria-label="Undo" title="Undo" disabled={hist.pos <= 0 || runningThis || blockWait} onClick={() => jump(-1)}>
             <Icon name="undo" />
           </button>
-          <button className="iconbtn" aria-label="Redo" title="Redo" disabled={hist.pos >= hist.list.length - 1 || runningThis} onClick={() => jump(1)}>
+          <button className="iconbtn" aria-label="Redo" title="Redo" disabled={hist.pos >= hist.list.length - 1 || runningThis || blockWait} onClick={() => jump(1)}>
             <Icon name="redo" />
           </button>
           <span className="sp" style={{ flex: 1 }} />
@@ -435,7 +441,20 @@ export function SeqEditor({ id }: { id: number }) {
                   MATLAB-like · checked as you type
                 </span>
               </div>
-              <CodeEdit code={code} problems={problems} names={names} onChange={onCode} locked={!admin || runningThis} unlock={() => guard(() => undefined)} goto={goto} />
+              {blockWait && !checkErr ? (
+                <div className="sq-checking muted" role="status">
+                  <span className="spin" /> Checking the change made in Blocks: the code follows in a moment.
+                </div>
+              ) : null}
+              <CodeEdit
+                code={code}
+                problems={problems}
+                names={names}
+                onChange={onCode}
+                locked={!admin || runningThis || blockWait}
+                unlock={() => (blockWait ? toast(checkErr ? 'Tap Check again first: the change made in Blocks has not been checked yet.' : 'One moment: the change made in Blocks is being checked.', 'err') : guard(() => undefined))}
+                goto={goto}
+              />
             </>
           ) : !res ? (
             <div className="pb muted">Checking…</div>
