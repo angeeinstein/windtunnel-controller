@@ -323,6 +323,9 @@ class Outputs:
             log.exception("could not store the motors' 0 %")
         for did in nodes:
             self._send_soon(did)
+        # every screen drops a throttle it has not sent yet (a slider's last position), so it can't
+        # follow this stop, also when nothing changed here
+        self.events("motors.stopped", {"reason": reason})
         if changed:
             self.db.event("output.motors_stopped", {"reason": reason, "keys": sorted(changed)})
             self.events("outputs.changed", {"values": changed})

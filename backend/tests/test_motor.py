@@ -577,3 +577,20 @@ async def test_a_setup_taken_again_clears_an_earlier_rejection(tmp_path):
     hub.command = command
     await hub.set_config("wt-prop", hub.node_rows()["wt-prop"]["config"])
     assert entry(t)["failsafe_ok"] is True and (await o.set({K: 20.0}))[0]["value"] == 20.0
+
+
+async def test_every_stop_tells_the_screens_to_drop_an_unsent_throttle(tmp_path):
+    """A screen may still hold a slider position it has not sent: every stop (an alarm, STOP on
+    another screen) tells it, also when the server had the motor at 0 % already."""
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    seen: list = []
+    o.events = lambda kind, data: seen.append(kind)
+    o.stop_motors("user")
+    assert seen == ["motors.stopped"]  # at 0 % already: nothing changed, the screens are told all the same
+    await o.set({K: 30.0})
+    seen.clear()
+    o.stop_motors("alarm")
+    assert seen == ["motors.stopped", "outputs.changed"]
