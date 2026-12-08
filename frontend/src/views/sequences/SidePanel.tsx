@@ -175,7 +175,8 @@ function EndTab({ plan, program, outs, ctx }: Props) {
   if (!program) return <p className="muted">Fix the code first: it cannot be read as a program yet.</p>;
   const endSets = new Map(program.at_end.flatMap((s) => (s.t === 'set' ? [[s.out, s] as const] : [])));
   const tail = new Map(trailingSets(program).map((s) => [s.out, s]));
-  const used = (plan?.outputs ?? []).filter((k) => k !== 'airspeed' && k !== 'fan');
+  const motors = (plan?.outputs ?? []).filter((k) => findOutput(outs, k)?.kind === 'motor');
+  const used = (plan?.outputs ?? []).filter((k) => k !== 'airspeed' && k !== 'fan' && !motors.includes(k));
   const last = (k: string) => {
     const ss = plan?.spans[k] ?? [];
     const v = ss.length ? (ss[ss.length - 1].to ?? ss[ss.length - 1].from) : null;
@@ -187,7 +188,8 @@ function EndTab({ plan, program, outs, ctx }: Props) {
   return (
     <>
       <p style={{ margin: '0 0 10px' }}>
-        What the outputs do when the sequence is over. The fan always turns off; everything else stays as it is, unless the sequence sets it under <b>At the end</b>.
+        What the outputs do when the sequence is over. The fan always turns off and a motor goes to 0 %; everything else stays as it is, unless the
+        sequence sets it under <b>At the end</b>.
       </p>
       <div className="tw">
         <table className="t sq-endt">
@@ -210,6 +212,19 @@ function EndTab({ plan, program, outs, ctx }: Props) {
               <td>off</td>
               <td>off</td>
             </tr>
+            {motors.map((k) => (
+              <tr key={k}>
+                <td>
+                  {k}
+                  <br />
+                  <small className="muted" style={{ fontWeight: 500 }}>
+                    always (motor)
+                  </small>
+                </td>
+                <td>0 %</td>
+                <td>0 %</td>
+              </tr>
+            ))}
             {used.map((k) => {
               const e = endSets.get(k);
               const t = tail.get(k);

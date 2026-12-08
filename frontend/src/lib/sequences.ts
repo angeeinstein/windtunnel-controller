@@ -106,7 +106,7 @@ export function rangeValues(r: LoopRange): number[] {
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---------------------------------------------------------------- outputs
-export type OutKind = 'speed' | 'level' | 'angle' | 'switch' | 'light' | 'value';
+export type OutKind = 'speed' | 'level' | 'angle' | 'switch' | 'light' | 'value' | 'motor';
 
 /** An output as the pickers show it (spec "Outputs"): its name in the language, what it is,
     its limits. The server checks the names; these follow the same rule. */
@@ -144,7 +144,7 @@ export const COLOURS: Record<string, string> = {
   white: '#ffffff',
 };
 
-const LABEL: Record<OutKind, string> = { speed: 'Airspeed', level: 'Level', angle: 'Servo', switch: 'Switch', light: 'Light', value: 'Output' };
+const LABEL: Record<OutKind, string> = { speed: 'Airspeed', level: 'Level', angle: 'Servo', switch: 'Switch', light: 'Light', value: 'Output', motor: 'Motor (ESC)' };
 
 const DESC: Record<OutKind, string> = {
   speed: 'The fan controller holds this airspeed',
@@ -153,9 +153,10 @@ const DESC: Record<OutKind, string> = {
   switch: 'Switch: on or off',
   light: 'RGB light: brightness and colour',
   value: 'A value',
+  motor: 'Throttle of a motor controller (ESC); 0 % at the end and after STOP',
 };
 
-const KIND: Record<string, OutKind> = { airspeed: 'speed', fan: 'level', angle: 'angle', level: 'level', switch: 'switch', light: 'light', value: 'value' };
+const KIND: Record<string, OutKind> = { airspeed: 'speed', fan: 'level', angle: 'angle', level: 'level', switch: 'switch', light: 'light', value: 'value', motor: 'motor' };
 
 /** The outputs as the pickers show them, from the server's names (GET /api/sequences/names): the
     server names them, the browser only groups and describes them. A light's hue, saturation and

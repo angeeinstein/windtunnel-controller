@@ -105,7 +105,7 @@ export function RunView({ seqId }: { seqId: number | null }) {
         <Icon name="back" />
         Sequences
       </a>
-      {status && status.id === id ? <Head s={status} /> : <Ended name={name} seq={seq} ev={ended} runId={runId} captured={!!results?.tables.length} warnings={res?.problems.filter((p) => p.severity === 'warning') ?? []} />}
+      {status && status.id === id ? <Head s={status} /> : <Ended name={name} seq={seq} ev={ended} runId={runId} captured={!!results?.tables.length} motors={(res?.plan.outputs ?? []).some((k) => outs.find((o) => o.name === k)?.kind === 'motor')} warnings={res?.problems.filter((p) => p.severity === 'warning') ?? []} />}
       <div className="sq-runcols">
         <section className="panel">
           <div className="ph">
@@ -214,7 +214,9 @@ function Head({ s }: { s: SequenceStatus }) {
   );
 }
 
-function Ended({ name, seq, ev, runId, captured, warnings }: {
+function Ended({ name, seq, ev, runId, captured, motors, warnings }: {
+  /** it sets a motor: that is at 0 % now */
+  motors: boolean;
   name: string;
   seq: Sequence | null;
   ev: SequenceEnded | null;
@@ -242,7 +244,8 @@ function Ended({ name, seq, ev, runId, captured, warnings }: {
             {ended.line ? ` (line ${ended.line})` : ''}
           </b>
           <span>
-            {fanOn ? 'The fan runs as it was set by hand.' : 'The fan is off.'} Other outputs keep their last value unless the sequence sets them under At
+            {fanOn ? 'The fan runs as it was set by hand.' : 'The fan is off.'}
+            {motors ? ' Motors are at 0 %.' : ''} Other outputs keep their last value unless the sequence sets them under At
             the end.
           </span>
         </div>
