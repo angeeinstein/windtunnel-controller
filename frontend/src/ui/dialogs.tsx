@@ -63,7 +63,16 @@ export interface KeypadOpts {
   /** An airspeed: value, min, max and the result are in m/s, and the keypad shows and takes
       them in the selected airspeed unit (the unit defaults to it). */
   speed?: boolean;
-  onOk: (v: number) => void;
+  /** a line under the title: what the value is for */
+  sub?: string;
+  /** a choice of units (s or min): the one chosen comes with the value; `unit` is the first one shown */
+  units?: string[];
+  /** names that can stand for the number (a loop's values): a tap uses one instead */
+  names?: { name: string; hint: string; on?: boolean }[];
+  onName?: (name: string) => void;
+  /** more choices under the names, e.g. "Write a formula…" (the keypad closes first) */
+  actions?: { label: string; fn: () => void }[];
+  onOk: (v: number, unit: string) => void;
 }
 
 export function keypad(o: KeypadOpts): void {
@@ -77,13 +86,14 @@ export function keypad(o: KeypadOpts): void {
       value: value === null || value === undefined ? value : value * f,
       min: min === undefined ? undefined : min * f,
       max: max === undefined ? undefined : max * f,
-      onOk: (v) => onOk(v / f),
+      onOk: (v, u) => onOk(v / f, u),
     };
   }
   openOverlay((close) => <KeypadDialog {...o} close={close} />);
 }
 
-function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: rawMax = Infinity, dig = 1, hint, onOk, close }: KeypadOpts & { close: Close }) {
+function KeypadDialog({ title, unit: unit0 = '', value, min: rawMin = -Infinity, max: rawMax = Infinity, dig = 1, hint, onOk, close, sub, units, names, onName, actions }: KeypadOpts & { close: Close }) {
+  const [unit, setUnit] = useState(units?.includes(unit0) ? unit0 : (units?.[0] ?? unit0));
   const dec = useLive((s) => s.display.decimal);
   // The limits as they can be typed with `dig` decimals (a converted limit such as 0.72 km/h
   // becomes 0.8): what the range shows is then exactly what is accepted.
@@ -118,10 +128,19 @@ function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: r
   }, []);
   const neg = min < 0;
   const keys = ['7', '8', '9', '4', '5', '6', '1', '2', '3', '.', '0', '⌫'];
-  const range = `Range ${fmt(min, dig)} – ${fmt(max, dig)} ${unit}`;
+  const range = Number.isFinite(min) || Number.isFinite(max) ? `Range ${fmt(min, dig)} – ${fmt(max, dig)} ${unit}` : 'Any number';
   return (
     <Modal
-      title={title}
+      title={
+        sub ? (
+          <>
+            {title}
+            <span className="cs-sub">{sub}</span>
+          </>
+        ) : (
+          title
+        )
+      }
       close={close}
       footer={
         <>
@@ -146,7 +165,7 @@ function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: r
                 return;
               }
               close();
-              onOk(v);
+              onOk(v, unit);
             }}
           >
             Set
@@ -154,13 +173,60 @@ function KeypadDialog({ title, unit = '', value, min: rawMin = -Infinity, max: r
         </>
       }
     >
-      <div className="keypad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="disp">
-          <span data-testid="kp-display">{(s || '0').replace('.', dec)}</span>
-          <small>{unit}</small>
-        </div>
-        <div className="muted" style={{ fontSize: 14 }}>
-          {err ? <span className="err-text">{err}</span> : hint || range}
+      <div className="keypad kpw">
+        <div className="kpl">
+          <div className="disp">
+            <span data-testid="kp-display">{(s || '0').replace('.', dec)}</span>
+            {units ? null : <small>{unit}</small>}
+          </div>
+          {units ? (
+            <div className="seg" role="group" aria-label="Unit">
+              {units.map((u) => (
+                <button key={u} className={u === unit ? 'on' : ''} onClick={() => setUnit(u)}>
+                  {u}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="muted" style={{ fontSize: 14 }}>
+            {err ? <span className="err-text">{err}</span> : hint || range}
+          </div>
+          {names?.length ? (
+            <>
+              <div className="label">Or use a name</div>
+              <div className="sq-chips">
+                {names.map((n) => (
+                  <button
+                    key={n.name}
+                    className={n.on ? 'on' : ''}
+                    onClick={() => {
+                      close();
+                      onName?.(n.name);
+                    }}
+                  >
+                    <span className="mono">{n.name}</span>
+                    {n.hint ? <span className="x">{n.hint}</span> : null}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : null}
+          {actions?.length ? (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {actions.map((a) => (
+                <button
+                  key={a.label}
+                  className="btn sm"
+                  onClick={() => {
+                    close();
+                    a.fn();
+                  }}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
         <div className="keys">
           {keys.map((k) => (

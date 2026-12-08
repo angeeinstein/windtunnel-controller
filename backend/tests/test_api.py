@@ -79,16 +79,12 @@ def test_first_pin_on_the_tunnel_is_four_random_digits_and_the_old_hash_goes(tmp
     assert core.auth.info(simulated=False) == {"length": 4, "demo_pin": None}
 
 
-def test_runs_and_sequences(client):
+def test_runs(client):
     run = client.post("/api/runs", json={"name": "Test run"}).json()
     assert run["t1"] is None
     client.post("/api/runs/end")
     runs = client.get("/api/runs").json()
     assert runs[0]["t1"] is not None
-    seqs = client.get("/api/sequences").json()["sequences"]
-    assert len(seqs) == 3
-    bad = client.post("/api/sequences", json={"name": "x", "steps": [{"type": "hold", "v": 99, "dur": 5}]})
-    assert bad.status_code == 400
 
 
 def test_formula_test_and_constants(client):

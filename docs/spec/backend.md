@@ -40,7 +40,7 @@ uvicorn (1 process, 1 worker, D42) ── FastAPI app ── lifespan starts:
   Deriver          built-in derivations + formula channels                 (on data, and a 10 Hz frame)
   Controller       20 Hz loop: modes, PI + feedforward, ramps, watchdogs    (asyncio, monotonic clock)
   FanOutput        PWM sysfs / simulated plant                             (thread-safe, tiny)
-  SequenceRunner   optional programs → controller targets                  (asyncio)
+  SequenceRunner   sequences (D63): an interpreter of the program tree → targets, outputs, results (asyncio)
   Recorder         queue → writer thread → SQLite (WAL), retention         (thread)
   UiHub            UI WebSocket sessions, state broadcast at 10 Hz          (asyncio)
   Jobs             exports, firmware updates, agent jobs with progress      (asyncio + threads)
@@ -67,7 +67,8 @@ backend/
     sources/    base.py sim_nodes.py           # adapter interface; future: lda.py …
     derive/     airspeed.py balance.py formula.py constants.py engine.py
     control/    fan_output.py controller.py modes.py watchdog.py axes.py
-    sequences/  model.py runner.py
+    sequence_lang.py                 # sequences: parser, formatter, check, plan (D63)
+    sequences.py                     # sequences: saved programs, runner, results tables
     recorder/   db.py writer.py migrations/*.sql retention.py
     runs/       service.py
     export/     csv_writer.py usb.py
@@ -137,15 +138,16 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 |---|---|
 | `channels` | `id INTEGER PK`, `key UNIQUE`, label, unit, kind, origin JSON, created, retired |
 | `samples` | `channel_id, t (INTEGER µs), v REAL NULL, st INTEGER`. `PRIMARY KEY (channel_id, t) WITHOUT ROWID`. |
-| `runs` | id, name, notes, t0, t1 (NULL while open), `meta` JSON (model constants, AoA, sequence), `keep` flag |
-| `events` | t, kind (`control.mode`, `control.stop`, `alarm`, `sequence.step`, `node.online`, `calibration.changed`, `constant.changed` …), data JSON |
+| `runs` | id (never used again, AUTOINCREMENT: results name runs), name, notes, t0, t1 (NULL while open), `meta` JSON (model constants, AoA, sequence), `keep` flag |
+| `events` | t, kind (`control.mode`, `control.stop`, `alarm`, `sequence.step` (the line running, for the export), `sequence.started`, `sequence.ended`, `sequence.mark`, `sequence.capture`, `sequence.paused`, `sequence.skip_wait`, `node.online`, `calibration.changed`, `constant.changed` …), data JSON |
 | `calibrations` | id, kind (`airspeed`, `balance`), created, active flag, data JSON (airspeed: coefficients, points, reference, notes; balance: inputs, zero, matrix, points, residuals) |
 | `models` | id, tag (the number written on the model, unique), kind (airfoil, other), name, shape JSON, chord, span, pivot, area, ref_offset, note |
 | `nodes` | device_id, name, adopted_at, config JSON, config_hash, catalog_hash, last_seen, fw |
 | `catalogs` | catalog_hash → driver catalogue JSON |
 | `formulas` | key, label, unit, expression, digits |
 | `settings` | key → JSON (controller gains, display defaults, retention, PIN hash …) |
-| `sequences` | id, name, definition JSON |
+| `sequences` | id (never used again, AUTOINCREMENT), name, code (the program, [sequences.md](sequences.md)), updated, last_run JSON {run_id, started, ended, outcome, message, line} |
+| `results` | id, run_id, sequence_id, sequence (its name, kept when it is deleted), tbl, t, row JSON {t, t0, t1, vars, set, values: {channel: [mean, std, n]}, units: {vars, set, values}}: one row per capture, never changed |
 
 **Volume and retention (D9, D31).**
 * Expected volume is about 300–500 samples/s while nodes stream, which is roughly **40 MB per hour**.
@@ -167,9 +169,9 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 
 | Mode | Owner of the fan output | Entered by |
 |---|---|---|
-| `stopped` | Nobody; output 0 | STOP, startup, watchdog, sequence end (if configured) |
+| `stopped` | Nobody; output 0 | STOP, startup, watchdog, every sequence end |
 | `manual` | The operator's fan % | Start in fan-power mode |
-| `airspeed` | The airspeed controller | Start in airspeed mode, or a sequence |
+| `airspeed` | The airspeed controller | Start in airspeed mode, or a sequence (which may also use fan power) |
 
 * Switching mode while running is **bumpless**:
   * manual → airspeed: the target is set to the current airspeed and the integrator is preloaded.
@@ -236,7 +238,7 @@ immediately, so it never shows stale state.
 | `snapshot` | On connect | Everything the UI needs: control state, channels (metadata, latest value, 5 s statistics), nodes, active run, sequence, alarms, system flags (uplink, update available, demo mode), admin-unlock remaining, display settings |
 | `state` | 10 Hz | Changes since the last frame: control (mode, target, effective setpoint, output, controller state), latest values + statistics of all channels, node status deltas |
 | `samples` | ≤ 20 Hz | New samples of the channels this client subscribed to for live plots (batched per channel) |
-| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed`, `models.changed`, `channels.changed` (a channel appeared, changed or was removed: reload `/api/channels`), `clock.changed`, `pin.changed` (the PIN's length and demo hint) (the snapshot carries their state at connect) |
+| `event` | As they happen | Toasts and alarms (`alarm.raised`, `alarm.cleared`, `run.started`, `job.progress`, `job.log` …), and changes every screen must show at once: `constants.changed`, `controller.changed`, `display.changed`, `calibration.changed`, `models.changed`, `channels.changed` (a channel appeared, changed or was removed: reload `/api/channels`), `clock.changed`, `pin.changed` (the PIN's length and demo hint), `sequences.changed` (a sequence saved or deleted), `sequence.started`, `sequence.ended {id, name, outcome, message, line, run_id}`, `sequence.mark`, `results.changed {run_id, sequence_id, table, row}` (the snapshot carries their state at connect) |
 
 | Message (client → server) | Purpose |
 |---|---|
@@ -267,7 +269,7 @@ sample there, not over the buckets.
 | Export | `GET /api/usb` · `POST /api/usb/eject` · `POST /api/export {range \| run, raw, iso_time, decimal, layout, device}` → job · `POST /api/export/preview` (same body) · `GET /api/export/download` (same fields as query, streamed CSV) |
 | Constants & formulas | `GET/PATCH /api/constants` (`t_air`, `p_amb`: 409 `holding_airspeed` while the fan holds an airspeed made from the density) · `GET/POST /api/models` · `PUT/DELETE /api/models/{id}` · `GET /api/formulas` (written with channel names; `unit_found`/`unit_error`) · 🔒 `POST /api/formulas`, `PUT/DELETE /api/formulas/{key}` ({name, label, unit (null or left out = worked out, "" = no unit), expression, digits}; a unit of another quantity than the formula gives is refused) · `POST /api/formulas/test` (value and worked-out unit) (D60) |
 | Calibration | `GET /api/calibrations` · `POST /api/calibration/zero-airspeed` · `POST /api/calibration/tare-balance` (both need the fan stopped and still air; the fan cannot be started during their 2 s measurement, shown as `control.hold`) · 🔒 `POST /api/calibrations` (airspeed, from captured points) · 🔒 `POST /api/calibrations/balance {zero, points, save}` (fits the matrix; `save: false` only shows the result) · 🔒 `POST /api/calibration/capture {kind, load}` (a 5 s average inside the calibration wizards, which need the PIN anyway; for the balance with the fan held off, and in a demo the simulated balance carries the described `load`; it reports the `sensors` it read, which both saves take back and refuse with `sensors_changed` when other sensors are chosen now) |
-| Sequences | `GET/POST/PUT/DELETE /api/sequences` · `POST /api/sequences/{id}/start` · `POST /api/sequences/pause` · `POST /api/sequences/stop` |
+| Sequences (D63, [sequences.md](sequences.md)) | `GET /api/sequences` (`{sequences: [{id, name, code, updated, runnable, duration_s, estimated, outputs, last_run, offline}], status}`) · `GET /api/sequences/names` (`{outputs, channels, reserved}`: the names code uses) · `POST /api/sequences/check {code} \| {program}` (no PIN, nothing saved; → `{code, formatted, program, problems, plan}`; 400 `invalid_program`) · 🔒 `POST /api/sequences {name, code}` · 🔒 `PUT /api/sequences/{id} {name, code}` (saved also with errors, as a draft; 400 `invalid_name`, `too_long`; 409 `name_taken`; 409 `running` while it runs or starts) · 🔒 `DELETE /api/sequences/{id}` (its results stay; 409 `running`) · `POST /api/sequences/{id}/start` (→ `{status}`; 409 `cannot_start` with the first error, what is busy, or STOP/Stop while it was being checked) · `POST /api/sequences/pause {paused}` · `POST /api/sequences/skip-wait` (409 `not_running`, `no_wait`, `paused`) · `POST /api/sequences/stop` (the fan off at once; waits until it has ended) · `GET /api/sequences/results?run=` · `GET /api/sequences/results/runs[?sequence=]` · `GET /api/sequences/results/export?run=&table=` (CSV) |
 | Outputs | `GET /api/outputs` (every output on the adopted nodes: kind `switch`/`level`/`hue`/`sat`/`angle`/`value`, limits, the value set here, `reported` from its `_cmd` channel, roles, `dashboard`; RGB LEDs list `level`, `hue` and `sat`, shown as one light, D58) · `PUT /api/outputs {values: {key: value}}` (one or several at once; no PIN, like the fan; all are checked first and none is set when one is outside its limits; a hue wraps round the circle) · 🔒 `PUT /api/outputs/{key}/dashboard {on}` · 🔒 `PUT /api/output-roles/aoa {key\|null}` (the servo that moves the model; then `PATCH /api/constants {aoa}` moves it first) (D57) |
 | Channel setup | `GET /api/setup` (sources, roles, scaled sensors; also in the snapshot as `setup`, event `setup.changed`) · 🔒 `PUT /api/setup/sources/{dp\|temp\|pressure\|humidity\|cells} {key}` (which node or scaled channel feeds the airspeed, the air density and the balance; temp/pressure/humidity null: typed-in temperature and pressure, dry air) · 🔒 `PUT /api/setup/roles/{airspeed\|aoa} {key}` (what the fan controller holds; the measured model angle) · 🔒 `POST /api/setup/scaled`, `PUT/DELETE /api/setup/scaled/{key}` ((input − x0) · k in a chosen unit; refused while in use) · `POST /api/setup/scaled/{key}/zero` · 🔒 `PUT /api/channels/{key}/look {label, name, digits, color, show_unit}` (D60) |
 | Nodes | `GET /api/nodes` · `POST /api/nodes/{id}/identify` · `POST /api/nodes/{id}/action {component, action}` · 🔒 `POST /api/nodes/{id}/adopt {name, template}` (→ `{alias, draft}`: the components without pins when the template is for another chip) · 🔒 `POST /api/node-templates {device_id, title, components, replace?}` (409 `exists` when the name is taken and `replace` is not set) · 🔒 `DELETE /api/node-templates/{key}` (saved ones only) · 🔒 `PUT /api/nodes/{id}/config` · 🔒 `POST /api/nodes/{id}/reboot` · 🔒 `POST /api/nodes/ota {ids}` · 🔒 `GET /api/serial-ports` · 🔒 `POST /api/nodes/flash {port}` · 🔒 `POST /api/nodes/flash-images {chip, name}` (a browser flashing a node itself: the chip's images and a fresh provisioning image, base64; D54) |
@@ -293,7 +295,7 @@ sample there, not over the buckets.
   * `agent` with the simulated action backend, plus real **software update** if wanted.
 * **Not applied:** `network` (no AP) and `kiosk`.
 * The UI is on port 80 of the container. A **"Simulated data" badge** and the demo state are always visible.
-* `./windtunnel demo-reset` clears the recorded data and restores the example runs, sequences and calibration.
+* `./windtunnel demo-reset` clears the recorded data and restores the example runs, sequences (the samples of D63) and calibration.
 * For development without any installation: `uv run windtunnel --mode dev` for the backend, and `npm run dev` for the frontend (Vite proxies `/api` to the backend).
 
 ## 14. Export

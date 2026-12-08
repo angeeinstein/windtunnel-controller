@@ -63,6 +63,14 @@ interface ResponseMap {
   'get /api/sequences': { sequences: M.Sequence[]; status: M.SequenceStatus | null };
   'post /api/sequences': M.Sequence;
   'put /api/sequences/{seq_id}': M.Sequence;
+  'post /api/sequences/check': M.CheckResult;
+  'get /api/sequences/names': M.SequenceNames;
+  'post /api/sequences/{seq_id}/start': { status: M.SequenceStatus };
+  'post /api/sequences/pause': { status: M.SequenceStatus | null };
+  'post /api/sequences/skip-wait': { status: M.SequenceStatus | null };
+  'post /api/sequences/stop': { status: M.SequenceStatus | null };
+  'get /api/sequences/results': M.ResultsResponse;
+  'get /api/sequences/results/runs': { runs: M.ResultRun[] };
   'get /api/nodes': M.NodesResponse;
   'get /api/nodes/{device_id}/catalog': { drivers: M.DriverDesc[] };
   'post /api/nodes/ota': M.Job;

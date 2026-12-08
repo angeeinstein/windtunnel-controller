@@ -278,27 +278,270 @@ export interface Run {
   meta: { constants?: Partial<Constants>; sequence?: string };
 }
 
-export type SequenceStep =
-  | { type: 'hold'; v: number; dur: number }
-  | { type: 'ramp'; from: number; to: number; dur: number };
+// ---------------------------------------------------------------- sequences (D63)
+/* A sequence is a small program (docs/spec/sequences.md). The server parses, checks, formats
+   and runs it (backend sequence_lang.py); the screens show and edit the program tree it returns. */
+
+export type TimeUnit = 's' | 'min';
+
+interface StmtBase {
+  /** kept by the block editor, so a selection survives a round trip; the server makes new ones where missing */
+  id: string;
+  /** the line in the canonical code */
+  line?: number;
+  /** a trailing comment, or null */
+  note?: string | null;
+}
+
+export interface SetStmt extends StmtBase {
+  t: 'set';
+  out: string;
+  /** an expression, or "on" / "off" / "cyan 80" */
+  value: string;
+  mode: 'step' | 'over' | 'rate';
+  dur?: number | null;
+  dur_unit?: TimeUnit | null;
+  rate?: number | null;
+  rate_unit?: string | null;
+}
+
+export interface WaitStmt extends StmtBase {
+  t: 'wait';
+  kind: 'time' | 'steady' | 'until';
+  n?: number | null;
+  unit?: TimeUnit | null;
+  cond?: string | null;
+  max?: number | null;
+  max_unit?: TimeUnit | null;
+}
+
+export interface CaptureStmt extends StmtBase {
+  t: 'capture';
+  n: number;
+  unit: TimeUnit;
+  table: string;
+}
+
+export interface TextStmt extends StmtBase {
+  t: 'mark' | 'stop' | 'note';
+  text: string;
+}
+
+export type LoopRange = { kind: 'list'; values: number[] } | { kind: 'range'; from: number; step: number; to: number };
+
+export interface ForStmt extends StmtBase {
+  t: 'for';
+  var: string;
+  range: LoopRange;
+  body: Stmt[];
+}
+
+export interface RepeatStmt extends StmtBase {
+  t: 'repeat';
+  n: number;
+  body: Stmt[];
+}
+
+export interface WhileStmt extends StmtBase {
+  t: 'while';
+  cond: string;
+  max: number | null;
+  max_unit: 'times' | TimeUnit;
+  body: Stmt[];
+}
+
+export interface IfStmt extends StmtBase {
+  t: 'if';
+  branches: { cond: string; body: Stmt[] }[];
+  else: Stmt[] | null;
+}
+
+export type Stmt = SetStmt | WaitStmt | CaptureStmt | TextStmt | ForStmt | RepeatStmt | WhileStmt | IfStmt;
+
+export interface Program {
+  body: Stmt[];
+  at_end: Stmt[];
+  /** comments after the at end block, when there are any (kept as they are) */
+  after?: Stmt[];
+}
+
+export interface Problem {
+  line: number | null;
+  /** the statement it is about, when the code could be read that far */
+  id: string | null;
+  severity: 'error' | 'warning';
+  message: string;
+  /** the word or value it is about, as written in the code */
+  token: string | null;
+  /** the code cannot be read there: the program tree is incomplete */
+  syntax: boolean;
+}
+
+export interface PlanSpan {
+  t0: number;
+  t1: number;
+  from: number | null;
+  to: number | null;
+  kind: 'step' | 'ramp' | 'hold' | 'estimate';
+  /** the statement that makes the change */
+  id: string | null;
+}
+
+export interface PlanLane {
+  unit: string;
+  kind: string;
+  min: number | null;
+  max: number | null;
+}
+
+/** A dry run with the tunnel's model: how long it takes, what it captures, what it sets. */
+export interface Plan {
+  duration_s: number;
+  /** it contains estimates (waits until steady or until a condition) */
+  estimated: boolean;
+  /** captures per table */
+  captures: Record<string, number>;
+  outputs: string[];
+  /** the plan stopped at 4 h or 5000 spans */
+  truncated: boolean;
+  /** per output (by its name in code): its unit, kind and limits */
+  lanes: Record<string, PlanLane>;
+  spans: Record<string, PlanSpan[]>;
+  marks: { t: number; text: string; id: string }[];
+}
+
+export interface CheckResult {
+  /** the code checked: as sent, or (for a program tree) read back from it */
+  code: string;
+  /** the canonical form, or null while a line cannot be read */
+  formatted: string | null;
+  /** as far as the code could be read: incomplete where a problem has `syntax` */
+  program: Program;
+  problems: Problem[];
+  plan: Plan;
+}
+
+/** GET /api/sequences/names: the outputs and channels exactly as the language names them. */
+export interface SequenceNames {
+  outputs: {
+    name: string;
+    key: string;
+    /** airspeed | fan | angle | level | hue | sat | switch | light | value */
+    kind: string;
+    unit: string;
+    min: number | null;
+    max: number | null;
+    online: boolean;
+    label: string;
+    node: string | null;
+    node_name: string | null;
+    /** the tunnel's own (airspeed, fan) */
+    builtin: boolean;
+  }[];
+  channels: { name: string; key: string; unit: string }[];
+  /** names the tunnel keeps for itself */
+  reserved: string[];
+}
+
+export interface SequenceRunInfo {
+  run_id: number;
+  started: number;
+  ended: number | null;
+  /** null while it runs */
+  outcome: 'finished' | 'stopped' | 'failed' | null;
+  message: string | null;
+  line: number | null;
+}
 
 export interface Sequence {
   id: number;
   name: string;
-  end: 'stop' | 'hold';
-  steps: SequenceStep[];
+  code: string;
+  updated: number;
+  /** checked without errors when it was saved */
+  runnable: boolean;
+  duration_s: number | null;
+  estimated: boolean;
+  outputs: string[];
+  last_run: SequenceRunInfo | null;
+  /** the nodes it sets outputs on that are offline now, by name */
+  offline: string[];
+}
+
+export interface SequenceLoop {
+  var: string | null;
+  value: number | null;
+  /** 1-based */
+  index: number;
+  count: number | null;
 }
 
 export interface SequenceStatus {
   id: number;
   name: string;
-  index: number;
-  steps: number;
-  step: SequenceStep;
-  t_in: number;
-  paused: boolean;
-  elapsed: number;
-  total: number;
+  state: 'running' | 'paused';
+  line: number | null;
+  stmt_id: string | null;
+  loops: SequenceLoop[];
+  elapsed_s: number;
+  left_s: number;
+  estimated: boolean;
+  /** "Ramping airspeed to 15.0 m/s" */
+  doing: string;
+  started: number;
+  run_id: number;
+}
+
+/** Event sequence.ended. */
+export interface SequenceEnded {
+  id: number;
+  name: string;
+  outcome: 'finished' | 'stopped' | 'failed';
+  message: string | null;
+  line: number | null;
+  run_id: number;
+}
+
+export interface ResultColumn {
+  /** unique: `set_airspeed` for a setting, `airspeed_loop` for a loop variable named like a channel */
+  key: string;
+  name: string;
+  group: 'vars' | 'set' | 'values';
+  unit: string;
+}
+
+/** One capture: its middle time (µs), the loop values, the outputs' settings, and per channel
+    [mean, standard deviation, samples]. */
+export interface ResultRow {
+  id: number;
+  t: number;
+  t0: number;
+  t1: number;
+  vars: Record<string, number>;
+  set: Record<string, number>;
+  values: Record<string, [number, number, number]>;
+}
+
+export interface ResultTable {
+  name: string;
+  columns: ResultColumn[];
+  rows: ResultRow[];
+}
+
+export interface ResultsResponse {
+  run: { id: number; name: string; t0: number; t1: number | null } | null;
+  sequence: { id: number; name: string } | null;
+  tables: ResultTable[];
+}
+
+export interface ResultRun {
+  run_id: number;
+  run: string | null;
+  sequence_id: number;
+  sequence: string;
+  t0: number;
+  t1: number | null;
+  tables: { name: string; rows: number }[];
 }
 
 /** A USB stick as backend/windtunnel/system.py normalize_usb shows it. `present` means it can

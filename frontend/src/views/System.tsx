@@ -347,7 +347,7 @@ const JOBS: Record<JobKind, [title: string, text: string, ok: string, path: JobP
 /** Why the tunnel software must not restart now, or null. */
 function restartBlocked(): string | null {
   const { control, sequence } = useLive.getState();
-  if (sequence) return `Stop the program “${sequence.name}” first: the tunnel software restarts, and that stops the fan in the middle of the program.`;
+  if (sequence) return `Stop the sequence “${sequence.name}” first: the tunnel software restarts, and that stops the fan in the middle of the sequence.`;
   if (control && control.mode !== 'stopped') return 'Stop the fan first: the tunnel software restarts, and that stops the fan.';
   return null;
 }

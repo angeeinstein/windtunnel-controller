@@ -7,7 +7,7 @@ import { openPlot } from '../chart/PlotDialog';
 import { dur, fmt, time, vback, vconv, vunit } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { isProgramRun, pauseProgram, stepText, stopProgram } from '../lib/program';
+import { durText, isSequenceRun, pauseSequence, progressOf, stopSequence } from '../lib/sequences';
 import { connection } from '../store/connection';
 import { noteStop, serverNow, setLive, stopsSoFar, useLive } from '../store/live';
 import { confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
@@ -65,9 +65,9 @@ function FanControl() {
   // Without the live link the shown state may be old: nothing starts or changes the fan then
   // (the header STOP and "Stop fan" still try).
   const online = useLive((s) => s.conn === 'open');
-  // a running program sets the target itself: the setpoint controls are locked meanwhile
-  const program = useLive((s) => s.sequence);
-  const locked = !!program;
+  // a running sequence sets the target itself: the setpoint controls are locked meanwhile
+  const sequence = useLive((s) => s.sequence);
+  const locked = !!sequence;
   const [localMode, setLocalMode] = useState<UiMode>(savedMode);
   const mode: UiMode = control.mode === 'stopped' ? localMode : control.mode;
   const air = mode === 'airspeed';
@@ -129,14 +129,14 @@ function FanControl() {
   const clampSi = (si: number) => (air ? Math.round(Math.min(control.max_airspeed, Math.max(0, si)) * 100) / 100 : Math.round(Math.min(100, Math.max(0, si))));
   /** From a value shown on screen (the selected unit, or %). */
   const toSi = (v: number) => clampSi(air ? vback(v) : v);
-  // A keypad opened (or a drag begun) before a program started must not change its target.
-  const programRuns = () => {
+  // A keypad opened (or a drag begun) before a sequence started must not change its target.
+  const sequenceRuns = () => {
     if (!useLive.getState().sequence) return false;
-    toast('A program is running: it sets the airspeed. Stop the program first.', 'err');
+    toast('A sequence is running: it sets the airspeed. Stop the sequence first.', 'err');
     return true;
   };
   const setSi = (si: number) => {
-    if (programRuns()) return;
+    if (sequenceRuns()) return;
     si = clampSi(si);
     setPending({ si, at: Date.now() });
     save(si);
@@ -180,7 +180,7 @@ function FanControl() {
         </span>
       </div>
       <div className="pb">
-        {program ? <ProgramStrip program={program} /> : null}
+        {sequence ? <SequenceStrip s={sequence} /> : null}
         <div className="seg" role="group" aria-label="Control mode">
           <button className={air ? 'on' : ''} disabled={locked || !online} onClick={() => switchMode('airspeed')}>
             Airspeed
@@ -299,14 +299,14 @@ function FanControl() {
   );
 }
 
-/** The running program on the fan control panel: what it does now, pause and stop. */
-function ProgramStrip({ program: p }: { program: SequenceStatus }) {
-  const left = Math.max(0, p.total - p.elapsed);
+/** The running sequence on the fan control panel: what it does now, progress, pause and stop. */
+function SequenceStrip({ s }: { s: SequenceStatus }) {
+  const paused = s.state === 'paused';
   return (
-    <div className="progstrip" data-testid="program-strip">
+    <div className="progstrip" data-testid="sequence-strip">
       <div role="status">
-        Program <b>{p.name}</b> · step {p.index + 1} of {p.steps} · {stepText(p.step)}
-        {p.paused ? (
+        Sequence <a href={`#sequences?run=${s.id}`}>{s.name}</a> · {s.doing}
+        {paused ? (
           <>
             {' '}
             <span className="pill warn">paused</span>
@@ -314,19 +314,20 @@ function ProgramStrip({ program: p }: { program: SequenceStatus }) {
         ) : null}
       </div>
       <div className="bar" aria-hidden="true">
-        <i style={{ width: `${Math.min(100, (p.elapsed / (p.total || 1)) * 100)}%` }} />
+        <i style={{ width: `${progressOf(s) * 100}%` }} />
       </div>
       <div className="muted num" style={{ fontSize: 14 }}>
-        {dur(left)} left. The program sets the airspeed, so the controls below are locked until it ends or you stop it.
+        {s.estimated ? 'About ' : ''}
+        {durText(s.left_s)} left. The sequence sets the airspeed, so the controls below are locked until it ends or you stop it.
       </div>
       <div className="runrow">
-        <button className="btn" onClick={() => pauseProgram(!p.paused)}>
-          <Icon name={p.paused ? 'play' : 'pause'} />
-          {p.paused ? 'Resume' : 'Pause'}
+        <button className="btn" onClick={() => pauseSequence(!paused)}>
+          <Icon name={paused ? 'play' : 'pause'} />
+          {paused ? 'Resume' : 'Pause'}
         </button>
-        <button className="btn danger" onClick={stopProgram}>
+        <button className="btn danger" onClick={stopSequence}>
           <Icon name="stop" />
-          Stop program
+          Stop sequence
         </button>
       </div>
     </div>
@@ -446,7 +447,7 @@ function NowPanel() {
 // ---------------------------------------------------------------- measurement
 function Measurement() {
   const run = useLive((s) => s.run);
-  const program = useLive((s) => s.sequence);
+  const sequence = useLive((s) => s.sequence);
   const control = useLive((s) => s.control)!;
   const aoa = useLive((s) => s.constants?.aoa);
   const now = useNow(1000);
@@ -487,12 +488,12 @@ function Measurement() {
                   since {time(run.t0 / 1e6)} · {dur((now + useLive.getState().clockOffset) / 1000 - run.t0 / 1e6)}
                 </div>
               </div>
-              {isProgramRun(run, program) ? (
-                // the program's own run: it ends with the program (Stop program above)
+              {isSequenceRun(run, sequence) ? (
+                // the sequence's own run: it ends with the sequence (Stop sequence above)
                 <span className="muted" style={{ fontSize: 14, textAlign: 'right' }}>
                   Ends with
                   <br />
-                  the program
+                  the sequence
                 </span>
               ) : (
                 <button

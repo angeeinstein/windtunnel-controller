@@ -9,7 +9,6 @@ have a control on the Tunnel screen too is chosen in Configure (setting "output_
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import math
 from typing import Any
@@ -55,6 +54,10 @@ class Outputs:
         self.store = store
         self.events = events  # callable(kind, data): the screens get "outputs.changed"
         self.values: dict[str, float] = {k: float(v) for k, v in (db.get_setting("outputs", {}) or {}).items()}
+        # Which set() call each value is from: a failed send rolls back only its own values, not
+        # one set meanwhile by another call (an operator's, while a sequence's send hangs).
+        self._version: dict[str, int] = {}
+        self._next_version = 0
         self.roles: dict[str, str] = dict(db.get_setting("output_roles", {}) or {})
         self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
 
@@ -104,9 +107,12 @@ class Outputs:
         return next((x for x in self.entries() if x["key"] == key), None) if key else None
 
     # --- setting ------------------------------------------------------------------------------
-    async def set(self, values: dict[str, float]) -> list[dict]:
+    async def set(self, values: dict[str, float], persist: bool = True, strict: bool = False) -> list[dict]:
         """Sets several outputs at once (a light's hue and saturation from the colour wheel):
-        all are checked first, then each node gets one message. Returns their entries."""
+        all are checked first, then each node gets one message. Returns their entries.
+        persist=False: the values are sent and repeated but not stored (a sequence's ramp, D63,
+        stores only its end, with save()). strict: a node that is offline or a message that cannot
+        be sent is an error ("offline", "send_failed"), not a value kept for later."""
         if not values:
             raise OutputError("invalid_value", "Nothing to set.")
         entries = {e["key"]: e for e in self.entries()}
@@ -125,15 +131,38 @@ class Outputs:
             if lo is not None and hi is not None and not lo <= value <= hi:
                 unit = e["unit"]
                 raise OutputError("out_of_range", f"{e['component']} on {e['node_name']} goes from {lo:g}{unit} to {hi:g}{unit}.")
+            if strict and not e["online"]:
+                raise OutputError("offline", f"The node “{e['node_name']}” is offline: {e['component']} can't be set.")
             checked[key] = value
         # Not in the event log (a slider sends several a second): the node records what it
         # drives in the `<key>_cmd` channels.
+        before = {k: self.values.get(k) for k in checked}
+        self._next_version += 1
+        mine = self._next_version
         self.values.update(checked)
-        self.db.set_setting("outputs", self.values)
-        for did in dict.fromkeys(entries[k]["node"] for k in checked):
-            await self._send(did)
+        self._version.update(dict.fromkeys(checked, mine))
+        try:
+            for did in dict.fromkeys(entries[k]["node"] for k in checked):
+                await self._send(did, strict)
+        except BaseException:
+            # Not sent (strict: the node went away, or the send was cut off): the values before
+            # stay, so the repeater never sends a command that failed later on.
+            for k, v in before.items():
+                if self._version.get(k) != mine:
+                    continue  # set again meanwhile: that newer value stays
+                if v is None:
+                    self.values.pop(k, None)
+                else:
+                    self.values[k] = v
+            raise
+        if persist:
+            self.save()
         self.events("outputs.changed", {"values": checked})
         return [{**entries[k], "value": v} for k, v in checked.items()]
+
+    def save(self) -> None:
+        """Store the values set here (they are sent again after a restart)."""
+        self.db.set_setting("outputs", self.values)
 
     def set_dashboard(self, key: str, on: bool) -> None:
         """Whether the output has a control on the Tunnel screen (beside the value cards). Kept
@@ -188,16 +217,21 @@ class Outputs:
         return moved
 
     # --- to the nodes -------------------------------------------------------------------------
-    async def _send(self, device_id: str) -> None:
+    async def _send(self, device_id: str, strict: bool = False) -> None:
         """Every value set here for one node's outputs as it is configured now, in one `set`
         message (the node's lease starts over)."""
         if device_id not in self.hub.sessions:
+            if strict:
+                raise OutputError("offline", "The node is offline.")
             return
         mine = {e["key"]: f"{e['component']}.{e['channel']}" for e in self.entries() if e["node"] == device_id}
         v = {name: self.values[key] for key, name in mine.items() if key in self.values}
         if v:
-            with contextlib.suppress(NodeError, OSError, RuntimeError):
+            try:
                 await self.hub.set_outputs(device_id, v)
+            except (NodeError, OSError, RuntimeError) as e:
+                if strict:
+                    raise OutputError("send_failed", f"The value could not be sent to the node: {e}") from e
 
     def _repeat_s(self, device_id: str) -> float:
         """How often a node's values are repeated: every 0.5 s (half the default lease of 1 s),

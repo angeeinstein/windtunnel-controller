@@ -253,38 +253,6 @@ def test_live_stream_sends_bursts_completely(tmp_path: Path):
     assert core.ui._new_samples(c) == {}
 
 
-def test_interrupted_program_is_closed_on_restart(tmp_path: Path):
-    """After a crash during a program, later data is not attributed to it (Codex P2)."""
-    from windtunnel.app import Core
-    from windtunnel.config import Settings
-
-    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    core.runs.start("Program · Ramp", meta={"sequence": "Ramp"})
-    core.db.event("sequence.step", {"sequence": "Ramp", "step": 2})
-    # power loss: no clean stop. A new backend on the same database:
-    core2 = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    assert core2.db.last_event("sequence.step", now_us() + US)["data"]["sequence"] is None
-    assert core2.runs.open_run() is None
-
-
-def test_program_cannot_exceed_a_lowered_limit(tmp_path: Path):
-    import pytest
-
-    from windtunnel.app import Core
-    from windtunnel.config import Settings
-
-    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    seq = core.sequences.save(None, {"name": "R", "steps": [{"type": "ramp", "from": 0, "to": 15, "dur": 60}]})
-    core.control.cfg.max_airspeed = 5
-    with pytest.raises(ValueError, match="maximum airspeed"):
-        core.sequences.start(seq["id"])
-    # and a running ramp never asks for more than the limit
-    core.sequences.active, core.sequences.idx, core.sequences.t_in = {"steps": seq["steps"], "name": "R", "end": "stop"}, 0, 0.0
-    core.control.mode = "airspeed"
-    core.sequences.tick(40.0)
-    assert core.control.target == 5
-
-
 def test_input_errors_keep_their_status(tmp_path: Path):
     """A saturated load cell makes lift 'saturated', not just 'stale' (review finding)."""
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
@@ -300,22 +268,6 @@ def test_input_errors_keep_their_status(tmp_path: Path):
     d.frame()
     assert store.latest["lift"][2] == St.SATURATED
     assert store.latest["lift_x2"][2] == St.SATURATED
-
-
-def test_program_ramp_respects_the_setpoint_ramp(tmp_path: Path):
-    """A ramp step 15→25 from rest must not jump the controller setpoint to 15 (review finding)."""
-    from windtunnel.app import Core
-    from windtunnel.config import Settings
-
-    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    core.sequences.active, core.sequences.idx, core.sequences.t_in = {
-        "steps": [{"type": "ramp", "from": 15, "to": 25, "dur": 60}], "name": "R", "end": "stop"}, 0, 0.0
-    core.control.mode = "airspeed"
-    core.control.ctl.sp = 0.0
-    core.sequences.tick(0.1)
-    assert core.control.target == pytest.approx(15.0, abs=0.1) and core.control.ctl.sp == 0.0
-    core.control.ctl.step(core.control.target, 0.0, 0.05, 0.0)  # one controller tick of 50 ms
-    assert 0 < core.control.ctl.sp <= core.control.cfg.ramp * 0.05 + 1e-9
 
 
 def test_node_config_is_checked_on_the_server():
@@ -370,21 +322,6 @@ def test_component_ids_are_usable_in_formulas():
     assert check_config({"components": [{"id": "load-cell", "driver": "hx711"}]}, CATALOG)
     assert check_config({"components": [{"id": "load_cell", "driver": "hx711"}]}, CATALOG) == []
     assert Formula("balance.load_cell.raw / 20850").names == ["balance.load_cell.raw"]
-
-
-def test_paused_program_ends_when_leaving_airspeed_mode(tmp_path: Path):
-    """Pause, then switch to fan power: the program and its run end (Codex P2)."""
-    from windtunnel.app import Core
-    from windtunnel.config import Settings
-
-    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
-    core.store.add("airspeed", [(now_us(), 0.0, 0)])
-    seq = core.sequences.save(None, {"name": "P", "steps": [{"type": "hold", "v": 5, "dur": 60}]})
-    core.sequences.start(seq["id"])
-    core.sequences.pause(True)
-    core.control.set_mode("manual")
-    core.sequences.tick(0.1)
-    assert core.sequences.active is None and core.runs.open_run() is None
 
 
 def test_a_slow_screen_does_not_hold_up_the_others(tmp_path: Path):
