@@ -127,6 +127,8 @@ export function SeqEditor({ id }: { id: number }) {
         setCheckErr('');
         setStale(false);
         setBlockWait(false);
+        // Run reads it right after this answer, before the next render
+        resRef.current = r;
         setRes(r);
         if (fromBlocks) {
           setCode(r.code);
