@@ -80,7 +80,8 @@ class SequenceRunner:
         self._reset()
         store.subscribe(self._on_samples)
         control.on_stop.append(self._on_stop)
-        outputs.hub.on_session.append(self._on_node)
+        outputs.hub.on_session.append(lambda did: self._on_node(did, "connected again: its motor was stopped"))
+        outputs.hub.on_offline.append(lambda did: self._on_node(did, "went offline: its failsafe stops its motor"))
         self._recover()
 
     def _reset(self) -> None:
@@ -356,15 +357,16 @@ class SequenceRunner:
         if self.active and self.task is task:  # never left active by a task that did not end
             self._close("stopped", message, self._line())
 
-    def _on_node(self, device_id: str) -> None:
-        """A node connected again (a dropped link, a reboot): its motors were set to 0 % (D64). A
-        sequence that set one of them can't go on as if it ran: it fails."""
+    def _on_node(self, device_id: str, what: str) -> None:
+        """A node went offline (its failsafe stops its motors) or connected again (its motors were
+        set to 0 %, D64). A sequence that set one of them can't go on as if it ran, nor record
+        results with that throttle: it fails at once."""
         if not self.active or self._ending or self._end_req:
             return
         hit = next((o for o in self.outs.values() if o.kind == "motor" and o.node == device_id
                     and o.name in self.set_values), None)
         if hit:
-            self._end_req = ("failed", f"The node “{hit.node_name}” connected again: its motor was stopped.",
+            self._end_req = ("failed", f"The node “{hit.node_name}” {what}.",
                              self._line())
 
     def _on_stop(self, reason: str) -> None:

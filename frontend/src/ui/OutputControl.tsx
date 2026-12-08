@@ -9,7 +9,7 @@ import type { OutputInfo } from '../api/models';
 import { fmt } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { controlsOf, type Control, type LightInfo, useOutputs } from '../lib/outputs';
-import { useLive } from '../store/live';
+import { stopsSoFar, useLive } from '../store/live';
 import { keypad } from './dialogs';
 import { Modal } from './Modal';
 import { openOverlay, toast } from './overlay-store';
@@ -119,7 +119,13 @@ function useDragged<T>(server: T | null, fallback: T, sendFn: (v: T) => Promise<
     trailing.current = null;
     const wait = atOnce ? 0 : 150 - (performance.now() - lastSent.current);
     const id = ++latest.current; // from now on, answers to earlier positions are ignored
+    const stops = stopsSoFar();
     const go = () => {
+      if (stopsSoFar() !== stops) {
+        // STOP was pressed on this page since it was dragged: never after it (a motor stays stopped)
+        setLocal(null);
+        return;
+      }
       lastSent.current = performance.now();
       trailing.current = null;
       void sendFn(v).then((ok) => {

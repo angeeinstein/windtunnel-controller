@@ -176,9 +176,10 @@ and each `capture` become events in the run.
 * At every other end (finished, failed, a `stop "…"` line, STOP or Stop) the fan turns off; then
   `at end`. Other outputs keep their last value unless `at end` sets them.
 * At every end, a takeover too, every **motor** (D64) goes to 0 %, before `at end` (which can't set
-  motors). When the node of a motor the sequence has set connects again (a dropped link, a reboot),
-  the motor was stopped there: the sequence fails (“The node “…” connected again: its motor was
-  stopped.”).
+  motors). When the node of a motor the sequence has set goes offline (its failsafe stops the
+  motor) or connects again (a dropped link, a reboot: the motor was set to 0 %), the sequence fails
+  at once, so no results are recorded with a throttle the motor no longer has (“The node “…” went
+  offline: its failsafe stops its motor.” / “… connected again: its motor was stopped.”).
 * **Pause** freezes the program: no line starts, no condition is tested, waits stop counting, ramps
   hold where they are; the tunnel keeps its state, and STOP, Stop and a takeover still end it. A
   pause during a capture discards it: it starts again when the sequence goes on, so its times and

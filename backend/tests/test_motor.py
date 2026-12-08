@@ -473,23 +473,24 @@ async def test_nothing_is_repeated_for_a_motor_to_a_node_on_another_setup(tmp_pa
     assert sent[-1]["v"]["prop.angle"] == 72.0
 
 
+@pytest.mark.parametrize("how", ["connected again: its motor was stopped", "went offline: its failsafe stops its motor"])
 @pytest.mark.parametrize("code", ["set airspeed to 6\nset prop to 20\nset prop to 80 over 10 s\nwait 1 s",
                                   'set airspeed to 6\nset prop to 50\nwait 2 s\ncapture 3 s as "t"\nwait 1 s'])
-async def test_a_sequence_fails_when_its_motor_node_connects_again(tmp_path, code):
+async def test_a_sequence_fails_when_its_motor_node_drops_or_connects_again(tmp_path, code, how):
     t = Tunnel(tmp_path)
     add_prop_node(t)
     await t.core.outputs.set_motor(K, True, 100)
     after: list = []
 
-    def reconnect():
-        for fn in t.core.hub.on_session:
+    def event():
+        for fn in t.core.hub.on_session if how.startswith("connected") else t.core.hub.on_offline:
             fn("wt-prop")
 
-    t.timed += [[3, reconnect], [3.5, lambda: after.append(entry(t)["value"])]]
+    t.timed += [[3, event], [3.5, lambda: after.append(entry(t)["value"])]]
     end = await t.run(code)
-    assert (end["outcome"], end["message"]) == ("failed", "The node “Prop node” connected again: its motor was stopped.")
+    assert (end["outcome"], end["message"]) == ("failed", f"The node “Prop node” {how}.")
     assert after == [] or after == [0.0]
-    assert entry(t)["value"] == 0.0 and t.core.db.query("SELECT COUNT(*) FROM results")[0][0] == 0
+    assert entry(t)["value"] == 0.0 and t.core.db.query("SELECT COUNT(*) FROM results")[0][0] == 0  # no row with that throttle
 
 
 async def test_another_node_set_up_or_forgotten_leaves_a_running_motor_alone(tmp_path):
@@ -503,3 +504,33 @@ async def test_another_node_set_up_or_forgotten_leaves_a_running_motor_alone(tmp
     assert o.prune() == {} and entry(t)["value"] == 50.0 and o.values[K] == 90.0
     o.values[K] = 150.0  # above its highest throttle (60 % = 108°): brought inside, in degrees
     assert o.prune() == {K: 108.0} and entry(t)["value"] == 60.0
+
+
+async def test_the_hub_tells_when_a_node_goes_offline(tmp_path):
+    """The real connection handler: when a node's link drops, on_offline hears it (a sequence that
+    set its motor then fails, see above)."""
+    from types import SimpleNamespace
+
+    from starlette.websockets import WebSocketDisconnect
+
+    t = Tunnel(tmp_path)
+    hub = t.core.hub
+    gone: list = []
+    hub.on_offline.append(lambda did: gone.append((did, did in hub.sessions)))
+    did = "wt-0123456789ab"
+    inbox = [json.dumps({"t": "hello", "device_id": did, "token": hub.token, "fw": {"version": "1"}, "hw": {},
+                         "catalog_hash": "h-sim", "config_hash": ""})]
+    registered: list = []
+
+    async def receive_text():
+        if inbox:
+            return inbox.pop(0)
+        registered.append(did in hub.sessions)
+        raise WebSocketDisconnect(1000)
+
+    async def nothing(*a, **k):
+        pass
+
+    await hub.handle(SimpleNamespace(accept=nothing, close=nothing, send_text=nothing, receive_text=receive_text,
+                                     client=None))
+    assert registered == [True] and gone == [(did, False)]

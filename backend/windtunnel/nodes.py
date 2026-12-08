@@ -261,6 +261,7 @@ class NodeHub:
         self.pending_nodes: dict[str, dict] = {}  # not adopted yet: device_id → hello summary
         self.catalog_cache: dict[str, list] = {r["hash"]: json.loads(r["data"]) for r in db.query("SELECT * FROM catalogs")}
         self.on_session: list[Callable[[str], None]] = []  # called when a node connects, before it gets anything
+        self.on_offline: list[Callable[[str], None]] = []  # called when a node's connection is gone
 
     # --- registry -----------------------------------------------------------------
     def node_rows(self) -> dict[str, dict]:
@@ -368,6 +369,8 @@ class NodeHub:
                 else:  # a new node is listed only while it is connected
                     self.pending_nodes.pop(did, None)
                 self.db.event("node.offline", {"device_id": did})
+                for fn in self.on_offline:
+                    fn(did)
                 self.events("node.offline", {"device_id": did})
 
     async def _serve(self, sess: Session) -> None:
