@@ -808,6 +808,25 @@ async def test_nothing_goes_on_while_paused(tmp_path):
     assert seen["status"]["state"] == "paused" and seen["marks"] == seen["later"] < 30  # no line ran while paused
 
 
+async def test_slow_node_sends_do_not_stretch_a_ramp(tmp_path):
+    """Each send to the node takes 0.4 s: a 2 s ramp of the AoA still takes about 2 s of tunnel
+    time (the sends count as program time), not 2 s plus every send."""
+    t = Tunnel(tmp_path, role=True)
+    session = t.core.hub.sessions["wt-aoa"]
+    fast = session.send
+
+    async def slow(msg):
+        await t.sleep(0.4)
+        await fast(msg)
+
+    session.send = slow
+    t0 = t.clock
+    end = await t.run("set aoa to 0\nset aoa to 10 over 2 s")
+    assert end["outcome"] == "finished"
+    took = t.clock - t0
+    assert took < 4.0, took  # before: about 2 s of ticks plus 0.4 s for each of the many sends
+
+
 async def test_a_pause_at_a_ramps_start_applies_nothing(tmp_path):
     """Paused during the ramp's first step: the fan is not started (nor switched to airspeed
     control) until the sequence goes on."""

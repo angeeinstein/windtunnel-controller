@@ -82,6 +82,7 @@ class SequenceRunner:
         self.paused = False
         self.skip = False
         self.elapsed = 0.0
+        self._mark = 0.0  # when program time was last counted (see _tick)
         self.cur: dict | None = None  # the statement running now
         self.loops: list[dict] = []
         self.doing = ""
@@ -273,7 +274,7 @@ class SequenceRunner:
             raise SequenceError("cannot_start", _problem_text(errors[0]))
         loop = asyncio.get_running_loop()
         self._reset()
-        self._t_start = self.now()
+        self._t_start = self._mark = self.now()
         prog = res["program"]
         for s in [*L.walk(prog["body"]), *L.walk(prog["at_end"])]:
             if s["t"] == "set":
@@ -399,10 +400,12 @@ class SequenceRunner:
             raise _End("stopped", "The fan power was changed by hand.", line, takeover=True)
 
     async def _tick(self) -> float:
-        """One step of 0.1 s; the program time that passed (none while paused)."""
-        t0 = self.now()
+        """One step of 0.1 s; the program time that passed since the last step or the start of
+        the line (none while paused). It includes the time a node took to take a value, so a ramp
+        keeps its rate and a limit its length however long the sends take."""
         await self.sleep(L.TICK_S)
-        dt = max(0.0, self.now() - t0)
+        now = self.now()
+        dt, self._mark = max(0.0, now - self._mark), now
         self._check()
         if self.paused:
             return 0.0
@@ -410,6 +413,10 @@ class SequenceRunner:
         return dt
 
     def _at(self, s: dict) -> None:
+        now = self.now()  # the time since the last step belongs to the line before
+        if not self.paused:
+            self.elapsed += max(0.0, now - self._mark)
+        self._mark = now
         self.cur = s
         if s["line"] != self._step_line and self.active:  # the export's Sequence and Step columns
             self._step_line = s["line"]
