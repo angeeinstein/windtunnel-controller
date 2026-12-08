@@ -557,3 +557,23 @@ async def test_no_motor_runs_while_still_air_is_measured(tmp_path):
     with pytest.raises(HTTPException) as err2:
         _require_still(t.core)
     assert "Set the motors to 0 % first" in str(err2.value.detail)
+
+
+async def test_a_setup_taken_again_clears_an_earlier_rejection(tmp_path):
+    """The node rejected a setup and kept its old one; sending the old one again succeeds without a
+    config.applied event (nothing changed on the node): the motor may run again."""
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    hub = t.core.hub
+    hub.catalog_cache["h-sim"] = CATALOG
+    hub.sessions["wt-prop"].config_error = "pin 26 is in use"
+    assert entry(t)["failsafe_ok"] is False
+
+    async def command(did, cmd, args):
+        return {"ok": True}
+
+    hub.command = command
+    await hub.set_config("wt-prop", hub.node_rows()["wt-prop"]["config"])
+    assert entry(t)["failsafe_ok"] is True and (await o.set({K: 20.0}))[0]["value"] == 20.0

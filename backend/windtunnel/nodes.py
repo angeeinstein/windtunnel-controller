@@ -722,7 +722,10 @@ class NodeHub:
         online = device_id in self.sessions
         if online:
             await self.command(device_id, "config.set", {"config": cfg})
+            # it runs this setup now; an earlier rejection no longer holds (the node reports nothing
+            # when the setup it keeps is sent again unchanged)
             self.sessions[device_id].running_hash = config_hash(cfg)
+            self.sessions[device_id].config_error = None
         self.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id=?",
                         (json.dumps(cfg), config_hash(cfg), device_id))
         self._set_draft(device_id, None)  # sent: the configuration replaces the template's draft
