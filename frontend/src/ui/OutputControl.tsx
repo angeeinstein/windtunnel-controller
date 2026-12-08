@@ -7,6 +7,7 @@ import { useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { OutputInfo } from '../api/models';
 import { fmt } from '../lib/format';
+import { Icon } from '../lib/icons';
 import { controlsOf, type Control, type LightInfo, useOutputs } from '../lib/outputs';
 import { useLive } from '../store/live';
 import { keypad } from './dialogs';
@@ -61,6 +62,7 @@ function SingleControl({ o }: { o: OutputInfo }) {
     );
   }
   if (o.kind === 'level') return <LevelControl o={o} now={now} />;
+  if (o.kind === 'motor') return <MotorControl o={o} now={now} />;
   const lo = o.min ?? undefined;
   const hi = o.max ?? undefined;
   return (
@@ -147,6 +149,63 @@ function LevelControl({ o, now, track }: { o: OutputInfo; now: number | null; tr
       />
       <span className="num">{fmt(shown, 0)} %</span>
       {!o.online ? <span className="muted">node offline</span> : null}
+    </div>
+  );
+}
+
+/** A motor: the servo signal to a motor controller (ESC), as throttle in % up to the highest
+    throttle set for it (Nodes → Configure). It runs above 0 % only while its failsafe brings it
+    to 0 % (the server refuses more otherwise); 0 % and Stop always work. */
+function MotorControl({ o, now }: { o: OutputInfo; now: number | null }) {
+  const max = o.motor?.max ?? o.max ?? 100;
+  const ok = o.failsafe_ok !== false;
+  const top = ok ? max : 0;
+  const [shown, move] = useDragged<number>(o.value, now ?? 0, (v) => send(o, v), (a, b) => a === b);
+  const off = !o.online;
+  return (
+    <div className="outctl level motor" onClick={(e) => e.stopPropagation()}>
+      <span className="pill acc" title="A servo output that drives a motor controller (ESC), set as throttle">
+        Motor (ESC)
+      </span>
+      {ok ? null : (
+        <span className="pill warn" title="Its failsafe does not bring it to 0 % throttle. Set that in Nodes → Configure.">
+          failsafe not 0 %: can't run
+        </span>
+      )}
+      <input
+        type="range"
+        min={0}
+        max={top || 1}
+        step={1}
+        value={Math.min(shown, top)}
+        disabled={off || !ok}
+        aria-label={`${o.component} throttle`}
+        onChange={(e) => move(Number(e.target.value))}
+      />
+      <button
+        className="btn sm num"
+        disabled={off}
+        title="Type the throttle"
+        onClick={() =>
+          keypad({
+            title: `${o.component}: throttle`,
+            unit: '%',
+            value: shown,
+            min: 0,
+            max: top,
+            dig: 0,
+            hint: ok ? `From 0 to ${fmt(max, 0)} % (its highest throttle).` : 'Only 0 %: its failsafe does not bring it to 0 % yet.',
+            onOk: (v) => void send(o, v),
+          })
+        }
+      >
+        {fmt(shown, 0)} %
+      </button>
+      <button className="btn sm" disabled={off || shown === 0} onClick={() => void send(o, 0)}>
+        <Icon name="stop" />
+        Stop
+      </button>
+      {off ? <span className="muted">node offline</span> : now !== null && Math.abs(now - shown) >= 1 ? <span className="muted">now {fmt(now, 0)} %</span> : null}
     </div>
   );
 }

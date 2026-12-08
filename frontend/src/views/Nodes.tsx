@@ -15,7 +15,19 @@ import { OutputControl } from '../ui/OutputControl';
 import { LIGHT_PARTS, controlsOf, useOutputs } from '../lib/outputs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
-import { FailsafeEdit, failsafeOf, failsafeProblem, failsafeText, hasOutputs, openAddComponent } from './NodeParts';
+import {
+  FailsafeEdit,
+  failsafeOf,
+  failsafeProblem,
+  failsafeText,
+  hasOutputs,
+  MOTOR_MAX_MS,
+  MotorFailsafe,
+  motorFailsafe,
+  motorFailsafeProblem,
+  motorMapping,
+  openAddComponent,
+} from './NodeParts';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 type PinRole = 'input' | 'output' | 'io' | 'analog';
@@ -532,11 +544,31 @@ function ConfigDialog({
   const [initial] = useState<EditComp[]>(() => (draft ? draft.components : n.components).map(editComp));
   const [comps, setComps] = useState<EditComp[]>(initial);
   // Which outputs get a control on the Tunnel screen (kept on the server, not on the node).
-  const { outputs } = useOutputs();
+  const { outputs, roles } = useOutputs();
   const [dash, setDash] = useState<Record<string, boolean>>({});
   const outKey = (c: EditComp, ch: string) => `${n.alias}.${c.id}.${ch}`;
   const onDash = (key: string) => dash[key] ?? outputs?.find((o) => o.key === key)?.dashboard ?? false;
   const dashChanged = Object.entries(dash).filter(([k, v]) => v !== (outputs?.find((o) => o.key === k)?.dashboard ?? false));
+  // Servo outputs used as a motor (ESC), kept on the server too: on, and the highest throttle.
+  const [motors, setMotors] = useState<Record<string, { on: boolean; max: number }>>({});
+  const motorOf = (key: string) => {
+    const o = outputs?.find((x) => x.key === key);
+    return motors[key] ?? { on: !!o?.motor, max: o?.motor?.max ?? 100 };
+  };
+  const motorChanged = Object.entries(motors).filter(([k, m]) => {
+    const o = outputs?.find((x) => x.key === k);
+    return m.on !== !!o?.motor || (m.on && m.max !== (o?.motor?.max ?? 100));
+  });
+  /** The servo output of a servo component (its one output channel), or null. */
+  const servoKey = (c: EditComp) => {
+    if (c.driver !== 'servo_pwm') return null;
+    const ch = cat(c.driver)?.channels.find((x) => x.dir === 'out');
+    return ch ? outKey(c, ch.name) : null;
+  };
+  const isMotor = (c: EditComp) => {
+    const k = servoKey(c);
+    return !!k && motorOf(k).on;
+  };
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   // A component just added: shown and marked, as it lands at the end of the list.
@@ -582,6 +614,7 @@ function ConfigDialog({
           body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } },
         });
         for (const [key, on] of dashChanged) await api.put('/api/outputs/{key}/dashboard', { path: { key }, body: { on } });
+        for (const [key, m] of motorChanged) await api.put('/api/outputs/{key}/motor', { path: { key }, body: { on: m.on, max: m.max } });
         close();
         onDone();
         toast(r.applied ? `${name}: configuration checked and applied` : `${name} is offline: the configuration is saved and goes to the node when it connects`);
@@ -598,7 +631,9 @@ function ConfigDialog({
       const out: Record<string, unknown> = { id: c.id, driver: c.driver, pins: c.pins, params: c.params };
       if (Object.keys(c.uses).length) out.uses = c.uses;
       // Every output says what it does without commands, even when it is the node's default.
-      if (hasOutputs(cat(c.driver))) out.failsafe = failsafeOf(c);
+      // a motor stops at 0 % throttle, the servo's lowest angle
+      if (isMotor(c)) out.failsafe = motorFailsafe(c, cat(c.driver));
+      else if (hasOutputs(cat(c.driver))) out.failsafe = failsafeOf(c);
       return out;
     });
 
@@ -639,11 +674,14 @@ function ConfigDialog({
   const problems = drivers ? configProblems(comps, cat, n.pins, chip) : new Map<string, string>();
   if (drivers)
     comps.forEach((c, i) => {
-      const bad = hasOutputs(cat(c.driver)) ? failsafeProblem(c, cat(c.driver)) : null;
+      const bad = isMotor(c) ? motorFailsafeProblem(c) : hasOutputs(cat(c.driver)) ? failsafeProblem(c, cat(c.driver)) : null;
       if (bad) problems.set(`${i}.failsafe`, bad);
+      const k = servoKey(c);
+      const m = k ? motorOf(k) : null;
+      if (m?.on && !(m.max >= 1 && m.max <= 100)) problems.set(`${i}.motor`, 'The highest throttle must be between 1 and 100 %.');
     });
   const dismiss = useDismiss(close);
-  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || dashChanged.length > 0;
+  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || dashChanged.length > 0 || motorChanged.length > 0;
   const unsaved = `Discard your changes to ${n.name}? They have not been sent to the node.`;
   return (
     <Modal
@@ -814,7 +852,9 @@ function ConfigDialog({
                               onChange={(e) => setDash((d) => ({ ...d, ...Object.fromEntries(keys.map((k) => [k, e.target.checked])) }))}
                             />{' '}
                             Show on the Tunnel screen{several ? ` (${ch.name})` : ''}:{' '}
-                            {c.driver === 'gpio_out'
+                            {isMotor(c)
+                              ? 'its throttle'
+                              : c.driver === 'gpio_out'
                               ? 'a switch'
                               : c.driver === 'pwm_out'
                                 ? 'a slider'
@@ -825,7 +865,23 @@ function ConfigDialog({
                           </label>
                         );
                       })}
-                    {hasOutputs(desc) ? (
+                    {servoKey(c) ? (
+                      <MotorEdit
+                        id={c.id}
+                        aoa={roles.aoa === servoKey(c)}
+                        m={motorOf(servoKey(c)!)}
+                        mapping={motorMapping(c.params, desc)}
+                        problem={problems.get(`${i}.motor`)}
+                        onChange={(m) => {
+                          setMotors((ms) => ({ ...ms, [servoKey(c)!]: m }));
+                          // a motor must stop within 1 s
+                          if (m.on && failsafeOf(c).timeout_ms > MOTOR_MAX_MS) upd(i, (x) => ({ ...x, failsafe: { ...failsafeOf(x), timeout_ms: MOTOR_MAX_MS } }));
+                        }}
+                      />
+                    ) : null}
+                    {isMotor(c) ? (
+                      <MotorFailsafe c={c} onChange={(f) => upd(i, (x) => ({ ...x, failsafe: { ...f } }))} />
+                    ) : hasOutputs(desc) ? (
                       <FailsafeEdit
                         c={c}
                         desc={desc}
@@ -853,6 +909,60 @@ function ConfigDialog({
         {err && drivers ? <div className="note warn">{err}</div> : null}
       </div>
     </Modal>
+  );
+}
+
+/** "Use as motor (ESC)" for a servo output: the same servo signal, read as throttle in %. */
+function MotorEdit({ id, m, aoa, mapping, problem, onChange }: {
+  id: string;
+  /** it moves the angle of attack: it can't be a motor */
+  aoa: boolean;
+  m: { on: boolean; max: number };
+  mapping: string;
+  problem?: string;
+  onChange: (m: { on: boolean; max: number }) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <div className="fsedit">
+      <label className="fs-title" style={{ cursor: 'pointer' }}>
+        <input type="checkbox" checked={m.on} disabled={aoa && !m.on} onChange={(e) => onChange({ ...m, on: e.target.checked })} />
+        <b>Use as motor (ESC)</b>
+      </label>
+      {aoa && !m.on ? <span className="hint muted">This servo moves the angle of attack. To use it as a motor, choose another output for the angle on the Tunnel screen first.</span> : null}
+      <p className="hint muted" style={{ margin: 0 }}>
+        The same servo signal, set as throttle: {mapping}. Motor controllers (ESCs) usually expect 1000 to 2000 µs: set min µs and max µs to that.
+      </p>
+      {m.on ? (
+        <div className="fs-row">
+          <div className={`field ${problem ? 'bad' : ''}`}>
+            <label className="label" htmlFor={`motor-max-${id}`}>
+              Highest throttle
+            </label>
+            <span className="fs-unit">
+              <input
+                id={`motor-max-${id}`}
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={100}
+                step={1}
+                aria-invalid={!!problem}
+                value={text ?? String(m.max)}
+                onChange={(e) => {
+                  setText(e.target.value);
+                  const v = parseFloat(e.target.value);
+                  if (Number.isFinite(v)) onChange({ ...m, max: v });
+                }}
+                onBlur={() => setText(null)}
+              />
+              <span>%</span>
+            </span>
+            {problem ? <span className="hint err-text">{problem}</span> : <span className="hint muted">The screens and sequences can't set more.</span>}
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

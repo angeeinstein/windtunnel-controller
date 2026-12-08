@@ -224,6 +224,78 @@ export function FailsafeEdit({
   );
 }
 
+// ---------------------------------------------------------------- a servo used as a motor
+/** A motor must stop soon when the commands stop: its wait is at most this. */
+export const MOTOR_MAX_MS = 1000;
+
+/** The failsafe of a servo output used as a motor (ESC): fixed to 0 % throttle (the servo's
+    lowest angle, which the configuration sends); only the wait can be chosen, up to 1 s. */
+export function MotorFailsafe({ c, onChange }: { c: { id: string; failsafe?: Record<string, unknown> }; onChange: (f: Failsafe) => void }) {
+  const f = failsafeOf(c);
+  const [waitText, setWaitText] = useState<string | null>(null);
+  const bad = !Number.isFinite(f.timeout_ms) || f.timeout_ms < MIN_MS || f.timeout_ms > MOTOR_MAX_MS;
+  const id = `fs-wait-${c.id}`;
+  return (
+    <div className="fsedit">
+      <div className="fs-title">
+        <Icon name="shield" />
+        <b>If no command arrives</b>
+      </div>
+      <p className="hint muted" style={{ margin: 0 }}>
+        A motor stops on its own when the tunnel computer cannot be reached, for example when the Wi-Fi drops. It runs again with the next command.
+      </p>
+      <div className="fs-row">
+        <div className={`field ${bad ? 'bad' : ''}`}>
+          <label className="label" htmlFor={id}>
+            After
+          </label>
+          <span className="fs-unit">
+            <input
+              id={id}
+              aria-invalid={bad}
+              type="number"
+              inputMode="decimal"
+              min={MIN_MS / 1000}
+              max={MOTOR_MAX_MS / 1000}
+              step={0.1}
+              value={waitText ?? String(f.timeout_ms / 1000)}
+              onChange={(e) => {
+                setWaitText(e.target.value);
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v)) onChange({ ...f, timeout_ms: Math.round(v * 1000) });
+              }}
+              onBlur={() => setWaitText(null)}
+            />
+            <span>s</span>
+          </span>
+        </div>
+        <div className="field">
+          <span className="label">The motor</span>
+          <span style={{ minHeight: 44, display: 'flex', alignItems: 'center', fontWeight: 600 }}>goes to 0 % throttle (it stops)</span>
+        </div>
+      </div>
+      {bad ? <span className="hint err-text">A motor must stop within {secs(MIN_MS)} to 1 s.</span> : null}
+    </div>
+  );
+}
+
+/** A motor's failsafe problem, or null. */
+export const motorFailsafeProblem = (c: { failsafe?: Record<string, unknown> }): string | null => {
+  const t = failsafeOf(c).timeout_ms;
+  return !Number.isFinite(t) || t < MIN_MS || t > MOTOR_MAX_MS ? `A motor must stop within ${secs(MIN_MS)} to 1 s.` : null;
+};
+
+/** The failsafe a motor sends: 0 % throttle, the servo's lowest angle. */
+export function motorFailsafe(c: { params: Record<string, unknown>; failsafe?: Record<string, unknown> }, desc: DriverDesc | undefined): Failsafe {
+  return { timeout_ms: failsafeOf(c).timeout_ms, action: 'value', value: paramNum(c.params, desc, 'min_deg') ?? 0 };
+}
+
+/** "0 % = −45° (1000 µs) … 100 % = 45° (2000 µs)": how the throttle maps on the servo signal. */
+export function motorMapping(params: Record<string, unknown>, desc: DriverDesc | undefined): string {
+  const n = (k: string) => paramNum(params, desc, k);
+  return `0 % = ${fmt(n('min_deg') ?? 0, 0)}° (${n('min_us') ?? '?'} µs) … 100 % = ${fmt(n('max_deg') ?? 0, 0)}° (${n('max_us') ?? '?'} µs)`;
+}
+
 // ---------------------------------------------------------------- add a component
 /** A name for a new component: the driver's short name, numbered when taken. */
 function suggestName(driver: string, taken: string[]): string {
