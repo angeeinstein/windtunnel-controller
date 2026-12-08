@@ -666,7 +666,11 @@ class SequenceRunner:
         t, sent = 0.0, -math.inf
         assert frm is not None
         while t < d - 1e-9:
-            t += await self._tick()
+            dt = await self._tick()
+            if self.paused:  # nothing is applied while paused, not even the ramp's first value
+                await self._gate()
+                continue
+            t += dt
             v = frm + (to - frm) * min(1.0, t / d)
             if o.node and t - sent < RAMP_SEND_S and t < d - 1e-9:
                 continue

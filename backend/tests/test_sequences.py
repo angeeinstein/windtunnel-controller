@@ -808,6 +808,18 @@ async def test_nothing_goes_on_while_paused(tmp_path):
     assert seen["status"]["state"] == "paused" and seen["marks"] == seen["later"] < 30  # no line ran while paused
 
 
+async def test_a_pause_at_a_ramps_start_applies_nothing(tmp_path):
+    """Paused during the ramp's first step: the fan is not started (nor switched to airspeed
+    control) until the sequence goes on."""
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    seen: dict = {}
+    t.timed += [[0, lambda: r.pause(True)], [20, lambda: seen.update(mode=t.control.mode)], [25, lambda: r.pause(False)]]
+    end = await t.run("set airspeed to 6 over 3 s")
+    assert end["outcome"] == "finished"
+    assert seen["mode"] == "stopped"
+
+
 async def test_a_stopped_aoa_ramp_stores_the_aoa_where_the_servo_is(tmp_path):
     t = Tunnel(tmp_path, role=True)
     t.timed.append([5, lambda: t.control.stop("user")])
