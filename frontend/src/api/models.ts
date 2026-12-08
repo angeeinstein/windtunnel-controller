@@ -142,6 +142,8 @@ export interface OutputInfo {
   /** a motor's failsafe brings it to 0 % (and the node does not slow it down): only then can it
       be run above 0 % */
   failsafe_ok?: boolean | null;
+  /** why a motor can't run (its failsafe, its rate limit, its node offline or not running its setup), in plain words */
+  failsafe_note?: string | null;
   /** how fast the node lets it move by itself, per s (a servo's rate limit; a motor's in %/s), or null */
   rate?: number | null;
 }
