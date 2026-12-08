@@ -111,12 +111,14 @@ export function SeqEditor({ id }: { id: number }) {
   const pushHist = (c: string) => setHist((h) => histWith(h, c));
   /** Checks code, or a changed tree. Only the newest request's answer counts: typing or another
       edit meanwhile makes an older one void. */
+  const failed = useRef<{ body: { code: string } | { program: Program }; fromBlocks: boolean } | null>(null);
   const check = (body: { code: string } | { program: Program }, fromBlocks: boolean) => {
     const n = ++reqN.current;
     if (!fromBlocks) setStale(true);
     const answer = checkSequence(body).then(
       (r) => {
         if (n !== reqN.current) return;
+        failed.current = null;
         setCheckErr('');
         setStale(false);
         setRes(r);
@@ -128,6 +130,8 @@ export function SeqEditor({ id }: { id: number }) {
       },
       (e: unknown) => {
         if (n !== reqN.current) return;
+        // kept to be sent again as it was: a block edit lives only in the tree sent
+        failed.current = { body, fromBlocks };
         setCheckErr(errorMessage(e));
         setStale(true);
       },
@@ -209,6 +213,10 @@ export function SeqEditor({ id }: { id: number }) {
     try {
       if (typed.current !== null) checkTyped();
       await lastCheck.current;
+      if (failed.current) {
+        toast('The check did not answer: tap Check again first.', 'err');
+        return;
+      }
       if (!(await flush())) return;
       const r = resRef.current;
       if (!r || r.problems.some((p) => p.severity === 'error')) {
@@ -254,8 +262,9 @@ export function SeqEditor({ id }: { id: number }) {
   const onCode = (c: string) => {
     setCode(c);
     queueSave(c);
-    // an answer still on its way is for older code now
+    // an answer still on its way, or a failed check waiting to be sent again, is for older code now
     reqN.current++;
+    failed.current = null;
     setStale(true);
     typed.current = c;
     window.clearTimeout(typing.current);
@@ -410,7 +419,7 @@ export function SeqEditor({ id }: { id: number }) {
           <span>
             <b>The check did not answer:</b> {checkErr} The blocks wait until the code has been checked.
           </span>
-          <button className="btn sm" onClick={() => check({ code }, false)}>
+          <button className="btn sm" onClick={() => (failed.current ? check(failed.current.body, failed.current.fromBlocks) : check({ code }, false))}>
             Check again
           </button>
         </div>
