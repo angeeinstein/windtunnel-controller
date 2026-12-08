@@ -29,7 +29,8 @@ from .derive import Deriver
 from .library import ModelLibrary
 from .nodes import NodeError, NodeHub
 from .outputs import Outputs
-from .services import Auth, Jobs, Recorder, RunService, SequenceRunner
+from .sequences import SequenceRunner
+from .services import Auth, Jobs, Recorder, RunService
 from .sim.nodes import SimNode, make_nodes
 from .sim.plant import Plant
 from .system import AgentClient, AgentError, DemoAgent, SimulatedAgent, follow_agent_job, normalize_usb
@@ -115,13 +116,14 @@ class Core:
         self._after_stop()
         if self.plant:
             self._seed_demo()
-        self.sequences = SequenceRunner(self.db, self.control, self.runs, self.ui.event)
-        self.recorder = Recorder(self.store, self.db, self.writer, self.control, self.runs, self.sequences)
         self.node_token = _secret(settings, self.db, "node_token", lambda: secrets.token_hex(16))
         # The first PIN: the demo PIN in a demo, otherwise 4 random digits (`./windtunnel info`).
         self.auth = Auth(self.db, Auth.DEMO_PIN if settings.simulated else f"{secrets.randbelow(10**4):04d}")
         self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
         self.outputs = Outputs(self.hub, self.db, self.store, self.ui.event)
+        self.sequences = SequenceRunner(self.db, self.control, self.runs, self.outputs, self.store, self.ui.event,
+                                        self.aoa_follows)
+        self.recorder = Recorder(self.store, self.db, self.writer, self.control, self.runs, self.sequences)
         # The tunnel: the real agent. A demo: the real one for what the machine can do, simulated
         # for the rest (agent_simulate). Tests and development without an agent: all simulated.
         self.agent: Any = (SimulatedAgent(settings.data_dir) if not settings.agent_socket
@@ -162,6 +164,17 @@ class Core:
     def clock_ok(self) -> bool:
         """A plausible clock: after 2026-01-01 and not before the newest data from before the start."""
         return time.time() > 1_767_225_600 and now_us() >= self.newest_at_start - 60 * US
+
+    def aoa_follows(self, value: float, persist: bool = True) -> None:
+        """The servo that moves the model was set (its node card, the Tunnel screen, a sequence):
+        the recorded AoA, and what the coefficients use, is where it was sent. persist=False: a
+        step of a sequence's ramp, kept in memory only (stored at its end)."""
+        if persist:
+            self.deriver.set_constants({"aoa": value})
+            self.ui.event("constants.changed", self.deriver.constants_dict())
+        else:
+            self.deriver.constants["aoa"] = float(value)
+        self.sync_plant()
 
     def sync_plant(self) -> None:
         """Demo: the simulated model is the one the constants describe."""
@@ -516,7 +529,7 @@ class Core:
         loop = asyncio.get_running_loop()
         self.ui.loop = loop
         self.jobs.loop = loop
-        for coro in (self.control.run(), self.deriver.run(), self.sequences.run(), self.recorder.run(), self.ui.run(),
+        for coro in (self.control.run(), self.deriver.run(), self.recorder.run(), self.ui.run(),
                      self.refresh_flags(), self.clock_watch(), self.resume_system_job(), self.outputs.run(),
                      self.watch_power_button()):
             self.tasks.append(loop.create_task(coro))
@@ -548,6 +561,7 @@ class Core:
 
     async def stop(self) -> None:
         self.control.stop("shutdown")
+        await self.sequences.shutdown()
         self.control.fan.safe_off()
         for t in self.tasks:
             t.cancel()

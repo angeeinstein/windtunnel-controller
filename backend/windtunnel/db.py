@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from .clock import US, now_us
+from .sequence_lang import SAMPLES
+
+
+def _sql(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
 
 SCHEMA = [
     # version 1
@@ -96,6 +102,22 @@ SCHEMA = [
         FROM settings WHERE key = 'measured_by' ON CONFLICT(key) DO NOTHING;
     DELETE FROM settings WHERE key = 'measured_by';
     """,
+    # version 6: sequences become programs (D63). The old lists of steps are removed (the owner
+    # decided nothing from the test installs needs keeping); every database gets the samples. A
+    # results table holds the rows the capture lines write (kept like measurements: never changed,
+    # and kept when their sequence is deleted, with its name).
+    """
+    DROP TABLE sequences;
+    CREATE TABLE sequences (id INTEGER PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, updated INTEGER,
+        last_run TEXT);
+    DELETE FROM settings WHERE key = 'sequences_seeded';
+    CREATE TABLE results (id INTEGER PRIMARY KEY, run_id INTEGER, sequence_id INTEGER, sequence TEXT NOT NULL,
+        tbl TEXT NOT NULL, t INTEGER NOT NULL, row TEXT NOT NULL);
+    CREATE INDEX results_run ON results(run_id, tbl);
+    CREATE INDEX results_sequence ON results(sequence_id);
+    """ + "".join(
+        f"INSERT INTO sequences(name, code, updated) VALUES ({_sql(name)}, {_sql(code)}, "
+        "CAST((julianday('now') - 2440587.5) * 86400000000 AS INTEGER));\n" for name, code in SAMPLES.items()),
 ]
 
 

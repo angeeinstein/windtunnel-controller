@@ -297,3 +297,377 @@ def test_plan_duration_captures_and_timeline(ctx):
 def test_plan_is_capped(ctx):
     plan = L.analyse("repeat 1000 times\n    repeat 1000 times\n        wait 1 min\n    end\nend", ctx)["plan"]
     assert plan["truncated"] and plan["estimated"] and plan["duration_s"] <= L.PLAN_MAX_S + 60
+
+
+# ---------------------------------------------------------------- the runner, on a fast simulated tunnel
+import asyncio  # noqa: E402
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from windtunnel.app import Core  # noqa: E402
+from windtunnel.clock import now_us  # noqa: E402
+from windtunnel.config import Settings  # noqa: E402
+
+CATALOG = json.loads((Path(__file__).parents[1] / "windtunnel" / "sim" / "catalog.json").read_text())
+
+
+class Tunnel:
+    """A dev core whose plant, readings, control loop and derived values run on a virtual clock
+    (as the tuning's tests do), with an AoA servo node that moves the simulated model."""
+
+    def __init__(self, path: Path, role: bool = False, stale: tuple[str, ...] = ()) -> None:
+        self.core = c = Core(Settings(mode="dev", data_dir=path), start_sim=False)
+        self.control, self.plant, self.store = c.control, c.plant, c.store
+        self.control.ui_clients = 1
+        self.clock = 0.0
+        self.n = 0
+        self.stale: set[str] = set(stale)  # channels that get no values
+        self.hooks: list = []  # fn(clock), called on every step
+        self.timed: list = []  # [seconds after the run's start, fn]: each called once
+        self.t0 = 0.0
+        self.sent: list[dict] = []
+        c.hub.catalog_cache["h-sim"] = CATALOG
+        comps = [{"id": "aoa", "driver": "servo_pwm", "pins": {"signal": 25},
+                  "params": {"min_deg": -15, "max_deg": 25, "max_rate_deg_s": 10}},
+                 {"id": "light", "driver": "rgb_led", "pins": {"data": 4}, "params": {"count": 1}}]
+        c.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                     ("wt-aoa", "AoA servo", "aoa", "aoa", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}),
+                      "", "h-sim"))
+
+        async def send(msg):
+            self.sent.append(msg)
+            if "aoa.angle" in msg["v"]:
+                self.plant.aoa_deg = msg["v"]["aoa.angle"]
+
+        c.hub.sessions["wt-aoa"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
+                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True)
+        if role:
+            c.outputs.set_role("aoa", "aoa.aoa.angle")
+        c.sequences.sleep, c.sequences.now = self.sleep, lambda: self.clock
+        self.feed()
+
+    def feed(self) -> None:
+        p, t = self.plant, now_us()
+        v = max(0.0, p.airspeed())
+        lift, drag, _ = p.loads()
+        for k, x in (("airspeed", v), ("q", 0.5 * p.rho * v * v), ("tair", p.t_air), ("lift", lift), ("drag", drag)):
+            if k not in self.stale:
+                self.store.add(k, [(t, x, 1)])
+
+    async def sleep(self, dt: float) -> None:
+        for _ in range(max(1, round(dt / 0.05))):
+            self.plant.step(0.05)
+            self.clock += 0.05
+            self.n += 1
+            self.feed()
+            self.control.tick(0.05)
+            if self.n % 2 == 0:
+                self.core.deriver.frame()
+            for fn in list(self.hooks):
+                fn(self.clock)
+            for item in list(self.timed):
+                if self.clock - self.t0 >= item[0] - 1e-6:
+                    self.timed.remove(item)
+                    item[1]()
+        await asyncio.sleep(0)
+
+    async def run(self, code: str, name: str = "Test") -> dict:
+        seq = self.core.sequences.save(None, name, code)
+        ended: list[dict] = []
+        events = self.core.ui.event
+
+        def spy(kind, data):
+            if kind == "sequence.ended":
+                ended.append(data)
+            events(kind, data)
+
+        self.core.sequences.events = spy
+        self.t0 = self.clock
+        self.core.sequences.start(seq["id"])
+        await asyncio.wait_for(self.core.sequences.task, 120)
+        assert self.core.sequences.active is None and len(ended) == 1
+        return ended[0]
+
+
+async def test_a_polar_runs_end_to_end_with_results(tmp_path):
+    import time
+
+    t = Tunnel(tmp_path, role=True)
+    r = t.core.sequences
+    started = time.monotonic()
+    end = await t.run(L.SAMPLES["Polar at three speeds"], "Polar")
+    assert time.monotonic() - started < 60
+    assert end["outcome"] == "finished" and end["message"] == "" and end["line"] is None
+    assert 300 < t.clock < 600  # about the plan's length
+    assert t.control.mode == "stopped" and t.control.output == 0.0 and t.control.sequence_owner is None
+    # at end: the AoA back to 0, stored, and the recorded AoA follows
+    assert t.core.outputs.values["aoa.aoa.angle"] == 0 and t.core.db.get_setting("outputs")["aoa.aoa.angle"] == 0
+    assert t.core.deriver.constants["aoa"] == 0
+    run = t.core.runs.get(end["run_id"])
+    assert run["name"] == "Sequence · Polar" and run["t1"] is not None
+    res = r.results(end["run_id"])
+    assert res["sequence"]["name"] == "Polar" and [x["name"] for x in res["tables"]] == ["polar"]
+    tbl = res["tables"][0]
+    assert len(tbl["rows"]) == 27
+    row = tbl["rows"][5]
+    assert row["vars"] == {"v": 10, "a": 6} and row["set"] == {"airspeed": 10, "aoa": 6}
+    assert row["units"]["vars"] == {"v": "m/s", "a": "°"} and row["units"]["values"]["lift"] == "N"
+    mean, std, n = row["values"]["airspeed"]
+    assert abs(mean - 10) < 0.5 and 0 <= std < 0.5 and n >= 150  # 10 s of 20 Hz readings
+    assert row["t1"] - row["t0"] > 0 and row["values"]["cl"][2] > 0
+    lifts = [x["values"]["lift"][0] for x in tbl["rows"][:9]]
+    assert lifts == sorted(lifts)  # more angle, more lift
+    cols = {c["key"]: c for c in tbl["columns"]}
+    assert cols["v"]["group"] == "vars" and cols["set_aoa"] == {"key": "set_aoa", "name": "aoa", "group": "set", "unit": "°"}
+    # the list of runs with results, and CSV for MATLAB
+    runs = r.result_runs(None)
+    assert runs[0]["run_id"] == end["run_id"] and runs[0]["tables"] == [{"name": "polar", "rows": 27}]
+    name, text = r.export_csv(end["run_id"], "polar")
+    lines = text.splitlines()
+    assert name.startswith("Polar_polar_") and name.endswith(".csv") and len(lines) == 2 + 27
+    head, units = lines[0].split(","), lines[1].split(",")
+    assert head[:5] == ["t", "v", "a", "set_airspeed", "set_aoa"] and "lift_std" in head
+    assert units[head.index("lift")] == "N" and units[0] == "s"
+    # the events of the run: a step per line for the export, captures, the end
+    evs = t.core.db.events(run["t0"], run["t1"] + 1, ["sequence.capture", "sequence.step", "sequence.ended"])
+    assert sum(e["kind"] == "sequence.capture" for e in evs) == 27
+    assert evs[-1]["kind"] == "sequence.ended" and evs[-2]["data"] == {"sequence": None, "step": None}
+    assert r.list()[-1]["last_run"]["outcome"] == "finished"
+
+
+async def test_stop_runs_at_end_and_turns_the_fan_off(tmp_path):
+    t = Tunnel(tmp_path)
+    t.timed.append([15, lambda: t.control.stop("user")])
+    end = await t.run("set airspeed to 8\nset aoa to 5\nwait 1 min\n\nat end\n    set aoa to -2\n    set light to off\nend\n")
+    assert (end["outcome"], end["message"], end["line"]) == ("stopped", "Stopped with STOP.", 3)
+    assert t.control.mode == "stopped" and t.core.outputs.values["aoa.aoa.angle"] == -2
+    assert t.core.outputs.values["aoa.light.level"] == 0
+    assert t.core.runs.open_run() is None
+
+
+async def test_a_stop_line_ends_as_stopped_with_its_message(tmp_path):
+    t = Tunnel(tmp_path)
+    end = await t.run('set fan to 40\nwait 6 s\nif airspeed > 1\n    stop "Fast enough"\nend\nwait 1 min')
+    assert (end["outcome"], end["message"], end["line"]) == ("stopped", "Fast enough", 4)
+    assert t.control.mode == "stopped" and t.clock < 7
+
+
+async def test_a_stale_channel_fails_the_sequence(tmp_path):
+    t = Tunnel(tmp_path, stale=("lift",))
+    end = await t.run("set airspeed to 6\nwait 1 s\nwait until lift > 1 (max 30 s)\n")
+    assert end["outcome"] == "failed" and end["line"] == 3
+    assert end["message"].startswith("lift has no fresh value: the sequence stopped so it never acts on old data")
+    assert t.control.mode == "stopped"
+
+
+async def test_limits_of_waits_fail_and_steady_needs_airspeed_control(tmp_path):
+    t = Tunnel(tmp_path)
+    end = await t.run("set airspeed to 6\nwait until airspeed > 50 (max 5 s)")
+    assert end["outcome"] == "failed" and end["message"] == "“airspeed > 50” did not happen within 5 s."
+    end = await t.run("set fan to 20\nwait until steady", "B")
+    assert end["outcome"] == "failed" and "needs the airspeed to be controlled" in end["message"]
+
+
+async def test_pause_freezes_and_skip_ends_a_wait(tmp_path):
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    seen: dict = {}
+
+    def unpause():
+        seen["paused"] = r.status()
+        r.pause(False)
+
+    t.timed += [[2, lambda: r.pause(True)], [12, unpause], [14, r.skip_wait]]
+    end = await t.run('set aoa to 3\nwait 30 s\nmark "after"\nwait 2 s')
+    assert end["outcome"] == "finished"
+    st = seen["paused"]
+    assert st["state"] == "paused" and abs(st["elapsed_s"] - 2) < 0.3 and st["line"] == 2
+    assert st["doing"] == "Waiting 30 s" and st["left_s"] > 25
+    assert 15.5 < t.clock < 17  # 2 s, paused 10 s, 2 s more, skipped, then 2 s
+    kinds = [e["kind"] for e in t.core.db.events(0, now_us() + 10**6, ["sequence.paused", "sequence.skip_wait", "sequence.mark"])]
+    assert kinds == ["sequence.paused", "sequence.paused", "sequence.skip_wait", "sequence.mark"]
+    with pytest.raises(Exception, match="No sequence is running"):
+        r.pause(True)
+
+
+async def test_taking_over_by_hand_ends_it_as_stopped(tmp_path):
+    t = Tunnel(tmp_path)
+    t.timed.append([5, lambda: t.control.set_target(4.0)])
+    end = await t.run("set airspeed to 8\nwait 1 min")
+    assert (end["outcome"], end["message"]) == ("stopped", "The airspeed target was changed by hand.")
+    t.timed.append([5, lambda: t.control.set_mode("manual")])
+    end = await t.run("set airspeed to 8\nwait 1 min", "B")
+    assert (end["outcome"], end["message"]) == ("stopped", "The fan was switched to fan power by hand.")
+    assert t.control.mode == "stopped"
+
+
+async def test_the_controller_stopping_on_its_own_fails_it(tmp_path):
+    t = Tunnel(tmp_path)
+
+    def alarm():
+        t.control.raise_alarm("overspeed", "The airspeed was above 33 m/s: the fan was stopped.")
+        t.control.stop("overspeed")
+
+    t.timed.append([3, alarm])
+    end = await t.run("set airspeed to 8\nwait 1 min")
+    assert (end["outcome"], end["message"], end["line"]) == ("failed", "The airspeed was above 33 m/s: the fan was stopped.", 2)
+
+
+async def test_fan_and_airspeed_switch_inside_a_sequence(tmp_path):
+    t = Tunnel(tmp_path)
+    modes = []
+    t.hooks.append(lambda clock: modes.append(t.control.mode))
+    end = await t.run("set fan to 30 over 3 s\nwait 5 s\nset airspeed to 6\nwait until steady\nset fan to 10\nwait 1 s")
+    assert end["outcome"] == "finished", end
+    assert "manual" in modes and "airspeed" in modes and modes.index("manual") < modes.index("airspeed")
+    assert t.control.mode == "stopped"
+
+
+async def test_a_ramp_of_a_node_output_is_stored_only_at_its_end(tmp_path):
+    t = Tunnel(tmp_path, role=True)
+    writes: list = []
+    set_setting = t.core.db.set_setting
+
+    def spy(key, value):
+        writes.append(key)
+        set_setting(key, value)
+
+    t.core.db.set_setting = spy
+    angles: list = []
+    t.hooks.append(lambda clock: angles.append(t.core.deriver.constants["aoa"]))
+    end = await t.run("set aoa to 0\nset aoa to 10 over 2 s\nwait 1 s")
+    assert end["outcome"] == "finished"
+    assert writes.count("outputs") <= 4 and writes.count("constants") <= 3  # the step, the ramp's end, the end
+    sets = [m["v"]["aoa.angle"] for m in t.sent if "aoa.angle" in m["v"]]
+    assert 8 <= len(sets) <= 14 and sets[-1] == 10 and sorted(sets) == sets  # at 5 Hz, rising
+    assert 0 < angles[20] < 10  # the recorded AoA follows the ramp
+    assert t.core.outputs.values["aoa.aoa.angle"] == 10
+
+
+async def test_an_offline_node_fails_the_set(tmp_path):
+    t = Tunnel(tmp_path)
+    del t.core.hub.sessions["wt-aoa"]
+    seq = t.core.sequences.save(None, "Off", "set aoa to 3")
+    assert seq["offline"] == ["AoA servo"] and seq["runnable"] is True  # a warning only
+    end = await t.run("set aoa to 3", "Off2")
+    assert end["outcome"] == "failed" and "is offline" in end["message"]
+
+
+async def test_start_needs_a_clean_check_and_one_at_a_time(tmp_path):
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    bad = r.save(None, "Bad", "set airspeed to 99")
+    assert bad["runnable"] is False
+    with pytest.raises(Exception, match="Line 1: airspeed: 99 m/s is above the maximum airspeed of 30 m/s."):
+        r.start(bad["id"])
+    ok = r.save(None, "Ok", "wait 1 min")
+    r.start(ok["id"])
+    with pytest.raises(Exception, match="“Ok” is running"):
+        r.start(ok["id"])
+    st = r.status()
+    assert set(st) == {"id", "name", "state", "line", "stmt_id", "loops", "elapsed_s", "left_s", "estimated", "doing",
+                       "started", "run_id"}
+    await r.stop()
+    assert r.active is None and t.core.sequences.list()[-1]["last_run"]["outcome"] == "stopped"
+
+
+async def test_loops_in_the_status(tmp_path):
+    t = Tunnel(tmp_path)
+    seen = []
+    t.timed.append([2.5, lambda: seen.append(t.core.sequences.status())])
+    end = await t.run("for v = [1 2 3]\n    repeat 2 times\n        wait 1 s\n    end\nend")
+    assert end["outcome"] == "finished" and 5.9 < t.clock < 7
+    assert seen[0]["loops"] == [{"var": "v", "value": 2, "index": 2, "count": 3},
+                                {"var": None, "value": None, "index": 1, "count": 2}]
+
+
+def test_a_sequence_running_at_a_restart_is_closed_as_stopped(tmp_path):
+    core = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    seq = core.sequences.save(None, "Ramp", "wait 1 min")
+    run = core.runs.start("Sequence · Ramp", meta={"sequence": "Ramp", "sequence_id": seq["id"]})
+    core.db.event("sequence.started", {"id": seq["id"], "name": "Ramp", "run_id": run["id"], "started": now_us()})
+    core.db.event("sequence.step", {"sequence": "Ramp", "step": 1})
+    # power loss: no clean end. A new backend on the same database:
+    core2 = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    assert core2.db.last_event("sequence.step", now_us() + 10**6)["data"]["sequence"] is None
+    ended = core2.db.last_event("sequence.ended", now_us() + 10**6)["data"]
+    assert ended["outcome"] == "stopped" and ended["id"] == seq["id"]
+    assert core2.runs.open_run() is None
+    assert core2.sequences.list()[-1]["last_run"]["outcome"] == "stopped"
+    Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)  # nothing more to close
+    assert len(core2.db.events(0, now_us() + 10**6, ["sequence.ended"])) == 1
+
+
+def test_the_migration_removes_old_sequences_and_adds_the_samples(tmp_path):
+    import sqlite3
+
+    from windtunnel.db import SCHEMA, Database
+
+    conn = sqlite3.connect(tmp_path / "wt.db")
+    for i, script in enumerate(SCHEMA[:5], start=1):
+        conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
+    conn.execute("INSERT INTO sequences(name, definition) VALUES ('Mine', '{\"steps\": []}')")
+    conn.execute("INSERT INTO settings VALUES ('sequences_seeded', 'true')")
+    conn.commit()
+    conn.close()
+    db = Database(tmp_path / "wt.db")
+    assert [r["name"] for r in db.query("SELECT name FROM sequences ORDER BY id")] == list(L.SAMPLES)
+    assert db.get_setting("sequences_seeded") is None
+    assert [r[1] for r in db.query("PRAGMA table_info(results)")] == ["id", "run_id", "sequence_id", "sequence", "tbl", "t", "row"]
+
+
+# ---------------------------------------------------------------- the API
+@pytest.fixture()
+def client(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from windtunnel.app import create_app
+
+    with TestClient(create_app(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)) as c:
+        yield c
+
+
+def test_api(client):
+    lst = client.get("/api/sequences").json()
+    assert lst["status"] is None and [s["name"] for s in lst["sequences"]] == list(L.SAMPLES)
+    s = lst["sequences"][1]
+    assert set(s) == {"id", "name", "code", "updated", "runnable", "duration_s", "estimated", "outputs", "last_run", "offline"}
+    assert s["runnable"] is True and s["outputs"] == ["airspeed"] and s["estimated"] is True and s["last_run"] is None
+    assert lst["sequences"][0]["runnable"] is False  # the polar needs the AoA servo, which this setup has not
+    # check: code or program, no PIN
+    r = client.post("/api/sequences/check", json={"code": "set airspeed to 10\nwait 3 s"}).json()
+    assert set(r) == {"code", "formatted", "program", "problems", "plan"} and r["problems"] == []
+    assert r["plan"]["duration_s"] == 3
+    r2 = client.post("/api/sequences/check", json={"program": r["program"]}).json()
+    assert r2["code"] == r["formatted"] == "set airspeed to 10\nwait 3 s\n"
+    assert client.post("/api/sequences/check", json={}).status_code == 400
+    assert client.post("/api/sequences/check", json={"program": {"body": [{"t": "zap"}]}}).json()["error"]["code"] == "invalid_program"
+    assert client.post("/api/sequences/check", json={"code": "x" * 20001}).status_code == 422
+    # saving needs the PIN; drafts are kept
+    assert client.post("/api/sequences", json={"name": "A", "code": "wait 1 s"}).status_code == 403
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    a = client.post("/api/sequences", json={"name": "  A  ", "code": "set airspeed to 99"}).json()
+    assert a["name"] == "A" and a["runnable"] is False
+    assert client.post("/api/sequences", json={"name": "A", "code": ""}).json()["error"]["code"] == "name_taken"
+    assert client.post("/api/sequences", json={"name": "", "code": ""}).json()["error"]["code"] == "invalid_name"
+    assert client.put(f"/api/sequences/{a['id']}", json={"name": "A", "code": "wait 1 s"}).json()["runnable"] is True
+    assert client.put("/api/sequences/999", json={"name": "Z", "code": ""}).status_code == 404
+    # starting: a check against the tunnel as it is
+    bad = client.post("/api/sequences", json={"name": "B", "code": "set airspeed to 99"}).json()
+    r = client.post(f"/api/sequences/{bad['id']}/start")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "cannot_start" and r.json()["error"]["message"].startswith("Line 1:")
+    assert client.post("/api/sequences/999/start").status_code == 404
+    assert client.post("/api/sequences/pause", json={"paused": True}).json()["error"]["code"] == "not_running"
+    assert client.post("/api/sequences/skip-wait").status_code == 409
+    assert client.post("/api/sequences/stop").json() == {"status": None}
+    st = client.post(f"/api/sequences/{a['id']}/start").json()["status"]
+    assert st["name"] == "A" and st["state"] == "running"
+    assert client.get("/api/state").json()["sequence"]["id"] == a["id"]
+    assert client.delete(f"/api/sequences/{a['id']}").json()["error"]["code"] == "running"
+    assert client.post("/api/sequences/stop").json() == {"status": None}
+    assert client.delete(f"/api/sequences/{a['id']}").json() == {}
+    # results
+    assert client.get("/api/sequences/results", params={"run": 999}).status_code == 404
+    assert client.get("/api/sequences/results/runs").json() == {"runs": []}
+    assert client.get("/api/sequences/results/export", params={"run": 1, "table": "x"}).status_code == 404

@@ -21,6 +21,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import sequence_lang as seq_lang
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
@@ -32,6 +33,7 @@ from .library import KINDS, LibraryError, check_shape, constants_of
 from .nodes import NodeError, chip_name
 from .outputs import OutputError
 from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
+from .sequences import MAX_CODE, SequenceError
 from .system import AgentError, follow_agent_job, normalize_usb
 from .tuning import MAX_FAN_TOO_LOW, MIN_MAX_FAN, Tuning, summary
 from .units import factor, units_like
@@ -872,11 +874,23 @@ def _today() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
-# ---------------------------------------------------------------- sequences
+# ---------------------------------------------------------------- sequences (D63)
 class SequenceBody(Body):
-    name: str
-    end: Literal["stop", "hold"] = "stop"
-    steps: list[dict[str, Any]]
+    name: str = Field(max_length=200)
+    code: str = Field(max_length=MAX_CODE)
+
+
+class CheckBody(Body):
+    code: str | None = Field(None, max_length=MAX_CODE)
+    program: dict[str, Any] | None = None
+
+
+SEQUENCE_STATUS = {"not_found": 404, "name_taken": 409, "busy": 409, "cannot_start": 409, "running": 409,
+                   "not_running": 409, "no_wait": 409}
+
+
+def _sequence_error(e: SequenceError) -> HTTPException:
+    return fail(SEQUENCE_STATUS.get(e.code, 400), e.code, e.message)
 
 
 @router.get("/sequences")
@@ -884,35 +898,59 @@ def sequences(c: Core = Depends(core)) -> dict:
     return {"sequences": c.sequences.list(), "status": c.sequences.status()}
 
 
-@router.post("/sequences")
-async def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
+@router.post("/sequences/check")
+def check_sequence(body: CheckBody, c: Core = Depends(core)) -> dict:
+    """Reads code, or a program tree from the block editor, and checks it against the tunnel as
+    it is now: {code, formatted, program, problems, plan}. Nothing is saved."""
     try:
-        return c.sequences.save(None, body.model_dump())
-    except (ValueError, KeyError, TypeError) as e:
-        raise fail(400, "invalid_sequence", str(e)) from e
+        if body.program is not None:
+            res = seq_lang.analyse_program(body.program, c.sequences.context())
+        elif body.code is not None:
+            res = seq_lang.analyse(body.code, c.sequences.context())
+        else:
+            raise fail(400, "invalid_request", "Send the code or the program.")
+    except seq_lang.ProgramError as e:
+        raise fail(400, "invalid_program", str(e)) from e
+    if len(res["code"]) > MAX_CODE:
+        raise fail(400, "too_long", f"A sequence can have at most {MAX_CODE} characters.")
+    return res
 
 
-@router.put("/sequences/{seq_id}")
-async def update_sequence(seq_id: RowId, body: SequenceBody, c: Core = Depends(core)) -> dict:
+@router.post("/sequences", dependencies=ADMIN)
+def create_sequence(body: SequenceBody, c: Core = Depends(core)) -> dict:
     try:
-        return c.sequences.save(seq_id, body.model_dump())
-    except (ValueError, KeyError, TypeError) as e:
-        raise fail(400, "invalid_sequence", str(e)) from e
+        return c.sequences.save(None, body.name, body.code)
+    except SequenceError as e:
+        raise _sequence_error(e) from e
 
 
-@router.delete("/sequences/{seq_id}")
-async def delete_sequence(seq_id: RowId, c: Core = Depends(core)) -> dict:
-    c.sequences.delete(seq_id)
+@router.put("/sequences/{seq_id}", dependencies=ADMIN)
+def update_sequence(seq_id: RowId, body: SequenceBody, c: Core = Depends(core)) -> dict:
+    try:
+        return c.sequences.save(seq_id, body.name, body.code)
+    except SequenceError as e:
+        raise _sequence_error(e) from e
+
+
+@router.delete("/sequences/{seq_id}", dependencies=ADMIN)
+def delete_sequence(seq_id: RowId, c: Core = Depends(core)) -> dict:
+    try:
+        c.sequences.delete(seq_id)
+    except SequenceError as e:
+        raise _sequence_error(e) from e
     return {}
 
 
 @router.post("/sequences/{seq_id}/start")
 async def start_sequence(seq_id: RowId, c: Core = Depends(core)) -> dict:
+    if _tuning_running(c):
+        raise fail(409, "cannot_start", "The controller tuning is running. Start the sequence when it is done.")
     try:
-        c.sequences.start(seq_id)
-    except ValueError as e:
-        raise fail(409, "cannot_start", str(e)) from e
-    return {"status": c.sequences.status()}
+        return {"status": c.sequences.start(seq_id)}
+    except SequenceError as e:
+        if e.code == "not_found":
+            raise _sequence_error(e) from e
+        raise fail(409, "cannot_start", e.message) from e
 
 
 class PauseBody(Body):
@@ -921,15 +959,53 @@ class PauseBody(Body):
 
 @router.post("/sequences/pause")
 async def pause_sequence(body: PauseBody, c: Core = Depends(core)) -> dict:
-    c.sequences.pause(body.paused)
+    try:
+        c.sequences.pause(body.paused)
+    except SequenceError as e:
+        raise _sequence_error(e) from e
+    return {"status": c.sequences.status()}
+
+
+@router.post("/sequences/skip-wait")
+async def skip_wait(c: Core = Depends(core)) -> dict:
+    try:
+        c.sequences.skip_wait()
+    except SequenceError as e:
+        raise _sequence_error(e) from e
     return {"status": c.sequences.status()}
 
 
 @router.post("/sequences/stop")
 async def stop_sequence(c: Core = Depends(core)) -> dict:
-    c.sequences.stop()
-    c.control.stop("sequence_stopped")
-    return {"status": None}
+    await c.sequences.stop()
+    return {"status": c.sequences.status()}
+
+
+RunQuery = Annotated[int, Query(ge=1, le=MAX_INT)]
+
+
+@router.get("/sequences/results")
+def sequence_results(run: RunQuery, c: Core = Depends(core)) -> dict:
+    try:
+        return c.sequences.results(run)
+    except SequenceError as e:
+        raise _sequence_error(e) from e
+
+
+@router.get("/sequences/results/runs")
+def sequence_result_runs(sequence: Annotated[int | None, Query(ge=1, le=MAX_INT)] = None,
+                         c: Core = Depends(core)) -> dict:
+    return {"runs": c.sequences.result_runs(sequence)}
+
+
+@router.get("/sequences/results/export")
+def export_results(run: RunQuery, table: Annotated[str, Query(max_length=80)], c: Core = Depends(core)) -> Response:
+    try:
+        name, text = c.sequences.export_csv(run, table)
+    except SequenceError as e:
+        raise _sequence_error(e) from e
+    return Response(text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # ---------------------------------------------------------------- nodes
@@ -1121,14 +1197,6 @@ class OutputsBody(Body):
     values: dict[str, float] = Field(max_length=16)  # key -> value; a light sends its hue and saturation together
 
 
-def _aoa_follows(c: Core, value: float) -> None:
-    """The servo that moves the model was set directly (its node card or card on the Tunnel
-    screen): the recorded AoA, and what the coefficients use, is where it was sent."""
-    c.deriver.set_constants({"aoa": value})
-    c.sync_plant()
-    c.ui.event("constants.changed", c.deriver.constants_dict())
-
-
 # Without the PIN, like the fan: whoever runs the tunnel switches its lights and moves the model.
 @router.put("/outputs")
 async def set_outputs(body: OutputsBody, c: Core = Depends(core)) -> dict:
@@ -1138,7 +1206,7 @@ async def set_outputs(body: OutputsBody, c: Core = Depends(core)) -> dict:
         raise fail(404 if e.code == "not_found" else 400, e.code, e.message) from e
     aoa = next((e for e in res if c.outputs.roles.get("aoa") == e["key"]), None)
     if aoa:
-        _aoa_follows(c, aoa["value"])
+        c.aoa_follows(aoa["value"])
     return {"outputs": res}
 
 
@@ -1165,7 +1233,7 @@ def set_output_role(role: str, body: RoleBody, c: Core = Depends(core)) -> dict:
         raise fail(400, e.code, e.message) from e
     chosen = c.outputs.role("aoa") if role == "aoa" else None
     if chosen and chosen["value"] is not None:  # the model is where the servo was sent: not moved now
-        _aoa_follows(c, chosen["value"])
+        c.aoa_follows(chosen["value"])
     return {"roles": dict(c.outputs.roles)}
 
 
@@ -1206,7 +1274,7 @@ async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) 
     moved = c.outputs.prune()
     aoa_key = c.outputs.roles.get("aoa")
     if aoa_key in moved:
-        _aoa_follows(c, moved[aoa_key])
+        c.aoa_follows(moved[aoa_key])
     return {"ok": True, "applied": applied}
 
 
