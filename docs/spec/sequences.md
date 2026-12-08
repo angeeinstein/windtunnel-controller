@@ -70,7 +70,8 @@ end
 
 **Expressions** use the formula engine (`formula.py`): numbers, `+ - * / ^`, the functions there,
 `pi`, every channel by the name formulas use (its key unless renamed, as on the Channels screen:
-`airspeed`, `tair`, `lift`, `cl` …), and the loop variables. Conditions add `== ~= < > <= >=`, `&&`, `||`, `~` and parentheses. A loop
+`airspeed`, `tair`, `lift`, `cl` …), and the loop variables. Conditions add `== ~= < > <= >=`, `&&`, `||`, `~` and parentheses; `&&` and `||` stop at their
+left side when it decides (as in MATLAB: `q > 0 && lift / q > 1` is false at q = 0). A loop
 variable named like a channel hides it inside its loop (the check warns). A channel without a fresh value
 makes a condition fail with a run error (the sequence stops: it never acts on stale data).
 

@@ -118,6 +118,26 @@ SCHEMA = [
     """ + "".join(
         f"INSERT INTO sequences(name, code, updated) VALUES ({_sql(name)}, {_sql(code)}, "
         "CAST((julianday('now') - 2440587.5) * 86400000000 AS INTEGER));\n" for name, code in SAMPLES.items()),
+    # version 7: runs and sequences get ids that are never used again (AUTOINCREMENT): results
+    # name them, and a deleted run's or sequence's id must not come back for a new one. Every row
+    # is copied as it is; the next id is after the highest any of them or any result ever had.
+    """
+    CREATE TABLE runs_new (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+        t0 INTEGER NOT NULL, t1 INTEGER, meta TEXT NOT NULL DEFAULT '{}', keep INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO runs_new(id, name, notes, t0, t1, meta, keep) SELECT id, name, notes, t0, t1, meta, keep FROM runs;
+    DROP TABLE runs;
+    ALTER TABLE runs_new RENAME TO runs;
+    CREATE INDEX runs_t0 ON runs(t0);
+    CREATE TABLE sequences_new (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, code TEXT NOT NULL,
+        updated INTEGER, last_run TEXT);
+    INSERT INTO sequences_new(id, name, code, updated, last_run) SELECT id, name, code, updated, last_run FROM sequences;
+    DROP TABLE sequences;
+    ALTER TABLE sequences_new RENAME TO sequences;
+    DELETE FROM sqlite_sequence WHERE name IN ('runs', 'sequences', 'runs_new', 'sequences_new');
+    INSERT INTO sqlite_sequence(name, seq) VALUES
+        ('runs', max(coalesce((SELECT max(id) FROM runs), 0), coalesce((SELECT max(run_id) FROM results), 0))),
+        ('sequences', max(coalesce((SELECT max(id) FROM sequences), 0), coalesce((SELECT max(sequence_id) FROM results), 0)));
+    """,
 ]
 
 
@@ -184,6 +204,10 @@ def migrate(conn: sqlite3.Connection, path: Path | None = None) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
     for i, script in enumerate(SCHEMA[version:], start=version + 1):
         conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
+    if version < len(SCHEMA):
+        # Tables a step rebuilt leave free pages: they go back to the file system (retention
+        # counts free pages as space it can use).
+        conn.execute("PRAGMA incremental_vacuum").fetchall()
 
 
 class Database:

@@ -263,6 +263,14 @@ class Formula:
             if name not in env:
                 raise FormulaError(f"Unknown name '{name}'")
             return env[name]
+        if op in ("&&", "||"):  # short-circuit, as in MATLAB: q > 0 && lift / q > 1 with q = 0 is false
+            a = self._ev(n.args[0], env)
+            if a is None:
+                return None
+            if (op == "&&") != bool(a):
+                return 1.0 if a else 0.0
+            b = self._ev(n.args[1], env)
+            return None if b is None else (1.0 if b else 0.0)
         vals = [self._ev(a, env) for a in n.args]
         if any(v is None for v in vals):
             return None
@@ -272,10 +280,6 @@ class Formula:
             return 0.0 if vals[0] else 1.0
         if op in COMPARE:
             return 1.0 if COMPARE[op](*vals) else 0.0
-        if op == "&&":
-            return 1.0 if vals[0] and vals[1] else 0.0
-        if op == "||":
-            return 1.0 if vals[0] or vals[1] else 0.0
         if op == "call":
             return float(FUNCTIONS[str(n.value)](*vals))
         a, b = vals

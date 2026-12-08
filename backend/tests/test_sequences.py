@@ -786,6 +786,7 @@ async def test_stop_turns_the_fan_off_at_once_even_when_a_node_hangs(tmp_path):
     # a node that does not answer fails the sequence after a while
     end = await t.run("set aoa to 5\nwait 1 min", "Hang2")
     assert end["outcome"] == "failed" and end["message"] == "aoa: the node “AoA servo” does not answer."
+    assert "aoa.aoa.angle" not in t.core.outputs.values  # the failed command is not repeated later
     hang.set()
 
 
@@ -922,3 +923,66 @@ def test_the_check_endpoint_measures_a_program_before_it_reads_it(client):
     big = {"body": [{"t": "mark", "text": "x" * 190} for _ in range(120)], "at_end": []}
     r = client.post("/api/sequences/check", json={"program": big})
     assert r.status_code == 400 and r.json()["error"]["code"] == "too_long"
+
+
+# ---------------------------------------------------------------- second review
+def test_and_and_or_short_circuit_as_in_matlab():
+    from windtunnel.formula import Formula
+
+    f = Formula("q > 0 && lift / q > 1", logic=True)
+    assert f.evaluate({"q": 0.0, "lift": 1.0}) == 0.0 and f.evaluate({"q": 0.5, "lift": 1.0}) == 1.0
+    g = Formula("q == 0 || lift / q > 1", logic=True)
+    assert g.evaluate({"q": 0.0, "lift": 1.0}) == 1.0 and g.evaluate({"q": 2.0, "lift": 1.0}) == 0.0
+    assert Formula("1 / q > 0 && q > 0", logic=True).evaluate({"q": 0.0}) is None  # the left side can't be worked out
+
+
+async def test_a_failed_strict_set_keeps_the_values_before_it(tmp_path):
+    t = Tunnel(tmp_path)
+    o = t.core.outputs
+    await o.set({"aoa.aoa.angle": 3.0})
+    saved = t.core.db.get_setting("outputs")
+
+    async def gone(msg):
+        raise OSError("connection reset")
+
+    t.core.hub.sessions["wt-aoa"].send = gone
+    from windtunnel.outputs import OutputError
+
+    with pytest.raises(OutputError):
+        await o.set({"aoa.aoa.angle": 9.0, "aoa.light.level": 50.0}, strict=True)
+    assert o.values == {"aoa.aoa.angle": 3.0} and t.core.db.get_setting("outputs") == saved  # nothing to repeat later
+    # a send cut off by the runner's time limit: the same
+    hang = asyncio.Event()
+
+    async def stuck(msg):
+        await hang.wait()
+
+    t.core.hub.sessions["wt-aoa"].send = stuck
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(o.set({"aoa.aoa.angle": 9.0}, strict=True), 0.2)
+    assert o.values == {"aoa.aoa.angle": 3.0}
+    hang.set()
+
+
+def test_runs_and_sequences_never_reuse_an_id(tmp_path):
+    import sqlite3
+
+    from windtunnel.db import SCHEMA, Database
+
+    conn = sqlite3.connect(tmp_path / "wt.db")
+    for i, script in enumerate(SCHEMA[:6], start=1):
+        conn.executescript("BEGIN;" + script + f"PRAGMA user_version={i};COMMIT;")
+    rows = [(1, "A", "n", 10, 20, '{"x": 1}', 1), (2, "B", "", 30, None, "{}", 0), (5, "C", "", 40, 50, "{}", 0)]
+    conn.executemany("INSERT INTO runs(id, name, notes, t0, t1, meta, keep) VALUES(?,?,?,?,?,?,?)", rows)
+    conn.execute("INSERT INTO results(run_id, sequence_id, sequence, tbl, t, row) VALUES(9, 12, 'Old', 't', 1, '{}')")
+    seqs = conn.execute("SELECT * FROM sequences ORDER BY id").fetchall()
+    conn.commit()
+    conn.close()
+    db = Database(tmp_path / "wt.db")
+    assert [tuple(r) for r in db.query("SELECT id, name, notes, t0, t1, meta, keep FROM runs ORDER BY id")] == rows
+    assert [tuple(r) for r in db.query("SELECT * FROM sequences ORDER BY id")] == [tuple(r) for r in seqs]
+    # the next ids come after every run and sequence the results name (run 9, sequence 12)
+    assert db.execute("INSERT INTO runs(name, t0) VALUES('D', 60)").lastrowid == 10
+    assert db.execute("INSERT INTO sequences(name, code) VALUES('E', '')").lastrowid == 13
+    db.execute("DELETE FROM runs WHERE id = 10")
+    assert db.execute("INSERT INTO runs(name, t0) VALUES('F', 70)").lastrowid == 11

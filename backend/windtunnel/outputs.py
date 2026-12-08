@@ -132,11 +132,22 @@ class Outputs:
             checked[key] = value
         # Not in the event log (a slider sends several a second): the node records what it
         # drives in the `<key>_cmd` channels.
+        before = {k: self.values.get(k) for k in checked}
         self.values.update(checked)
+        try:
+            for did in dict.fromkeys(entries[k]["node"] for k in checked):
+                await self._send(did, strict)
+        except BaseException:
+            # Not sent (strict: the node went away, or the send was cut off): the values before
+            # stay, so the repeater never sends a command that failed later on.
+            for k, v in before.items():
+                if v is None:
+                    self.values.pop(k, None)
+                else:
+                    self.values[k] = v
+            raise
         if persist:
             self.save()
-        for did in dict.fromkeys(entries[k]["node"] for k in checked):
-            await self._send(did, strict)
         self.events("outputs.changed", {"values": checked})
         return [{**entries[k], "value": v} for k, v in checked.items()]
 

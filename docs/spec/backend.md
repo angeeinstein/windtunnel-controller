@@ -138,7 +138,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 |---|---|
 | `channels` | `id INTEGER PK`, `key UNIQUE`, label, unit, kind, origin JSON, created, retired |
 | `samples` | `channel_id, t (INTEGER µs), v REAL NULL, st INTEGER`. `PRIMARY KEY (channel_id, t) WITHOUT ROWID`. |
-| `runs` | id, name, notes, t0, t1 (NULL while open), `meta` JSON (model constants, AoA, sequence), `keep` flag |
+| `runs` | id (never used again, AUTOINCREMENT: results name runs), name, notes, t0, t1 (NULL while open), `meta` JSON (model constants, AoA, sequence), `keep` flag |
 | `events` | t, kind (`control.mode`, `control.stop`, `alarm`, `sequence.step` (the line running, for the export), `sequence.started`, `sequence.ended`, `sequence.mark`, `sequence.capture`, `sequence.paused`, `sequence.skip_wait`, `node.online`, `calibration.changed`, `constant.changed` …), data JSON |
 | `calibrations` | id, kind (`airspeed`, `balance`), created, active flag, data JSON (airspeed: coefficients, points, reference, notes; balance: inputs, zero, matrix, points, residuals) |
 | `models` | id, tag (the number written on the model, unique), kind (airfoil, other), name, shape JSON, chord, span, pivot, area, ref_offset, note |
@@ -146,7 +146,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 | `catalogs` | catalog_hash → driver catalogue JSON |
 | `formulas` | key, label, unit, expression, digits |
 | `settings` | key → JSON (controller gains, display defaults, retention, PIN hash …) |
-| `sequences` | id, name, code (the program, [sequences.md](sequences.md)), updated, last_run JSON {run_id, started, ended, outcome, message, line} |
+| `sequences` | id (never used again, AUTOINCREMENT), name, code (the program, [sequences.md](sequences.md)), updated, last_run JSON {run_id, started, ended, outcome, message, line} |
 | `results` | id, run_id, sequence_id, sequence (its name, kept when it is deleted), tbl, t, row JSON {t, t0, t1, vars, set, values: {channel: [mean, std, n]}, units: {vars, set, values}}: one row per capture, never changed |
 
 **Volume and retention (D9, D31).**
