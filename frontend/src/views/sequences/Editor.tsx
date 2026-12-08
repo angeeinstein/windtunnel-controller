@@ -69,6 +69,11 @@ export function SeqEditor({ id }: { id: number }) {
   const [save, setSave] = useState<{ state: SaveState; err: string }>({ state: 'saved', err: '' });
   const [hist, setHist] = useState<{ list: string[]; pos: number }>({ list: [], pos: 0 });
   const reqN = useRef(0);
+  /** the newest check's answer, handled (Run waits for it: a block edit's code is saved from it) */
+  const lastCheck = useRef<Promise<void>>(Promise.resolve());
+  const resRef = useRef<CheckResult | null>(null);
+  resRef.current = res;
+  const [starting, setStarting] = useState(false);
   const typing = useRef<number | undefined>(undefined);
   /** code typed but not yet checked (the 250 ms after a key) */
   const typed = useRef<string | null>(null);
@@ -109,7 +114,7 @@ export function SeqEditor({ id }: { id: number }) {
   const check = (body: { code: string } | { program: Program }, fromBlocks: boolean) => {
     const n = ++reqN.current;
     if (!fromBlocks) setStale(true);
-    checkSequence(body).then(
+    const answer = checkSequence(body).then(
       (r) => {
         if (n !== reqN.current) return;
         setCheckErr('');
@@ -127,6 +132,7 @@ export function SeqEditor({ id }: { id: number }) {
         setStale(true);
       },
     );
+    lastCheck.current = answer;
   };
   /** The code typed in the last 250 ms: checked now (before Undo, a switch to Blocks). */
   const checkTyped = (): string | null => {
@@ -183,7 +189,40 @@ export function SeqEditor({ id }: { id: number }) {
     });
 
   // ---------------------------------------------------------------- changing
-  const guard = (fn: () => void) => (isAdmin() ? fn() : requireAdmin(fn, WHY));
+  // While this sequence runs it is read only: the server refuses to save it, and the running
+  // view must show the program that runs.
+  const runningThis = running?.id === id;
+  const runningRef = useRef(runningThis);
+  runningRef.current = runningThis;
+  // what was waiting to be saved when it started is saved once it has ended
+  useEffect(() => {
+    if (!runningThis) void saver.flush();
+  }, [runningThis, saver]);
+  const guard = (fn: () => void) => {
+    if (runningRef.current) toast('This sequence is running. Stop it to change it.', 'err');
+    else if (isAdmin()) fn();
+    else requireAdmin(fn, WHY);
+  };
+  /** Run: after the newest check (and so a block edit's code) and its save. */
+  const run = async () => {
+    setStarting(true);
+    try {
+      if (typed.current !== null) checkTyped();
+      await lastCheck.current;
+      if (!(await flush())) return;
+      const r = resRef.current;
+      if (!r || r.problems.some((p) => p.severity === 'error')) {
+        toast('Fix the problems first: see Check.', 'err');
+        return;
+      }
+      startSequence(
+        id,
+        r.problems.filter((p) => p.severity === 'warning'),
+      );
+    } finally {
+      setStarting(false);
+    }
+  };
   const edit = (fn: (p: Program) => string | void | false) =>
     guard(() => {
       const cur = progRef.current;
@@ -196,7 +235,7 @@ export function SeqEditor({ id }: { id: number }) {
       check({ program: p }, true);
     });
   const ctx: EdCtx | null =
-    res && !stale && !res.problems.some((p) => p.syntax)
+    res && !stale && !runningThis && !res.problems.some((p) => p.syntax)
     ? {
         program: res.program,
         outs,
@@ -303,12 +342,12 @@ export function SeqEditor({ id }: { id: number }) {
           )}
           <button
             className="btn go"
-            disabled={!res || !!errs.length || busy}
-            title={busy ? 'Another sequence is running' : errs.length ? 'Fix the problems first' : undefined}
-            onClick={() => void flush().then((ok) => ok && startSequence(id, warns))}
+            disabled={!res || !!errs.length || busy || starting}
+            title={runningThis ? 'It is running' : busy ? 'Another sequence is running' : errs.length ? 'Fix the problems first' : undefined}
+            onClick={() => void run()}
           >
             <Icon name="play" />
-            Run
+            {starting ? 'Checking…' : 'Run'}
           </button>
           <button
             className="iconbtn"
@@ -334,18 +373,28 @@ export function SeqEditor({ id }: { id: number }) {
               Code
             </button>
           </div>
-          <button className="iconbtn" aria-label="Undo" title="Undo" disabled={hist.pos <= 0} onClick={() => jump(-1)}>
+          <button className="iconbtn" aria-label="Undo" title="Undo" disabled={hist.pos <= 0 || runningThis} onClick={() => jump(-1)}>
             <Icon name="undo" />
           </button>
-          <button className="iconbtn" aria-label="Redo" title="Redo" disabled={hist.pos >= hist.list.length - 1} onClick={() => jump(1)}>
+          <button className="iconbtn" aria-label="Redo" title="Redo" disabled={hist.pos >= hist.list.length - 1 || runningThis} onClick={() => jump(1)}>
             <Icon name="redo" />
           </button>
           <span className="sp" style={{ flex: 1 }} />
           <span className={`sq-saved ${save.state === 'error' ? 'err' : ''}`}>
-            {!admin ? 'Changing it needs the admin PIN' : save.state === 'saving' ? 'Saving…' : save.state === 'error' ? 'Not saved yet' : 'Changes are saved as you go'}
+            {runningThis ? 'Read only while it runs' : !admin ? 'Changing it needs the admin PIN' : save.state === 'saving' ? 'Saving…' : save.state === 'error' ? 'Not saved yet' : 'Changes are saved as you go'}
           </span>
         </div>
       </div>
+      {runningThis ? (
+        <div className="note sq-note-row" role="status">
+          <span>
+            <b>This sequence is running.</b> You can look at it here; stop it to change it.
+          </span>
+          <a className="btn sm" href={`#sequences?run=${id}`}>
+            Open the running view
+          </a>
+        </div>
+      ) : null}
       {save.state === 'error' ? (
         <div className="note crit sq-note-row" role="alert">
           <span>
@@ -377,7 +426,7 @@ export function SeqEditor({ id }: { id: number }) {
                   MATLAB-like · checked as you type
                 </span>
               </div>
-              <CodeEdit code={code} problems={problems} names={names} onChange={onCode} locked={!admin} unlock={() => requireAdmin(() => undefined, WHY)} goto={goto} />
+              <CodeEdit code={code} problems={problems} names={names} onChange={onCode} locked={!admin || runningThis} unlock={() => guard(() => undefined)} goto={goto} />
             </>
           ) : !res ? (
             <div className="pb muted">Checking…</div>
@@ -405,7 +454,7 @@ export function SeqEditor({ id }: { id: number }) {
               <div className="ph">
                 <h2>Program</h2>
                 <span className="sp" />
-                <span className="faint" style={{ fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span className="faint" style={{ fontSize: 14, display: runningThis ? 'none' : 'inline-flex', alignItems: 'center', gap: 4 }}>
                   Tap a part to change it · drag
                   <span style={{ display: 'inline-flex', width: 14, height: 14 }}>
                     <Icon name="grip" />
@@ -520,8 +569,9 @@ class Saver {
         setLive({ adminUntil: 0 });
         requireAdmin(() => void this.flush(), 'The admin unlock ran out. Unlock to save your changes.');
       }
-      // also as a toast: the note at the top may be scrolled away (phones, the kiosk)
-      if (!(e instanceof ApiError && e.code === 'admin_required')) toast(`Not saved: ${errorMessage(e)} Your changes are kept here; the editor tries again with the next change.`, 'err');
+      // also as a toast: the note at the top may be scrolled away (phones, the kiosk). Refused
+      // because it runs: saved once it has ended (the note at the top says why)
+      if (!(e instanceof ApiError && (e.code === 'admin_required' || e.code === 'running'))) toast(`Not saved: ${errorMessage(e)} Your changes are kept here; the editor tries again with the next change.`, 'err');
       this.onState('error', errorMessage(e));
       return false;
     }
