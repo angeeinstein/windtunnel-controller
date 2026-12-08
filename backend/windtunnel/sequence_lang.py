@@ -770,6 +770,7 @@ class Out:
     parts: dict[str, str] = field(default_factory=dict)  # a light: {"level": key, "hue": key, "sat": key}
     role: str | None = None
     failsafe_ok: bool | None = None  # a motor: its node brings it to 0 % without commands (D64)
+    failsafe_note: str | None = None  # why not, in plain words
     label: str = ""
 
     def info(self) -> dict:
@@ -814,7 +815,7 @@ def build_context(entries: list[dict], roles: dict[str, str], channels: list[dic
             o = Out(e["key"], e["key"], e["kind"], e.get("unit") or "", e.get("min"), e.get("max"), node,
                     e["node_name"], e["online"], label=f"{comp}.{e['channel']}")
             o.rate = e.get("rate")  # a servo's own rate limit (°/s, a motor's in %/s)
-            o.failsafe_ok = e.get("failsafe_ok")
+            o.failsafe_ok, o.failsafe_note = e.get("failsafe_ok"), e.get("failsafe_note")
             if "aoa" in (e.get("roles") or []):
                 o.role = "aoa"
             outs.append(o)
@@ -1128,7 +1129,7 @@ class Checker:
         if o.kind == "motor" and not o.failsafe_ok:
             t = self.tried
             if not (t and t.complete and t.lo == t.hi == 0.0):  # only 0 % is allowed without it
-                self.add(s, "error", MOTOR_FAILSAFE, s["out"])
+                self.add(s, "error", o.failsafe_note or MOTOR_FAILSAFE, s["out"])
         if s["mode"] == "over":
             d = seconds(s["dur"], s["dur_unit"])
             if d < MIN_TIME_S - 1e-9:

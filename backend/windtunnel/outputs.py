@@ -19,7 +19,7 @@ import logging
 import math
 from typing import Any
 
-from .nodes import NodeError, NodeHub
+from .nodes import NodeError, NodeHub, config_hash
 
 log = logging.getLogger(__name__)
 
@@ -56,13 +56,27 @@ def _deg(pct: float, motor: dict) -> float:
     return motor["min_deg"] + float(pct) / 100.0 * (motor["max_deg"] - motor["min_deg"])
 
 
-def _failsafe_to_min(comp: dict, params: dict) -> bool:
-    """Whether a servo's node brings it to its lowest end (a motor's 0 %) within 1 s when no
-    command arrives (or the link drops)."""
+MOTOR_RATE = "Set the motor's rate limit to 0 first: Nodes → Configure (the ESC ramps by itself)."
+
+
+def _not_safe(comp: dict, params: dict, row: dict, session: Any) -> str | None:
+    """Why a servo can't run a motor above 0 % (None: it can): its node must bring it to its
+    lowest end (0 %) within 1 s when no command arrives or the link drops, at once (no rate limit
+    of its own, which would slow that down), and must run the setup stored here."""
     fs = comp.get("failsafe") if isinstance(comp.get("failsafe"), dict) else {}
     lo, t, v = params.get("min_deg"), fs.get("timeout_ms"), fs.get("value")
-    return (fs.get("action") == "value" and isinstance(t, (int, float)) and 0 < t <= MOTOR_FAILSAFE_MS
-            and isinstance(v, (int, float)) and lo is not None and abs(float(v) - float(lo)) < 1e-9)
+    if not (fs.get("action") == "value" and isinstance(t, (int, float)) and 0 < t <= MOTOR_FAILSAFE_MS
+            and isinstance(v, (int, float)) and lo is not None and abs(float(v) - float(lo)) < 1e-9):
+        return MOTOR_FAILSAFE
+    if float(params.get("max_rate_deg_s") or 0) != 0:
+        return MOTOR_RATE
+    if session is None:
+        return "The node is offline."
+    if getattr(session, "config_error", None):
+        return f"The node did not take its setup ({session.config_error}): fix it in Nodes → Configure."
+    if getattr(session, "running_hash", None) != config_hash(row.get("config")):
+        return "The node does not run its stored setup yet: wait until it has taken it."
+    return None
 
 
 def _kind(driver: str, channel: str, unit: str) -> str:
@@ -91,7 +105,13 @@ class Outputs:
         self.roles: dict[str, str] = dict(db.get_setting("output_roles", {}) or {})
         self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
         self.motors: dict[str, dict] = dict(db.get_setting("output_motors", {}) or {})  # key -> {"max": %}
+        self._zero: dict[str, float] = {}  # each motor's 0 % (its lowest angle), for motors_running()
         self._tasks: set[asyncio.Task] = set()
+        # A motor never resumes by itself: not after a restart (a crash, a power cut), and not when
+        # its node connects again (after a dropped link or a reboot, which applies the first
+        # setpoint without a rate limit). It starts again only when set again.
+        hub.on_session.append(lambda did: self.stop_motors("node connected", did))
+        self.stop_motors("startup")
 
     # --- what there is ----------------------------------------------------------------------
     def entries(self) -> list[dict]:
@@ -120,11 +140,13 @@ class Outputs:
                     now = self.store.current(f"{key}_cmd")
                     value, reported = self.values.get(key), now[1] if now else None
                     motor = None
+                    note = None
                     if servo and key in self.motors and lo is not None and hi is not None and hi > lo:
                         span = float(hi) - float(lo)
                         motor = {"max": float(self.motors[key]["max"]), "min_deg": float(lo), "max_deg": float(hi),
                                  "min_us": params.get("min_us"), "max_us": params.get("max_us")}
                         kind, lo, hi = "motor", 0.0, motor["max"]
+                        self._zero[key] = motor["min_deg"]
                         value, reported = (None if x is None else _pct(x, motor) for x in (value, reported))
                         rate = rate and rate / span * 100.0
                     out.append({
@@ -136,7 +158,9 @@ class Outputs:
                         "roles": [r for r, k in self.roles.items() if k == key],
                         "dashboard": key in self.dashboard,
                         "motor": motor,
-                        "failsafe_ok": _failsafe_to_min(comp, params) if servo else None,
+                        "failsafe_ok": (note := _not_safe(comp, params, row, self.hub.sessions.get(did))) is None
+                        if servo else None,
+                        "failsafe_note": note if servo else None,
                     })
         return out
 
@@ -181,7 +205,7 @@ class Outputs:
                 raise OutputError("out_of_range", f"{e['component']} on {e['node_name']} goes from {lo:g}{unit} to {hi:g}{unit}.")
             if e["kind"] == "motor":
                 if value > 0 and not e["failsafe_ok"]:
-                    raise OutputError("motor_failsafe", MOTOR_FAILSAFE)
+                    raise OutputError("motor_failsafe", e["failsafe_note"] or MOTOR_FAILSAFE)
                 value = _deg(value, e["motor"])  # the node gets the servo angle
             if strict and not e["online"]:
                 raise OutputError("offline", f"The node “{e['node_name']}” is offline: {e['component']} can't be set.")
@@ -249,14 +273,33 @@ class Outputs:
         self.events("outputs.changed", {"key": key, "motor": self.motors.get(key)})
         return self._entry(key)
 
-    def stop_motors(self, reason: str = "") -> None:
-        """Every motor to 0 % at once (STOP, an alarm, the end of a sequence). Never waits for a
-        node: the value is stored and sent in the background (the repeater sends it too), so a
-        node whose connection hangs cannot hold up a STOP."""
+    def motors_running(self) -> bool:
+        """Whether a motor is set above 0 % (cheap: called by the control loop)."""
+        return any(self.values.get(k, z) > z + 1e-9 for k, z in self._zero.items() if k in self.motors)
+
+    def motor_nodes(self) -> set[str]:
+        return {e["node"] for e in self.entries() if e["kind"] == "motor"}
+
+    def stop_motors(self, reason: str = "", node: str | None = None) -> None:
+        """Every motor (of one node, or all) to 0 % at once (STOP, an alarm, the end of a
+        sequence, a node that connects). Never waits for a node: the value is stored and sent in
+        the background (the repeater sends it too), so a node whose connection hangs cannot hold
+        up a STOP."""
         changed: dict[str, float] = {}
         nodes: set[str] = set()
-        for e in self.entries():
-            if e["kind"] == "motor":
+        entries = self.entries()
+        # A motor whose output is not known right now (its node's driver list not there yet) has
+        # no 0 % to send: its value is forgotten, so nothing is sent for it until it is set again.
+        known = {e["key"] for e in entries}
+        alias = self.hub.alias_of(node) if node else None
+        for k in [k for k in self.motors if k not in known and k in self.values]:
+            if alias is None and node is not None:
+                break
+            if node is None or k.startswith(f"{alias}."):
+                self.values.pop(k)
+                changed[k] = 0.0
+        for e in entries:
+            if e["kind"] == "motor" and (node is None or e["node"] == node):
                 lo = e["motor"]["min_deg"]
                 if self.values.get(e["key"]) != lo:
                     changed[e["key"]] = 0.0
@@ -264,7 +307,7 @@ class Outputs:
                 self._next_version += 1
                 self._version[e["key"]] = self._next_version
                 nodes.add(e["node"])
-        if not nodes:
+        if not nodes and not changed:
             return
         try:
             self.save()
@@ -275,6 +318,15 @@ class Outputs:
         if changed:
             self.db.event("output.motors_stopped", {"reason": reason, "keys": sorted(changed)})
             self.events("outputs.changed", {"values": changed})
+
+    async def stop_motors_now(self, reason: str, node: str) -> None:
+        """A node's motors to 0 % and sent before going on (before its setup changes); a node
+        that does not answer within MOTOR_SEND_S is left to its failsafe."""
+        self.stop_motors(reason, node)
+        try:
+            await asyncio.wait_for(self._send(node), MOTOR_SEND_S)
+        except Exception:  # noqa: BLE001 - the failsafe and the repeater still bring it to 0 %
+            log.warning("motor 0 %% not sent to %s before its setup changed", node)
 
     def _send_soon(self, device_id: str) -> None:
         try:
@@ -334,8 +386,8 @@ class Outputs:
             if k not in now:
                 continue
             lo, hi = now[k]["min"], now[k]["max"]
-            if now[k]["kind"] == "motor":  # values are kept as the servo angle
-                lo, hi = now[k]["motor"]["min_deg"], _deg(now[k]["max"], now[k]["motor"])
+            if now[k]["kind"] == "motor":  # a new setup: the motor is at 0 % of it (an angle kept would mean
+                lo = hi = now[k]["motor"]["min_deg"]  # another throttle on a new range)
             nv = min(max(v, lo), hi) if lo is not None and hi is not None else v
             values[k] = nv
             if nv != v:

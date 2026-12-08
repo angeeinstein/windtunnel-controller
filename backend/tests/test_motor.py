@@ -10,7 +10,8 @@ import pytest
 from test_sequences import CATALOG, Tunnel
 
 from windtunnel import sequence_lang as L
-from windtunnel.outputs import MOTOR_FAILSAFE, OutputError
+from windtunnel.nodes import config_hash
+from windtunnel.outputs import MOTOR_FAILSAFE, MOTOR_RATE, OutputError
 
 FAILSAFE_0 = {"timeout_ms": 500, "action": "value", "value": 0}
 
@@ -26,16 +27,17 @@ def client(tmp_path):
         yield c
 
 
-def add_prop_node(t: Tunnel, failsafe: dict | None = FAILSAFE_0) -> list[dict]:
-    """A node with a servo output "prop" (0-180°, 1000-2000 µs) and an LED strip, both online."""
+def add_prop_node(t: Tunnel, failsafe: dict | None = FAILSAFE_0, rate: float = 0) -> list[dict]:
+    """A node with a servo output "prop" (0-180°, 1000-2000 µs) and an LED strip, both online and
+    running the stored setup."""
     sent: list[dict] = []
     comps = [{"id": "prop", "driver": "servo_pwm", "pins": {"signal": 26},
-              "params": {"min_us": 1000, "max_us": 2000, "min_deg": 0, "max_deg": 180, "max_rate_deg_s": 90},
+              "params": {"min_us": 1000, "max_us": 2000, "min_deg": 0, "max_deg": 180, "max_rate_deg_s": rate},
               **({"failsafe": failsafe} if failsafe else {})},
              {"id": "strip", "driver": "pwm_out", "pins": {"pin": 27}}]
+    cfg = {"schema": 1, "batch_ms": 100, "components": comps}
     t.core.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
-                      ("wt-prop", "Prop node", "propnode", "", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}),
-                       "", "h-sim"))
+                      ("wt-prop", "Prop node", "propnode", "", json.dumps(cfg), config_hash(cfg), "h-sim"))
 
     async def send(msg):
         sent.append(msg)
@@ -43,7 +45,8 @@ def add_prop_node(t: Tunnel, failsafe: dict | None = FAILSAFE_0) -> list[dict]:
     from types import SimpleNamespace
 
     t.core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
-                                                     ota=None, config_error=None, drops=0, shift_us=0, adopted=True)
+                                                     ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                     running_hash=config_hash(cfg))
     return sent
 
 
@@ -56,11 +59,12 @@ async def test_a_servo_becomes_a_motor_in_percent_on_the_same_signal(tmp_path):
     sent = add_prop_node(t)
     o = t.core.outputs
     e = entry(t)
-    assert (e["kind"], e["unit"], e["motor"], e["failsafe_ok"], e["rate"]) == ("angle", "°", None, True, 90.0)
+    assert (e["kind"], e["unit"], e["motor"], e["failsafe_ok"], e["rate"]) == ("angle", "°", None, True, None)
     await o.set({"propnode.prop.angle": 90.0})  # a servo angle, before it is a motor
     e = await o.set_motor("propnode.prop.angle", True, 60)
-    assert {k: e[k] for k in ("kind", "unit", "min", "max", "value", "rate", "failsafe_ok")} == {
-        "kind": "motor", "unit": "%", "min": 0.0, "max": 60.0, "value": 0.0, "rate": 50.0, "failsafe_ok": True}
+    assert {k: e[k] for k in ("kind", "unit", "min", "max", "value", "rate", "failsafe_ok", "failsafe_note")} == {
+        "kind": "motor", "unit": "%", "min": 0.0, "max": 60.0, "value": 0.0, "rate": None, "failsafe_ok": True,
+        "failsafe_note": None}
     assert e["motor"] == {"max": 60.0, "min_deg": 0.0, "max_deg": 180.0, "min_us": 1000, "max_us": 2000}
     assert o.values["propnode.prop.angle"] == 0.0  # the angle it held never becomes a throttle
     # % in, the servo's angle out (so 1000-2000 µs on the node), and back
@@ -99,6 +103,7 @@ async def test_a_motor_needs_a_failsafe_to_0_percent(tmp_path):
         cfg = json.loads(t.core.db.query("SELECT config FROM nodes WHERE device_id='wt-prop'")[0]["config"])
         cfg["components"][0]["failsafe"] = fs
         t.core.db.execute("UPDATE nodes SET config=? WHERE device_id='wt-prop'", (json.dumps(cfg),))
+        t.core.hub.sessions["wt-prop"].running_hash = config_hash(cfg)  # the node runs it
         assert entry(t)["failsafe_ok"] is ok, fs
 
 
@@ -164,7 +169,7 @@ async def test_motors_in_the_language(tmp_path):
     await t.core.outputs.set_motor("propnode.prop.angle", True, 60)
     ctx = t.core.sequences.context()
     o = ctx.resolve("prop")[0]
-    assert (o.kind, o.unit, o.min, o.max, o.failsafe_ok, o.rate) == ("motor", "%", 0.0, 60.0, True, 50.0)
+    assert (o.kind, o.unit, o.min, o.max, o.failsafe_ok, o.rate) == ("motor", "%", 0.0, 60.0, True, None)
 
     def msgs(code):
         return [p["message"] for p in L.analyse(code, ctx)["problems"]]
@@ -189,7 +194,7 @@ def test_the_motor_endpoint_and_the_names(client):
     core = client.app.state.core
     core.hub.catalog_cache["h-sim"] = CATALOG
     comps = [{"id": "prop", "driver": "servo_pwm", "pins": {"signal": 26}, "failsafe": FAILSAFE_0,
-              "params": {"min_us": 1000, "max_us": 2000, "min_deg": 0, "max_deg": 180}},
+              "params": {"min_us": 1000, "max_us": 2000, "min_deg": 0, "max_deg": 180, "max_rate_deg_s": 0}},
              {"id": "strip", "driver": "pwm_out", "pins": {"pin": 27}}]
     core.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
                     ("wt-prop", "Prop node", "propnode", "", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}),
@@ -199,7 +204,8 @@ def test_the_motor_endpoint_and_the_names(client):
         pass
 
     core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
-                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True)
+                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                   running_hash=config_hash(core.hub.node_rows()["wt-prop"]["config"]))
     url = "/api/outputs/propnode.prop.angle/motor"
     assert client.put(url, json={"on": True, "max": 60}).status_code == 403
     client.post("/api/auth/unlock", json={"pin": "1234"})
@@ -220,3 +226,159 @@ def test_the_motor_endpoint_and_the_names(client):
     client.post("/api/control/stop")
     assert core.outputs.values["propnode.prop.angle"] == 0.0
     assert client.put(url, json={"on": False}).json()["kind"] == "angle"
+
+
+# ---------------------------------------------------------------- review: a motor never starts by itself
+K = "propnode.prop.angle"
+
+
+def set_config(t: Tunnel, change) -> None:
+    """The node's setup changed (as PUT /api/nodes/{id}/config stores it), and the node runs it."""
+    cfg = t.core.hub.node_rows()["wt-prop"]["config"]
+    change(cfg["components"][0])
+    t.core.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id='wt-prop'", (json.dumps(cfg), config_hash(cfg)))
+    t.core.hub.sessions["wt-prop"].running_hash = config_hash(cfg)
+    t.core.outputs.prune()
+
+
+async def test_a_motor_never_resumes_after_a_restart_or_a_reconnect(tmp_path):
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    await o.set({K: 50.0})
+    # the node connects again (a dropped link, a reboot): before it gets anything, its motor is 0 %
+    for fn in t.core.hub.on_session:
+        fn("wt-prop")
+    assert o.values[K] == 0.0
+    ev = t.core.db.last_event("output.motors_stopped", 2**62)["data"]
+    assert ev == {"reason": "node connected", "keys": [K]}
+    # a crash or power cut: the next start does not send the stored throttle
+    await o.set({K: 50.0})
+    t.core.db.execute("INSERT INTO catalogs(hash, data) VALUES('h-sim', ?)", (json.dumps(CATALOG),))
+    c2 = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    c2.hub.catalog_cache["h-sim"] = CATALOG
+    assert c2.outputs.values[K] == 0.0 and c2.db.get_setting("outputs")[K] == 0.0
+    assert c2.db.last_event("output.motors_stopped", 2**62)["data"]["reason"] == "startup"
+
+
+def test_the_hub_asks_before_the_node_gets_anything():
+    import inspect
+
+    from windtunnel.nodes import NodeHub
+
+    src = inspect.getsource(NodeHub._serve)
+    assert src.index("for fn in self.on_session") < src.index("self.sessions[did] = sess") < src.index("await sess.send(welcome)")
+
+
+@pytest.mark.parametrize("change", ["failsafe_hold", "min_deg", "max_deg"])
+async def test_a_new_node_setup_puts_its_motor_to_0(tmp_path, change):
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    await o.set({K: 80.0})
+    if change == "failsafe_hold":
+        set_config(t, lambda c: c.update(failsafe={"timeout_ms": 1000, "action": "hold"}))
+    elif change == "min_deg":
+        set_config(t, lambda c: (c["params"].update(min_deg=-90), c["failsafe"].update(value=-90)))
+    else:
+        set_config(t, lambda c: c["params"].update(max_deg=90))
+    e = entry(t)
+    assert e["value"] == 0.0 and o.values[K] == e["motor"]["min_deg"]
+    if change == "failsafe_hold":
+        assert e["failsafe_ok"] is False and e["failsafe_note"] == MOTOR_FAILSAFE
+
+
+def test_the_setup_endpoint_stops_the_motor_first_and_waits_for_a_sequence(client):
+    from types import SimpleNamespace
+
+    core = client.app.state.core
+    core.hub.catalog_cache["h-sim"] = CATALOG
+    comps = [{"id": "prop", "driver": "servo_pwm", "pins": {"signal": 26}, "failsafe": FAILSAFE_0,
+              "params": {"min_us": 1000, "max_us": 2000, "min_deg": 0, "max_deg": 180, "max_rate_deg_s": 0}}]
+    cfg = {"schema": 1, "batch_ms": 100, "components": comps}
+    core.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                    ("wt-prop", "Prop node", "propnode", "", json.dumps(cfg), config_hash(cfg), "h-sim"))
+    sent: list = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
+                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                   running_hash=config_hash(cfg))
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    client.put(f"/api/outputs/{K}/motor", json={"on": True, "max": 100})
+    assert client.put("/api/outputs", json={"values": {K: 60}}).status_code == 200
+    core.sequences._starting = 1  # a sequence is starting
+    new = {**cfg, "components": [{**comps[0], "failsafe": {"timeout_ms": 1000, "action": "hold"}}]}
+    r = client.put("/api/nodes/wt-prop/config", json={"config": new})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "running"
+    core.sequences._starting = None
+    order: list = []
+
+    async def command(did, cmd, args):
+        order.append((cmd, sent[-1]["v"]["prop.angle"]))  # what the node had been sent when its setup came
+
+    core.hub.command = command
+    assert client.put("/api/nodes/wt-prop/config", json={"config": new}).json()["applied"] is True
+    assert order == [("config.set", 0.0)] and core.outputs.values[K] == 0.0  # 0 % sent before the new setup
+
+
+async def test_a_motor_needs_no_rate_limit_and_the_setup_the_node_runs(tmp_path):
+    t = Tunnel(tmp_path)
+    add_prop_node(t, rate=90)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    e = entry(t)
+    assert e["failsafe_ok"] is False and e["failsafe_note"] == MOTOR_RATE and e["rate"] == 50.0
+    with pytest.raises(OutputError, match="rate limit to 0"):
+        await o.set({K: 10.0})
+    set_config(t, lambda c: c["params"].update(max_rate_deg_s=0))
+    assert entry(t)["failsafe_ok"] is True
+    s = t.core.hub.sessions["wt-prop"]
+    s.running_hash = "sha256:other"  # the node still runs an older setup
+    assert entry(t)["failsafe_note"] == "The node does not run its stored setup yet: wait until it has taken it."
+    s.running_hash, s.config_error = config_hash(t.core.hub.node_rows()["wt-prop"]["config"]), "pin 26 is in use"
+    assert entry(t)["failsafe_note"].startswith("The node did not take its setup (pin 26 is in use)")
+    s.config_error = None
+    del t.core.hub.sessions["wt-prop"]
+    assert entry(t)["failsafe_note"] == "The node is offline."
+
+
+async def test_no_screen_stops_a_motor_run_with_the_fan_off(tmp_path):
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    o = t.core.outputs
+    await o.set_motor(K, True, 100)
+    await o.set({K: 40.0})
+    c = t.control
+    assert c.mode == "stopped" and c.motors_running()
+    c.ui_clients, c.last_client_seen = 0, -1e9
+    c.tick(0.05)
+    assert entry(t)["value"] == 0.0 and c.alarm["message"] == "No screen connected: the motors were stopped."
+    assert not c.motors_running()
+
+
+def test_a_motor_is_recorded_as_its_servo_angle(tmp_path):
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    t.core.hub._define_channels("wt-prop")
+    assert t.store.channels[f"{K}_cmd"].unit == "°"  # results and exports read it in degrees, as it is
+
+
+async def test_a_motor_unknown_at_the_start_is_not_sent_at_all(tmp_path):
+    from windtunnel.app import Core
+    from windtunnel.config import Settings
+
+    t = Tunnel(tmp_path)
+    add_prop_node(t)
+    await t.core.outputs.set_motor(K, True, 100)
+    await t.core.outputs.set({K: 50.0})
+    # the node's driver list is not in the database: its outputs are unknown at the start
+    c2 = Core(Settings(mode="dev", data_dir=tmp_path), start_sim=False)
+    assert K not in c2.outputs.values and K not in c2.db.get_setting("outputs")
