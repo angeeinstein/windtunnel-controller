@@ -133,6 +133,17 @@ class SequenceRunner:
                 ctx.initial[o.key] = initial.get(o.parts.get("level", ""))
         return ctx
 
+    def names(self) -> dict:
+        """The names code uses, exactly as the check resolves them (for the block editor's
+        pickers): every output under its own name, the channels conditions read, and the names
+        the tunnel keeps for itself."""
+        ctx = self.context()
+        outs = [{**{k: v for k, v in o.info().items() if k != "node"}, "label": o.label, "node": o.node,
+                 "node_name": o.node_name, "builtin": o.node is None} for o in ctx.outputs]
+        reserved = ["airspeed", "fan"] + (["aoa"] if any(o.role == "aoa" for o in ctx.outputs) else [])
+        return {"outputs": outs, "channels": [{"name": n, "key": c["key"], "unit": c["unit"]} for n, c in ctx.channels.items()],
+                "reserved": reserved}
+
     # --- saved sequences ------------------------------------------------------------------------
     @staticmethod
     def _entry(r: dict, ctx: L.Context) -> dict:

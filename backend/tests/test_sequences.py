@@ -1053,3 +1053,25 @@ def test_many_loop_variables_in_one_value_are_checked_within_bounds(ctx):
     code = "".join(f"for a{i} = [0 2.5]\n" for i in range(12)) + "set airspeed to " + " + ".join(f"a{i}" for i in range(12)) \
         + "\n" + "end\n" * 12
     assert messages(code, ctx) == [f"airspeed: 30 m/s is above the maximum airspeed of 25 m/s ({' + '.join(f'a{i}' for i in range(12))} goes up to 30)."]
+
+
+def test_the_names_endpoint_gives_the_names_the_check_uses(client):
+    core = client.app.state.core
+    core.hub.catalog_cache["h-sim"] = CATALOG
+    comps = [{"id": "fan", "driver": "gpio_out", "pins": {"pin": 4}},
+             {"id": "aoa", "driver": "servo_pwm", "pins": {"signal": 25}, "params": {"min_deg": -15, "max_deg": 25}}]
+    core.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                    ("wt-x", "Model node", "model", "", json.dumps({"schema": 1, "batch_ms": 100, "components": comps}), "", "h-sim"))
+    r = client.get("/api/sequences/names").json()
+    assert set(r) == {"outputs", "channels", "reserved"} and r["reserved"] == ["airspeed", "fan"]
+    outs = {o["key"]: o for o in r["outputs"]}
+    assert outs["fan"] == {"name": "fan", "key": "fan", "label": "Fan power", "kind": "fan", "unit": "%", "min": 0.0,
+                           "max": 100.0, "node": None, "node_name": None, "online": True, "builtin": True}
+    # a component called fan can't be "fan": that is the tunnel's fan
+    assert outs["model.fan.state"]["name"] == "model.fan" and outs["model.fan.state"]["builtin"] is False
+    assert outs["model.aoa.angle"]["name"] == "aoa" and outs["model.aoa.angle"]["node_name"] == "Model node"
+    assert outs["model.aoa.angle"]["online"] is False and outs["airspeed"]["max"] == 30.0
+    assert {"name": "tair", "key": "tair", "unit": "°C"} in r["channels"]
+    # each name is one the check accepts for that output
+    for o in r["outputs"]:
+        assert core.sequences.context().resolve(o["name"])[0].key == o["key"]

@@ -898,6 +898,12 @@ async def sequences(c: Core = Depends(core)) -> dict:
     return {"sequences": await c.sequences.list(), "status": c.sequences.status()}
 
 
+@router.get("/sequences/names")
+def sequence_names(c: Core = Depends(core)) -> dict:
+    """The output and channel names sequences use, as the check resolves them."""
+    return c.sequences.names()
+
+
 @router.post("/sequences/check")
 async def check_sequence(body: CheckBody, c: Core = Depends(core)) -> dict:
     """Reads code, or a program tree from the block editor, and checks it against the tunnel as
