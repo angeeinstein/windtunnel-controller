@@ -288,6 +288,15 @@ body.conn-lost .live-badge{visibility:hidden}
 }
 .keypad .disp{font-family:var(--f-num);font-size:52px;font-weight:600;text-align:right;padding:8px 14px;border-radius:var(--r-sm);background:var(--panel-2);border:1px solid var(--line);min-height:76px;font-variant-numeric:tabular-nums}
 .keypad .disp small{font-size:20px;color:var(--muted);margin-left:6px}
+/* the keypad: display, unit and names, then the keys; side by side on short screens (the kiosk) */
+.kpw{display:flex;flex-direction:column;gap:12px}
+.kpl{display:flex;flex-direction:column;gap:10px;min-width:0}
+@media (max-height:860px){.kpw .keys button{min-height:54px}}
+@media (max-height:520px){
+  .kpw{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px;align-items:start}
+  .kpw .keys button{min-height:46px;font-size:22px}
+  .keypad .disp{font-size:38px;min-height:56px;padding:4px 12px}
+}
 /* the touchscreen's own keyboard (ui/keyboard, D49) */
 .modal.kbd{width:min(1240px,100%)}
 .kbd-field{display:flex;gap:8px;align-items:stretch}
