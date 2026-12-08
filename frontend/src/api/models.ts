@@ -361,6 +361,8 @@ export type Stmt = SetStmt | WaitStmt | CaptureStmt | TextStmt | ForStmt | Repea
 export interface Program {
   body: Stmt[];
   at_end: Stmt[];
+  /** comments after the at end block, when there are any (kept as they are) */
+  after?: Stmt[];
 }
 
 export interface Problem {
@@ -479,7 +481,7 @@ export interface SequenceEnded {
 }
 
 export interface ResultColumn {
-  /** `set_airspeed` for a setting, else the name */
+  /** unique: `set_airspeed` for a setting, `airspeed_loop` for a loop variable named like a channel */
   key: string;
   name: string;
   group: 'vars' | 'set' | 'values';

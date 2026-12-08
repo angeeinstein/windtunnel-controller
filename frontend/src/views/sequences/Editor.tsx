@@ -66,26 +66,33 @@ export function SeqEditor({ id }: { id: number }) {
   const [tab, setTab] = useState<SideTab>('check');
   const [flash, setFlash] = useState<{ id: string; n: number } | null>(null);
   const [goto, setGoto] = useState<{ line: number; n: number } | null>(null);
-  const [saveState, setSaveState] = useState<SaveState>('saved');
+  const [save, setSave] = useState<{ state: SaveState; err: string }>({ state: 'saved', err: '' });
   const [hist, setHist] = useState<{ list: string[]; pos: number }>({ list: [], pos: 0 });
   const reqN = useRef(0);
   const typing = useRef<number | undefined>(undefined);
+  /** code typed but not yet checked (the 250 ms after a key) */
+  const typed = useRef<string | null>(null);
+  // The blocks show the tree of the code checked last. While newer code waits for its check (or
+  // the check failed), they wait too: an edit from the old tree would undo the typing.
+  const [stale, setStale] = useState(false);
   const progRef = useRef<Program | null>(null);
   progRef.current = res?.program ?? null;
 
+  useEffect(() => {
+    lastView = view;
+  }, [view]);
   const setView = (v: 'blocks' | 'code') => {
-    lastView = v;
     setViewState(v);
+    if (v === 'blocks' && typed.current !== null) {
+      pushHist(typed.current);
+      checkTyped();
+    }
   };
 
   // ---------------------------------------------------------------- saving
-  const nameRef = useRef(name);
-  nameRef.current = name;
-  const codeRef = useRef(code);
-  codeRef.current = code;
-  const [saver] = useState(() => new Saver(id, setSaveState));
+  const [saver] = useState(() => new Saver(id, (state, err = '') => setSave({ state, err })));
   const flush = () => saver.flush();
-  const queueSave = (p: Partial<{ name: string; code: string }>) => saver.queue({ name: nameRef.current, code: codeRef.current, ...p });
+  const queueSave = (c: string) => saver.queue(c);
   // leaving the editor (or the page) saves what is still waiting
   useEffect(() => {
     const out = () => void saver.flush();
@@ -96,23 +103,38 @@ export function SeqEditor({ id }: { id: number }) {
     };
   }, [saver]);
 
-  const pushHist = (c: string) =>
-    setHist((h) => (h.list[h.pos] === c ? h : { list: [...h.list.slice(0, h.pos + 1), c].slice(-200), pos: Math.min(h.pos + 1, 199) }));
+  const pushHist = (c: string) => setHist((h) => histWith(h, c));
+  /** Checks code, or a changed tree. Only the newest request's answer counts: typing or another
+      edit meanwhile makes an older one void. */
   const check = (body: { code: string } | { program: Program }, fromBlocks: boolean) => {
     const n = ++reqN.current;
+    if (!fromBlocks) setStale(true);
     checkSequence(body).then(
       (r) => {
         if (n !== reqN.current) return;
         setCheckErr('');
+        setStale(false);
         setRes(r);
         if (fromBlocks) {
           setCode(r.code);
           pushHist(r.code);
-          queueSave({ code: r.code });
+          queueSave(r.code);
         }
       },
-      (e: unknown) => n === reqN.current && setCheckErr(errorMessage(e)),
+      (e: unknown) => {
+        if (n !== reqN.current) return;
+        setCheckErr(errorMessage(e));
+        setStale(true);
+      },
     );
+  };
+  /** The code typed in the last 250 ms: checked now (before Undo, a switch to Blocks). */
+  const checkTyped = (): string | null => {
+    window.clearTimeout(typing.current);
+    const c = typed.current;
+    typed.current = null;
+    if (c !== null) check({ code: c }, false);
+    return c;
   };
   const checkRef = useRef(check);
   checkRef.current = check;
@@ -131,27 +153,34 @@ export function SeqEditor({ id }: { id: number }) {
       setSeq(s);
       setName(s.name);
       setCode(s.code);
+      saver.init(s.name, s.code);
       setHist({ list: [s.code], pos: 0 });
       checkRef.current({ code: s.code }, false);
     }, fail);
     return () => {
       live = false;
     };
-  }, [id]);
+  }, [id, saver]);
 
   // ---------------------------------------------------------------- history
-  const jump = (d: -1 | 1) => {
-    const pos = hist.pos + d;
-    if (pos < 0 || pos >= hist.list.length) return;
+  const jump = (d: -1 | 1) =>
     guard(() => {
-      const c = hist.list[pos];
-      setHist({ ...hist, pos });
+      // what was typed just now is a step of its own, so Undo goes back to before it
+      window.clearTimeout(typing.current);
+      const h = typed.current !== null ? histWith(hist, typed.current) : hist;
+      typed.current = null;
+      const pos = h.pos + d;
+      if (pos < 0 || pos >= h.list.length) {
+        setHist(h);
+        return;
+      }
+      const c = h.list[pos];
+      setHist({ ...h, pos });
       setCode(c);
-      queueSave({ code: c });
+      queueSave(c);
       check({ code: c }, false);
       if (d < 0) toast('Undone');
     });
-  };
 
   // ---------------------------------------------------------------- changing
   const guard = (fn: () => void) => (isAdmin() ? fn() : requireAdmin(fn, WHY));
@@ -167,7 +196,7 @@ export function SeqEditor({ id }: { id: number }) {
       check({ program: p }, true);
     });
   const ctx: EdCtx | null =
-    res && !res.problems.some((p) => p.syntax)
+    res && !stale && !res.problems.some((p) => p.syntax)
     ? {
         program: res.program,
         outs,
@@ -185,21 +214,21 @@ export function SeqEditor({ id }: { id: number }) {
     : null;
   const onCode = (c: string) => {
     setCode(c);
-    queueSave({ code: c });
+    queueSave(c);
+    // an answer still on its way is for older code now
+    reqN.current++;
+    setStale(true);
+    typed.current = c;
     window.clearTimeout(typing.current);
     typing.current = window.setTimeout(() => {
       pushHist(c);
-      check({ code: c }, false);
+      checkTyped();
     }, 250);
   };
+  /** The name changes only once the server has taken it (it must be unique). */
   const rename = () =>
     guard(() =>
-      promptText('Rename the sequence', 'Name', name, (v) => {
-        setName(v);
-        nameRef.current = v;
-        queueSave({ name: v });
-        void flush();
-      }),
+      promptText('Rename the sequence', 'Name', name, (v) => void saver.rename(v).then((ok) => ok && setName(v))),
     );
   const remove = () =>
     guard(() =>
@@ -312,12 +341,31 @@ export function SeqEditor({ id }: { id: number }) {
             <Icon name="redo" />
           </button>
           <span className="sp" style={{ flex: 1 }} />
-          <span className={`sq-saved ${saveState === 'error' ? 'err' : ''}`}>
-            {!admin ? 'Changing it needs the admin PIN' : saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Not saved yet' : 'Changes are saved as you go'}
+          <span className={`sq-saved ${save.state === 'error' ? 'err' : ''}`}>
+            {!admin ? 'Changing it needs the admin PIN' : save.state === 'saving' ? 'Saving…' : save.state === 'error' ? 'Not saved yet' : 'Changes are saved as you go'}
           </span>
         </div>
       </div>
-      {checkErr ? <div className="note crit">The check did not answer: {checkErr}</div> : null}
+      {save.state === 'error' ? (
+        <div className="note crit sq-note-row" role="alert">
+          <span>
+            <b>Your last changes are not saved yet.</b> {save.err}
+          </span>
+          <button className="btn sm" onClick={() => void flush()}>
+            Try again
+          </button>
+        </div>
+      ) : null}
+      {checkErr ? (
+        <div className="note crit sq-note-row" role="alert">
+          <span>
+            <b>The check did not answer:</b> {checkErr} The blocks wait until the code has been checked.
+          </span>
+          <button className="btn sm" onClick={() => check({ code }, false)}>
+            Check again
+          </button>
+        </div>
+      ) : null}
       <div className="sq-cols">
         <section className="panel">
           {view === 'code' ? (
@@ -365,6 +413,11 @@ export function SeqEditor({ id }: { id: number }) {
                   to move
                 </span>
               </div>
+              {stale && !checkErr ? (
+                <div className="sq-checking muted" role="status">
+                  <span className="spin" /> Checking the code…
+                </div>
+              ) : null}
               <Blocks
                 program={res.program}
                 outs={outs}
@@ -384,44 +437,92 @@ export function SeqEditor({ id }: { id: number }) {
   );
 }
 
+/** The history with one more step (none when it is the same code). */
+function histWith(h: { list: string[]; pos: number }, c: string): { list: string[]; pos: number } {
+  if (h.list[h.pos] === c) return h;
+  const list = [...h.list.slice(0, h.pos + 1), c].slice(-200);
+  return { list, pos: list.length - 1 };
+}
+
 /** Saves the sequence a moment after the last change, and at once when asked (before Run, when
-    leaving). Asks for the PIN again when the unlock ran out meanwhile. */
+    leaving). One save at a time, in order, so an older one never overwrites newer code; flush()
+    resolves once everything typed so far is stored. Asks for the PIN again when the unlock ran
+    out meanwhile. */
 class Saver {
-  private pending: { name: string; code: string } | null = null;
+  private name = '';
+  private code = '';
+  private dirty = false;
+  private ok = true;
   private timer: number | undefined;
+  private chain: Promise<boolean> = Promise.resolve(true);
   private readonly id: number;
-  private readonly onState: (s: SaveState) => void;
-  constructor(id: number, onState: (s: SaveState) => void) {
+  private readonly onState: (s: SaveState, err?: string) => void;
+  constructor(id: number, onState: (s: SaveState, err?: string) => void) {
     this.id = id;
     this.onState = onState;
   }
-  queue(p: { name: string; code: string }): void {
-    this.pending = p;
+  /** The sequence as stored. */
+  init(name: string, code: string): void {
+    this.name = name;
+    this.code = code;
+  }
+  queue(code: string): void {
+    this.code = code;
+    this.dirty = true;
     this.onState('saving');
     window.clearTimeout(this.timer);
     this.timer = window.setTimeout(() => void this.flush(), 700);
   }
   cancel(): void {
     window.clearTimeout(this.timer);
-    this.pending = null;
+    this.dirty = false;
   }
-  async flush(): Promise<boolean> {
+  flush(): Promise<boolean> {
     window.clearTimeout(this.timer);
-    const p = this.pending;
-    if (!p) return true;
-    this.pending = null;
-    this.onState('saving');
+    this.chain = this.chain.then(() => this.send());
+    return this.chain;
+  }
+  /** A new name, with the code as it is now; false (and why) when the server refuses it. */
+  rename(name: string): Promise<boolean> {
+    window.clearTimeout(this.timer);
+    this.chain = this.chain.then(async () => {
+      const code = this.code;
+      try {
+        await api.put('/api/sequences/{seq_id}', { path: { seq_id: this.id }, body: { name, code } });
+        this.name = name;
+        if (this.code === code) this.dirty = false;
+        this.done();
+        return true;
+      } catch (e) {
+        fail(e);
+        return false;
+      }
+    });
+    return this.chain;
+  }
+  private done(): void {
+    this.ok = true;
+    if (!this.dirty) this.onState('saved');
+    else this.timer = window.setTimeout(() => void this.flush(), 700);
+  }
+  private async send(): Promise<boolean> {
+    if (!this.dirty) return this.ok;
+    this.dirty = false;
+    const body = { name: this.name, code: this.code };
     try {
-      await api.put('/api/sequences/{seq_id}', { path: { seq_id: this.id }, body: p });
-      if (!this.pending) this.onState('saved');
+      await api.put('/api/sequences/{seq_id}', { path: { seq_id: this.id }, body });
+      this.done();
       return true;
     } catch (e) {
-      this.pending = this.pending ?? p;
+      if (this.code === body.code) this.dirty = true;
+      this.ok = false;
       if (e instanceof ApiError && e.code === 'admin_required') {
         setLive({ adminUntil: 0 });
         requireAdmin(() => void this.flush(), 'The admin unlock ran out. Unlock to save your changes.');
-      } else fail(e);
-      this.onState('error');
+      }
+      // also as a toast: the note at the top may be scrolled away (phones, the kiosk)
+      if (!(e instanceof ApiError && e.code === 'admin_required')) toast(`Not saved: ${errorMessage(e)} Your changes are kept here; the editor tries again with the next change.`, 'err');
+      this.onState('error', errorMessage(e));
       return false;
     }
   }

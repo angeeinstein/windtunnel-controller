@@ -4,7 +4,7 @@
    how it ended, and the way on (results, run again, edit). */
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import type { CheckResult, Sequence, SequenceEnded, SequenceStatus } from '../../api/models';
+import type { CheckResult, ResultsResponse, Sequence, SequenceEnded, SequenceStatus } from '../../api/models';
 import { dateTime } from '../../lib/format';
 import { useNow } from '../../lib/hooks';
 import { Icon } from '../../lib/icons';
@@ -52,6 +52,7 @@ export function RunView({ seqId }: { seqId: number | null }) {
   const runId = (status && status.id === id ? status.run_id : null) ?? ended?.run_id ?? lastRun;
   const outs = useSeqOutputs();
   const chans = useChanNames();
+  const [results] = useResults(runId);
   // the sequence's code, read by the server, for the blocks and the timeline
   useEffect(() => {
     if (id === null) return;
@@ -104,7 +105,7 @@ export function RunView({ seqId }: { seqId: number | null }) {
         <Icon name="back" />
         Sequences
       </a>
-      {status && status.id === id ? <Head s={status} /> : <Ended name={name} seq={seq} ev={ended} runId={runId} warnings={res?.problems.filter((p) => p.severity === 'warning') ?? []} />}
+      {status && status.id === id ? <Head s={status} /> : <Ended name={name} seq={seq} ev={ended} runId={runId} captured={!!results?.tables.length} warnings={res?.problems.filter((p) => p.severity === 'warning') ?? []} />}
       <div className="sq-runcols">
         <section className="panel">
           <div className="ph">
@@ -143,7 +144,7 @@ export function RunView({ seqId }: { seqId: number | null }) {
           ) : null}
         </div>
       </div>
-      <RunResults runId={runId} planned={res?.plan ? Object.values(res.plan.captures).reduce((a, b) => a + b, 0) : null} />
+      <RunResults runId={runId} data={results} running={!!status && status.id === id} planned={res?.plan ? Object.values(res.plan.captures).reduce((a, b) => a + b, 0) : null} />
     </div>
   );
 }
@@ -200,7 +201,7 @@ function Head({ s }: { s: SequenceStatus }) {
           <Icon name={paused ? 'play' : 'pause'} />
           {paused ? 'Resume' : 'Pause'}
         </button>
-        <button className="btn lg" disabled={!waiting} onClick={skipWait}>
+        <button className="btn lg" disabled={!waiting || paused} title={paused ? 'Resume first' : undefined} onClick={skipWait}>
           <Icon name="skip" />
           Skip wait
         </button>
@@ -213,7 +214,15 @@ function Head({ s }: { s: SequenceStatus }) {
   );
 }
 
-function Ended({ name, seq, ev, runId, warnings }: { name: string; seq: Sequence | null; ev: SequenceEnded | null; runId: number | null; warnings: CheckResult['problems'] }) {
+function Ended({ name, seq, ev, runId, captured, warnings }: {
+  name: string;
+  seq: Sequence | null;
+  ev: SequenceEnded | null;
+  runId: number | null;
+  /** the run has results rows */
+  captured: boolean;
+  warnings: CheckResult['problems'];
+}) {
   // how it ended: from the event, or (after a reload) from the sequence's last run
   const ended = ev ?? (seq?.last_run?.outcome ? { outcome: seq.last_run.outcome, message: seq.last_run.message, line: seq.last_run.line } : null);
   const seqId = seq?.id ?? ev?.id ?? 0;
@@ -239,9 +248,11 @@ function Ended({ name, seq, ev, runId, warnings }: { name: string; seq: Sequence
         </div>
       ) : null}
       <div className="sq-rbtns">
-        <button className="btn lg pri" disabled={runId === null} onClick={() => go(`sequences?results=${runId}`)}>
-          Open results
-        </button>
+        {captured ? (
+          <button className="btn lg pri" onClick={() => go(`sequences?results=${runId}`)}>
+            Open results
+          </button>
+        ) : null}
         <button className="btn lg" onClick={() => startSequence(seqId, warnings)}>
           <Icon name="play" />
           Run again
@@ -300,8 +311,7 @@ function LiveValues({ outputs, outs }: { outputs: string[]; outs: ReturnType<typ
   return <ValueCards cards={cards.slice(0, 9)} />;
 }
 
-function RunResults({ runId, planned }: { runId: number | null; planned: number | null }) {
-  const [data] = useResults(runId);
+function RunResults({ runId, planned, data, running }: { runId: number | null; planned: number | null; data: ResultsResponse | null; running: boolean }) {
   const t = data?.tables[0] ?? null;
   const flat = useMemo(() => (t ? flatTable(t) : null), [t]);
   if (runId === null) return null;
@@ -325,7 +335,7 @@ function RunResults({ runId, planned }: { runId: number | null; planned: number 
           <ResultsTable cols={flat.cols} rows={flat.rows} last={6} fresh />
         </div>
       ) : (
-        <div className="pb muted">Rows appear here as each capture finishes.</div>
+        <div className="pb muted">{running ? 'Rows appear here as each capture finishes.' : 'This run captured nothing.'}</div>
       )}
     </section>
   );

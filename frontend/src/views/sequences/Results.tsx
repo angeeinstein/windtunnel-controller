@@ -17,15 +17,19 @@ export type Flat = Record<string, number | null>;
 
 export interface Col {
   key: string;
+  /** as written (a loop variable `airspeed` has the key `airspeed_loop`) */
+  name: string;
   unit: string;
   group: 'vars' | 'set' | 'values' | 'sd';
 }
 
 export function flatTable(t: ResultTable): { cols: Col[]; rows: Flat[]; vars: string[] } {
   const cols: Col[] = [];
-  for (const c of t.columns) {
-    cols.push({ key: c.key, unit: c.unit, group: c.group });
-    if (c.group === 'values') cols.push({ key: `${c.key}_sd`, unit: c.unit, group: 'sd' });
+  // loop values first, then the settings, then the channels, as the mockup's table
+  const order = { vars: 0, set: 1, values: 2 };
+  for (const c of [...t.columns].sort((a, b) => order[a.group] - order[b.group])) {
+    cols.push({ key: c.key, name: c.group === 'set' ? `set ${c.name}` : c.name, unit: c.unit, group: c.group });
+    if (c.group === 'values') cols.push({ key: `${c.key}_sd`, name: `${c.name} spread`, unit: c.unit, group: 'sd' });
   }
   const rows = t.rows.map((r) => {
     const f: Flat = {};
@@ -70,7 +74,7 @@ export function ResultsTable({ cols, rows, last, fresh, all = false }: { cols: C
           <th className="r">#</th>
           {show.map((c) => (
             <th key={c.key} className="r">
-              {c.key.replace(/^set_/, 'set ')}
+              {c.name}
               {c.unit ? <span>{c.unit}</span> : null}
             </th>
           ))}
@@ -202,10 +206,9 @@ export function ResultsView({ run, table }: { run: number; table: string | null 
             ))}
           </select>
         ) : null}
-        {onTouchscreen ? (
+        {!t ? null : onTouchscreen ? (
           <button
             className="btn pri"
-            disabled={!t}
             onClick={() =>
               infoDialog(
                 'Export CSV',
@@ -217,17 +220,17 @@ export function ResultsView({ run, table }: { run: number; table: string | null 
             Export CSV
           </button>
         ) : (
-          <a className={`btn pri ${t ? '' : 'disabled'}`} href={exportUrl} download>
+          <a className="btn pri" href={exportUrl} download>
             <Icon name="export" />
             Export CSV
           </a>
         )}
       </div>
       {!t || !flat ? (
-        <div className="panel pb muted">No rows yet: they appear as each capture finishes.</div>
+        <div className="panel pb muted">{live ? 'No rows yet: they appear as each capture finishes.' : 'This run captured nothing: its sequence ended before a capture finished, or has no capture.'}</div>
       ) : (
         <div className="sq-rescols">
-          <PlotPanel cols={flat.cols} rows={flat.rows} vars={flat.vars} />
+          <PlotPanel key={t.name} cols={flat.cols} rows={flat.rows} vars={flat.vars} />
           <section className="panel">
             <div className="ph">
               <h2>Table</h2>
@@ -274,13 +277,16 @@ function PlotPanel({ cols, rows, vars }: { cols: Col[]; rows: Flat[]; vars: stri
   const x = axes?.x ?? presets[0]?.x ?? numeric[0]?.key ?? '';
   const y = axes?.y ?? presets[0]?.y ?? numeric[1]?.key ?? numeric[0]?.key ?? '';
   const group = vars.length > 1 ? vars[0] : null;
-  const unit = (k: string) => cols.find((c) => c.key === k)?.unit ?? '';
-  const axisTitle = (k: string) => (unit(k) ? `${k} (${unit(k)})` : k);
+  const col = (k: string) => cols.find((c) => c.key === k);
+  const axisTitle = (k: string) => {
+    const c = col(k);
+    return c?.unit ? `${c.name} (${c.unit})` : (c?.name ?? k);
+  };
   const series = (() => {
     const groups = new Map<string, Flat[]>();
     for (const r of rows) {
       if (r[x] === null || r[y] === null || r[x] === undefined || r[y] === undefined) continue;
-      const g = group ? `${group} = ${num(r[group])}` : y;
+      const g = group ? `${col(group)?.name ?? group} = ${num(r[group])}` : y;
       groups.set(g, [...(groups.get(g) ?? []), r]);
     }
     return [...groups.entries()].map(
@@ -301,7 +307,7 @@ function PlotPanel({ cols, rows, vars }: { cols: Col[]; rows: Flat[]; vars: stri
         <span className="sp" />
         {group ? (
           <span className="faint" style={{ fontSize: 14 }}>
-            one line per {group}
+            one line per {col(group)?.name ?? group}
           </span>
         ) : null}
       </div>
@@ -321,7 +327,7 @@ function PlotPanel({ cols, rows, vars }: { cols: Col[]; rows: Flat[]; vars: stri
             <select value={x} onChange={(e) => setAxes({ x: e.target.value, y })}>
               {numeric.map((c) => (
                 <option key={c.key} value={c.key}>
-                  {c.key}
+                  {c.name}
                 </option>
               ))}
             </select>
@@ -331,7 +337,7 @@ function PlotPanel({ cols, rows, vars }: { cols: Col[]; rows: Flat[]; vars: stri
             <select value={y} onChange={(e) => setAxes({ x, y: e.target.value })}>
               {numeric.map((c) => (
                 <option key={c.key} value={c.key}>
-                  {c.key}
+                  {c.name}
                 </option>
               ))}
             </select>

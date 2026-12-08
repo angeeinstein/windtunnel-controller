@@ -2,13 +2,13 @@
    node outputs, wait for the tunnel to settle and capture results. This screen is the list; the
    editor, the running view and the results are sub-screens of it (#sequences?edit=3,
    #sequences?run=3 (the running view, and how it ended), #sequences?results=12&table=polar). */
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Sequence } from '../api/models';
 import { dateTime } from '../lib/format';
 import { useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
-import { checkSequence, durText, problemText } from '../lib/sequences';
+import { checkSequence, durText, plural, problemText } from '../lib/sequences';
 import { onEvent, useLive } from '../store/live';
 import { requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
@@ -35,6 +35,12 @@ export function SequencesView() {
   const q = useHashQuery();
   const edit = q.get('edit');
   const results = q.get('results');
+  // a sub-screen opens at its top (the page may have been scrolled down in the one before)
+  const where = `${edit}|${q.get('run')}|${results}|${q.get('table')}`;
+  useLayoutEffect(() => {
+    document.getElementById('view')?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
+  }, [where]);
   if (edit) return <SeqEditor key={edit} id={Number(edit)} />;
   if (q.has('run')) return <RunView seqId={Number(q.get('run')) || null} />;
   if (results) return <ResultsView key={results} run={Number(results)} table={q.get('table')} />;
@@ -54,6 +60,10 @@ function SeqList() {
   const status = useLive((s) => s.sequence);
   const outs = useSeqOutputs();
   useEffect(() => onEvent('sequence.ended', reload), [reload]);
+  // the runs that captured something, newest first (a run without rows has no results to open)
+  const [runs, reloadRuns] = useLoad(() => api.get('/api/sequences/results/runs'));
+  useEffect(() => onEvent('results.changed', reloadRuns), [reloadRuns]);
+  const withResults = (s: Sequence) => runs?.runs.find((r) => r.sequence_id === s.id) ?? null;
   const seqs = data?.sequences ?? [];
   /** The offline nodes it uses, with the outputs on them. */
   const offlineOf = (s: Sequence): [string, string[]][] =>
@@ -83,7 +93,7 @@ function SeqList() {
           r.problems.filter((p) => p.severity === 'warning'),
         );
     }, fail);
-  const latest = seqs.filter((s) => s.last_run).sort((a, b) => b.last_run!.started - a.last_run!.started);
+
   return (
     <div className="page">
       <div className="page-h">
@@ -164,8 +174,8 @@ function SeqList() {
                       ))}
                     </div>
                     <div className="sq-acts" onClick={(e) => e.stopPropagation()}>
-                      {s.last_run ? (
-                        <button className="btn sm" onClick={() => go(`sequences?results=${s.last_run!.run_id}`)}>
+                      {withResults(s) ? (
+                        <button className="btn sm" onClick={() => go(`sequences?results=${withResults(s)!.run_id}`)}>
                           Results
                         </button>
                       ) : null}
@@ -196,13 +206,16 @@ function SeqList() {
               <h2>Latest results</h2>
             </div>
             <div className="sq-reslist">
-              {latest.length ? (
-                latest.slice(0, 4).map((s) => (
-                  <button key={s.id} onClick={() => go(`sequences?results=${s.last_run!.run_id}`)}>
-                    <b>{s.name}</b>
+              {runs?.runs.length ? (
+                runs.runs.slice(0, 4).map((r) => (
+                  <button key={r.run_id} onClick={() => go(`sequences?results=${r.run_id}`)}>
+                    <b>
+                      {r.tables.map((t) => t.name).join(', ')} <span className="muted" style={{ fontWeight: 500 }}>· {r.sequence}</span>
+                    </b>
                     <Icon name="next" />
                     <small>
-                      {dateTime(s.last_run!.started / 1e6)} · {s.last_run!.outcome ? (OUTCOME[s.last_run!.outcome] ?? s.last_run!.outcome) : 'running'}
+                      {dateTime(r.t0 / 1e6)} · {plural(r.tables.reduce((a, t) => a + t.rows, 0), 'row')}
+                      {r.t1 === null ? ' · running' : ''}
                     </small>
                   </button>
                 ))

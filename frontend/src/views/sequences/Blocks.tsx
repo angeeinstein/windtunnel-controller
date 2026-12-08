@@ -187,7 +187,16 @@ function Block({ s, p, inEnd }: { s: Stmt; p: BlocksProps; inEnd: boolean }) {
         {ro ? (
           <span style={{ width: 12, flex: 'none' }} />
         ) : (
-          <button className="sq-grip" data-grip={s.id} aria-label="Drag to move, or tap for options">
+          <button
+            className="sq-grip"
+            data-grip={s.id}
+            aria-label="Drag to move, or tap for options"
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return;
+              e.preventDefault();
+              openMenu(p, s.id, e.currentTarget);
+            }}
+          >
             <Icon name="grip" />
           </button>
         )}
@@ -517,13 +526,19 @@ function openMenu(p: BlocksProps, id: string, anchor: HTMLElement): void {
   if (!f) return;
   const { s, list, index, ref } = f;
   const parentId = ref === 'root' || ref === 'atend' ? null : ref.split('#')[0];
+  // Moving steps into a loop or condition next to the block, and out of the one it is in at
+  // its ends, as Scratch and Shortcuts do: every place is reachable without dragging.
   const move = (d: -1 | 1) =>
     ctx.edit((prog) => {
       const g = findStmt(prog, id)!;
       const j = g.index + d;
       if (j >= 0 && j < g.list.length) {
+        const into = stepInto(g.list[j], d);
         g.list.splice(g.index, 1);
-        g.list.splice(j, 0, g.s);
+        if (into) {
+          if (d < 0) into.push(g.s);
+          else into.unshift(g.s);
+        } else g.list.splice(j, 0, g.s);
         return id;
       }
       if (!parentId) return false;
@@ -533,9 +548,16 @@ function openMenu(p: BlocksProps, id: string, anchor: HTMLElement): void {
       par.list.splice(par.index + (d > 0 ? 1 : 0), 0, g.s);
       return id;
     });
+  const where = (d: -1 | 1): string => {
+    const nb = list[index + d];
+    const kind = (x: Stmt) => (x.t === 'if' ? 'condition' : 'loop');
+    if (nb) return stepInto(nb, d) ? ` (into the ${kind(nb)} ${d < 0 ? 'above' : 'below'})` : '';
+    const par = parentId ? findStmt(p.program, parentId) : null;
+    return par ? ` (out of this ${kind(par.s)})` : '';
+  };
   const items: (MenuItem | '-')[] = [
-    { icon: 'up', label: 'Move up', disabled: index === 0 && !parentId, fn: () => move(-1) },
-    { icon: 'down', label: 'Move down', disabled: index === list.length - 1 && !parentId, fn: () => move(1) },
+    { icon: 'up', label: `Move up${where(-1)}`, disabled: index === 0 && !parentId, fn: () => move(-1) },
+    { icon: 'down', label: `Move down${where(1)}`, disabled: index === list.length - 1 && !parentId, fn: () => move(1) },
     {
       icon: 'copy',
       label: 'Duplicate',
@@ -581,6 +603,14 @@ function openMenu(p: BlocksProps, id: string, anchor: HTMLElement): void {
     },
   });
   popMenu(anchor, items);
+}
+
+/** The list a block moving past `nb` steps into: the end of a loop's or condition's last part
+    (moving up), the start of its first part (moving down); null when `nb` holds no blocks. */
+function stepInto(nb: Stmt, d: -1 | 1): Stmt[] | null {
+  if (nb.t === 'for' || nb.t === 'while' || nb.t === 'repeat') return nb.body;
+  if (nb.t === 'if') return d < 0 ? (nb.else ?? nb.branches[nb.branches.length - 1].body) : nb.branches[0].body;
+  return null;
 }
 
 // ---------------------------------------------------------------- dragging
