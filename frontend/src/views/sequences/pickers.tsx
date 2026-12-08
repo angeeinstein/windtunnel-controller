@@ -237,7 +237,9 @@ export function pickOutput(ctx: EdCtx, s: SetStmt, inEnd: boolean): void {
 }
 
 /** The unit an "at … per s" ramp is written with. */
-const rateUnit = (o: SeqOutput): string => (o.unit === '°' ? 'deg' : o.unit);
+/** The unit an "at … per s" ramp is written with in code: m/s or deg, else none (a
+    percentage is a plain number there, as % starts a comment); labels keep the % sign. */
+const rateUnit = (o: SeqOutput): string | null => (o.unit === '°' || o.unit === 'deg' ? 'deg' : o.unit === 'm/s' ? 'm/s' : null);
 
 // ---------------------------------------------------------------- values
 export function pickValue(ctx: EdCtx, s: SetStmt): void {
@@ -367,7 +369,7 @@ function LightDialog({ o, value, close, onOk }: { o: SeqOutput; value: LightValu
 export function pickMode(ctx: EdCtx, s: SetStmt): void {
   const o = findOutput(ctx.outs, s.out);
   const u = o?.unit ?? '';
-  const ru = o ? rateUnit(o) : (s.rate_unit ?? '');
+  const ru = o ? rateUnit(o) : (s.rate_unit ?? null);
   const items: Choice[] = [
     { key: 'step', label: 'At once (a step)', small: 'Jumps to the new value. A servo moves at full speed.', on: s.mode === 'step' },
     {
