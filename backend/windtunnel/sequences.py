@@ -70,7 +70,8 @@ class SequenceRunner:
         self.active: dict | None = None  # {id, name, run_id, started, program, plan}
         self.task: asyncio.Task | None = None
         self.paused = False
-        self._starting = False
+        self._starting: int | None = None  # the sequence being checked before it starts
+        self._start_cancelled: str | None = None  # STOP or Stop came while it was checked
         self._reset()
         store.subscribe(self._on_samples)
         control.on_stop.append(self._on_stop)
@@ -181,6 +182,9 @@ class SequenceRunner:
         taken = self.db.query("SELECT id FROM sequences WHERE name=? AND id IS NOT ?", (name, seq_id))
         if taken:
             raise SequenceError("name_taken", f"There is a sequence called “{name}” already: choose another name.")
+        if seq_id is not None and seq_id in ((self.active or {}).get("id"), self._starting):
+            # the runner keeps the program it started with: the saved one must be the one that runs
+            raise SequenceError("running", "Stop the sequence to change it.")
         if seq_id is None:
             seq_id = self.db.execute("INSERT INTO sequences(name, code, updated) VALUES(?,?,?)", (name, code, now_us())).lastrowid
         elif not self.db.execute("UPDATE sequences SET name=?, code=?, updated=? WHERE id=?", (name, code, now_us(), seq_id)).rowcount:
@@ -217,7 +221,7 @@ class SequenceRunner:
 
     # --- starting and the operator's commands ---------------------------------------------------
     def _can_start(self) -> None:
-        if self.active or self._starting:
+        if self.active or self._starting is not None:
             name = self.active["name"] if self.active else "Another sequence"
             raise SequenceError("busy", f"“{name}” is running. Stop it first." if self.active else
                                 "Another sequence is starting.")
@@ -235,11 +239,14 @@ class SequenceRunner:
             raise SequenceError("not_found", "There is no such sequence.")
         r = rows[0]
         ctx = self.context()
-        self._starting = True
+        self._starting, self._start_cancelled = seq_id, None
         try:
             res = await asyncio.to_thread(L.analyse, r["code"], ctx)
         finally:
-            self._starting = False
+            self._starting = None
+        if self._start_cancelled:  # STOP while it was checked: it never starts (nor touches the fan)
+            msg, self._start_cancelled = self._start_cancelled, None
+            raise SequenceError("cannot_start", msg)
         self._can_start()  # again: things may have changed while it was checked
         errors = [p for p in res["problems"] if p["severity"] == "error"]
         if errors:
@@ -291,6 +298,9 @@ class SequenceRunner:
         has taken it over), then at end runs. Waits until it has ended; a sequence stuck on
         something (a node that does not answer) is cancelled."""
         task = self.task
+        if self._starting is not None and not self.active:
+            self._start_cancelled = "The sequence was stopped while it was starting."
+            return
         if not self.active or task is None:
             return
         if not self._ending:
@@ -308,6 +318,10 @@ class SequenceRunner:
 
     def _on_stop(self, reason: str) -> None:
         """The fan was stopped: by STOP (anywhere), or by the controller itself (an alarm)."""
+        if self._starting is not None and not self.active:
+            self._start_cancelled = ("STOP was pressed while the sequence was starting." if reason == "user" else
+                                     "The fan was stopped while the sequence was starting.")
+            return
         if not self.active or self._ending or self._end_req:
             return
         if reason in ("user", "sequence_stopped"):

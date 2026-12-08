@@ -986,3 +986,52 @@ def test_runs_and_sequences_never_reuse_an_id(tmp_path):
     assert db.execute("INSERT INTO sequences(name, code) VALUES('E', '')").lastrowid == 13
     db.execute("DELETE FROM runs WHERE id = 10")
     assert db.execute("INSERT INTO runs(name, t0) VALUES('F', 70)").lastrowid == 11
+
+
+# ---------------------------------------------------------------- third review
+@pytest.mark.parametrize("how", ["STOP", "Stop"])
+async def test_stop_while_a_sequence_is_being_checked_cancels_its_start(tmp_path, monkeypatch, how):
+    import threading
+
+    from windtunnel.sequences import SequenceError
+
+    t = Tunnel(tmp_path)
+    r = t.core.sequences
+    seq = await r.save(None, "Fan", "set airspeed to 8\nwait 1 min")
+    held, entered = threading.Event(), threading.Event()
+    real = L.analyse
+
+    def slow(code, ctx, tree=None):
+        entered.set()
+        held.wait(5)
+        return real(code, ctx)
+
+    monkeypatch.setattr(L, "analyse", slow)
+    starting = asyncio.create_task(r.start(seq["id"]))
+    await asyncio.to_thread(entered.wait, 5)
+    with pytest.raises(SequenceError, match="Stop the sequence to change it"):
+        await r.save(seq["id"], "Fan", "wait 1 s")  # not while it starts either
+    if how == "STOP":
+        t.control.stop("user")
+    else:
+        await r.stop()
+    held.set()
+    with pytest.raises(SequenceError) as e:
+        await starting
+    assert e.value.code == "cannot_start" and e.value.message == (
+        "STOP was pressed while the sequence was starting." if how == "STOP" else "The sequence was stopped while it was starting.")
+    assert r.active is None and t.core.runs.open_run() is None and t.control.mode == "stopped"
+    monkeypatch.setattr(L, "analyse", real)
+    await r.start(seq["id"])  # a later start is not affected
+    assert r.active is not None
+    await r.stop()
+
+
+def test_a_running_sequence_cannot_be_changed(client):
+    client.post("/api/auth/unlock", json={"pin": "1234"})
+    a = client.post("/api/sequences", json={"name": "A", "code": "wait 1 min"}).json()
+    assert client.post(f"/api/sequences/{a['id']}/start").status_code == 200
+    r = client.put(f"/api/sequences/{a['id']}", json={"name": "B", "code": "wait 2 s"})
+    assert r.status_code == 409 and r.json()["error"] == {"code": "running", "message": "Stop the sequence to change it."}
+    client.post("/api/sequences/stop")
+    assert client.put(f"/api/sequences/{a['id']}", json={"name": "B", "code": "wait 2 s"}).json()["name"] == "B"

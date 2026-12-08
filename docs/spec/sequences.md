@@ -207,10 +207,10 @@ C_L vs α, C_D vs α, C_L vs C_D (drag polar) and lift vs α when those columns 
 | Endpoint | |
 |---|---|
 | `GET /api/sequences` | `{sequences: [{id, name, code, updated, runnable, duration_s, estimated, outputs, last_run, offline}], status}`; `last_run` `{run_id, started, ended, outcome, message, line}`, `offline` the offline nodes it uses. |
-| 🔒 `POST /api/sequences {name, code}` / 🔒 `PUT /api/sequences/{id} {name, code}` | Saves (also with errors, as a draft: `runnable: false`). Name 1–80 characters, unique. Code at most 20 000 characters. |
+| 🔒 `POST /api/sequences {name, code}` / 🔒 `PUT /api/sequences/{id} {name, code}` | Saves (also with errors, as a draft: `runnable: false`). Name 1–80 characters, unique. Code at most 20 000 characters. A running sequence (or one starting) can't be changed: 409 `running`, “Stop the sequence to change it.” (the runner keeps the program it started with). |
 | 🔒 `DELETE /api/sequences/{id}` | Deletes the sequence; its results stay (with the sequence's name). |
 | `POST /api/sequences/check {code} \| {program}` | → `{code, formatted, program, problems, plan}` (no PIN; nothing saved). `code`: the code sent, or the program written as code; lines and problems refer to it. `formatted`: its canonical form, `null` while a line can't be read. |
-| `POST /api/sequences/{id}/start` | 409 `cannot_start` with the first error, or what is busy. |
+| `POST /api/sequences/{id}/start` | 409 `cannot_start` with the first error, or what is busy; also when STOP or Stop came while it was being checked (it then never starts). |
 | `POST /api/sequences/pause {paused}` · `POST /api/sequences/skip-wait` · `POST /api/sequences/stop` | |
 | `GET /api/sequences/results?run=` · `GET /api/sequences/results/runs?sequence=` · `GET …/export` | Results (above); the list of runs that have results, of one sequence or (without `sequence`) all: `{runs: [{run_id, run, sequence_id, sequence, t0, t1, tables: [{name, rows}]}]}`. |
 
