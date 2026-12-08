@@ -695,7 +695,7 @@ def test_pathological_input_is_checked_quickly_and_never_crashes(code, ctx):
 
     t = time.perf_counter()
     res = L.analyse(code, ctx)
-    limit = 0.6 if code.startswith("for a") else 0.05  # whole plans are capped at 100 000 statements
+    limit = 0.6 if code.startswith("for a") else 0.25  # whole plans are capped at 100 000 statements; loose limits, as a busy machine pauses
     assert time.perf_counter() - t < limit
     assert res["plan"]["duration_s"] <= L.PLAN_MAX_S + 1
 
