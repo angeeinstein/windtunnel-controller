@@ -808,6 +808,25 @@ async def test_nothing_goes_on_while_paused(tmp_path):
     assert seen["status"]["state"] == "paused" and seen["marks"] == seen["later"] < 30  # no line ran while paused
 
 
+async def test_a_takeover_during_the_last_lines_send_is_seen(tmp_path):
+    """The operator changes the fan power while the sequence's last line is still being sent to a
+    node: that is a takeover (the fan stays as they set it), not a finished sequence."""
+    t = Tunnel(tmp_path, role=True)
+    session = t.core.hub.sessions["wt-aoa"]
+    fast = session.send
+
+    async def slow(msg):
+        if "aoa.angle" in msg["v"] and msg["v"]["aoa.angle"] == 5:
+            t.control.set_manual(35.0)  # the operator, meanwhile
+            await t.sleep(0.3)
+        await fast(msg)
+
+    session.send = slow
+    end = await t.run("set fan to 20\nwait 1 s\nset aoa to 5")
+    assert end["outcome"] == "stopped" and "by hand" in end["message"]
+    assert t.control.mode == "manual" and t.control.manual == 35.0
+
+
 async def test_a_loop_round_that_never_waits_still_yields(tmp_path):
     """With a clock that moves between lines (as the real one does), a round of only conditions
     and marks still waits one step, so the controller, the sensors and STOP are served."""

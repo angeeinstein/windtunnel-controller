@@ -361,6 +361,7 @@ class SequenceRunner:
         outcome, message, line, takeover = "finished", "", None, False
         try:
             await self._block(self.active["program"]["body"], {})
+            self._check()  # a STOP or a takeover during the last line's send: not "finished"
         except _End as e:
             outcome, message, line, takeover = e.outcome, e.message, e.line, e.takeover
         except asyncio.CancelledError:
