@@ -3,7 +3,7 @@
    the balance's forces and moments are marked nominal until it is calibrated with weights (D65). */
 import type { CSSProperties, ReactNode } from 'react';
 import { openPlot } from '../chart/PlotDialog';
-import { NOMINAL_TEXT, useBalance } from '../lib/balance';
+import { fromBalance, NOMINAL_TEXT, useBalance } from '../lib/balance';
 import { nodeDown } from '../lib/channels';
 import { chanUnit, fmt } from '../lib/format';
 import { useNow } from '../lib/hooks';
@@ -37,7 +37,7 @@ export function ValueCards({ cards, extra }: { cards: Card[]; extra?: ReactNode 
         if (down) pill = ['node offline', 'crit'];
         else if (isV && !stale && x!.mean! < 3 && x!.mean! > 0.2) pill = ['low confidence', 'warn'];
         else if (c.kind === 'formula' && (stale || val?.st === 7)) pill = ['needs flow', ''];
-        else if (nominal.includes(k)) pill = ['nominal', 'warn', NOMINAL_TEXT];
+        else if (nominal.length && fromBalance(k, channels, nominal)) pill = ['nominal', 'warn', NOMINAL_TEXT];
         else if (ROUGH.includes(k)) pill = ['rough', 'warn'];
         const dig = c.digits;
         return (

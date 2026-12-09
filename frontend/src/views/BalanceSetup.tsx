@@ -24,6 +24,7 @@ import {
   setupKey,
   signRules,
   useBalance,
+  type Axis,
   type SignRule,
 } from '../lib/balance';
 import { fmt } from '../lib/format';
@@ -88,6 +89,15 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
   const order = useLive((s) => s.channelOrder);
   const [cal] = useLoad(() => api.get('/api/calibrations'));
   const [d, setD] = useState<BalanceSetup>(() => copy(saved));
+  // the saved setup the draft started from: one saved elsewhere meanwhile replaces an untouched
+  // draft; a draft with changes stays, with a note
+  const [base, setBase] = useState(saved);
+  const [elsewhere, setElsewhere] = useState(false);
+  if (setupKey(saved) !== setupKey(base)) {
+    setBase(saved);
+    if (setupKey(d) === setupKey(base)) setD(copy(saved));
+    else setElsewhere(true);
+  }
   const [hi, setHi] = useState<number | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -118,8 +128,12 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
   const placeholder = d.preset !== 'custom' && preset && samePoint(preset.setup.model_point, d.model_point);
   // the stored weight calibration, and whether these cells are the ones it was made with
   const B = cal?.balance;
-  const madeWith = (cells: BalanceCell[]) => B && cells.length === Object.keys(B.made_with).length && cells.every((c) => B.made_with[c.id] === c.channel);
-  const losesCal = !!B && changed && madeWith(saved.cells) && !madeWith(d.cells);
+  const usable = (cells: BalanceCell[]) =>
+    !!B &&
+    cells.map((c) => c.id).join('\n') === B.inputs.join('\n') &&
+    cells.every((c) => B.made_with[c.id] === c.channel) &&
+    reachedLoads(cells).join() === B.loads.join();
+  const losesCal = changed && usable(saved.cells) && !usable(d.cells);
   // the tare by channel: it belongs to the channels the saved cells read
   const tare: Record<string, number> = {};
   for (const c of saved.cells) {
@@ -232,7 +246,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
                     const along = 'xyz'.indexOf(axisOf(c.dir));
                     const n = i + 1;
                     return (
-                      <tr key={c.id} className={hi === i ? 'hi' : ''} onPointerEnter={(e) => e.pointerType === 'mouse' && setHi(i)} onPointerLeave={() => setHi(null)} onFocus={() => setHi(i)}>
+                      <tr key={c.id} className={hi === i ? 'hi' : ''} onPointerEnter={(e) => e.pointerType === 'mouse' && setHi(i)} onPointerLeave={() => setHi(null)} onFocus={() => setHi(i)} onBlur={() => setHi(null)}>
                         <td data-l="#">
                           <span className={`bnum-badge ${axisOf(c.dir) === 'z' ? 'z' : ''}`}>{n}</span>
                         </td>
@@ -374,7 +388,10 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
                   </div>
                 ))
               : null}
-            {err ? <div className="note crit">{err}</div> : null}
+            {elsewhere && changed ? (
+            <div className="note warn">The balance was set up again on another screen meanwhile. Saving here replaces that with what is shown here.</div>
+          ) : null}
+          {err ? <div className="note crit">{err}</div> : null}
             {info.calibration_mismatch && !changed ? (
               <div className="note warn">The weight calibration was made with other cells: the forces are nominal until the balance is calibrated again.</div>
             ) : null}
@@ -386,7 +403,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
       </div>
 
       <Section title="Sign check" sub="Before calibrating: push the platform by hand along each axis and see that the right cells move the right way.">
-        <SignCheck cells={d.cells} tare={tare} invert={(i) => setCell(i, { invert: !d.cells[i].invert })} />
+        <SignCheck cells={d.cells} mount={d.mount} tare={tare} invert={(i) => setCell(i, { invert: !d.cells[i].invert })} />
       </Section>
     </Modal>
   );
@@ -417,16 +434,25 @@ function grams(kg: number): string {
 }
 
 /** tare: the balance's zero by channel. The check starts from it, or from the readings when
-    Zero here is tapped (kept here only: the tare is not changed). */
-function SignCheck({ cells, tare, invert }: { cells: BalanceCell[]; tare: Record<string, number>; invert: (i: number) => void }) {
+    Zero here is tapped (kept here only: the tare is not changed). One push at a time, as the
+    person says which: only that push's cells are judged, and Invert is offered only when they
+    all clearly move (so a cell along another axis that wobbles is never offered it). */
+function SignCheck({ cells, mount, tare, invert }: {
+  cells: BalanceCell[];
+  mount: BalanceSetup['mount'];
+  tare: Record<string, number>;
+  invert: (i: number) => void;
+}) {
   useNow(300);
   const values = useLive.getState().values;
   const [here, setHere] = useState<Record<string, number> | null>(null);
-  const zero = here ?? (Object.keys(tare).length ? tare : null);
+  const [axis, setAxis] = useState<Axis | null>(null);
+  const zero = here ?? tare;
   const now = (c: BalanceCell) => {
     const v = c.channel ? values[c.channel] : undefined;
     return v?.fresh && v.v !== null ? v.v : null;
   };
+  const zeroOf = (c: BalanceCell) => (c.channel ? zero[c.channel] : undefined);
   const take = () => {
     const z: Record<string, number> = {};
     for (const c of cells) {
@@ -435,109 +461,128 @@ function SignCheck({ cells, tare, invert }: { cells: BalanceCell[]; tare: Record
     }
     setHere(z);
   };
-  // change from zero as kg on the cell (nominal), with Invert applied; null: no reading
+  // change from zero as kg on the cell (nominal), with Invert applied; null: no reading or no zero
   const kg = (c: BalanceCell) => {
     const v = now(c);
-    const z = c.channel ? zero?.[c.channel] : undefined;
+    const z = zeroOf(c);
     return v === null || z === undefined ? null : nominalKg(c, v - z);
   };
-  const verdict = (i: number, want: 1 | -1): 'ok' | 'bad' | '' => {
-    const k = kg(cells[i]);
-    if (k === null || Math.abs(k) < MOVES * cells[i].capacity_kg) return '';
-    return Math.sign(k) === want ? 'ok' : 'bad';
+  const moves = (c: BalanceCell) => {
+    const k = kg(c);
+    return k !== null && Math.abs(k) >= MOVES * c.capacity_kg;
   };
-  const rules = signRules(cells);
+  const rules = signRules(cells, mount);
+  const rule = rules.find((r) => r.axis === axis) ?? null;
   const reading = cells.filter((c) => now(c) !== null).length;
+  // a cell sends readings but has no zero (another channel than the tare's): zero here first
+  const needZero = cells.some((c) => now(c) !== null && zeroOf(c) === undefined);
   return (
     <div className="bsign">
       <div className="bsign-start">
         <span>
-          {here
-            ? 'Changes from the readings when you tapped Zero here. Push along one axis at a time and watch its line.'
-            : zero
-              ? 'Changes from the balance’s tare. Push along one axis at a time and watch its line. Something on the balance since the tare? Take your hands off and tap Zero here.'
-              : 'Take your hands off the balance, then tap Zero here: the readings now count as zero for this check.'}{' '}
+          {needZero
+            ? 'Take your hands off the balance, then tap Zero here: the readings now count as zero for this check.'
+            : here
+              ? 'Changes from the readings when you tapped Zero here.'
+              : 'Changes from the balance’s tare. Something on the balance since the tare? Take your hands off and tap Zero here.'}{' '}
           <span className="faint">The balance’s tare is not changed.</span>
         </span>
-        <button className={`btn ${zero ? '' : 'pri'}`} disabled={!reading} onClick={take}>
+        <button className={`btn ${needZero ? 'pri' : ''}`} disabled={!reading} onClick={take}>
           Zero here
         </button>
       </div>
       {!reading ? <div className="note warn">No cell sends readings now. Choose the cells’ channels above, and check that the balance’s node is online.</div> : null}
-      {rules.map((r) => (
-        <Rule key={r.axis} r={r} cells={cells} kg={kg} verdict={verdict} invert={invert} on={!!zero} />
-      ))}
-      {zero ? (
-        <div className="tw">
-          <table className="t bsign-t">
-            <thead>
-              <tr>
-                <th>Cell</th>
-                <th className="r">Change</th>
-                <th className="r wide-only">Counts</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cells.map((c, i) => {
-                const k = kg(c);
-                const v = now(c);
-                const z = c.channel ? zero[c.channel] : undefined;
-                const moving = k !== null && Math.abs(k) >= MOVES * c.capacity_kg;
-                return (
-                  <tr key={c.id}>
-                    <td>
-                      <b>{i + 1}</b> {c.label} <span className="faint">{dirText(c.dir)}</span>
-                    </td>
-                    <td className={`r num ${moving ? (k! > 0 ? 'up' : 'down') : 'faint'}`}>
-                      {k === null ? '—' : `${moving ? (k > 0 ? '▲ ' : '▼ ') : ''}${grams(k)}`}
-                    </td>
-                    <td className="r num faint wide-only">{v === null || z === undefined ? '—' : fmt(v - z, 0)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <small className="cs-used">
-            Change: as grams on the cell, from its capacity and rated output ({cells.map((c, i) => `${i + 1}: ${fmt(countsAtCapacity(c) / c.capacity_kg / 1000, 0)} counts/g`).join(', ')}).
-          </small>
+      {rules.length ? (
+        <div className="field">
+          <span className="cs-lab">What do you push now?</span>
+          <div className="seg bwrap" role="radiogroup" aria-label="What you push now">
+            {rules.map((r) => (
+              <button key={r.axis} role="radio" aria-checked={axis === r.axis} className={axis === r.axis ? 'on' : ''} onClick={() => setAxis(r.axis)}>
+                {r.short}
+              </button>
+            ))}
+          </div>
         </div>
       ) : null}
+      {rule ? <Rule r={rule} cells={cells} kg={kg} moves={moves} invert={invert} /> : <span className="muted">Choose the push, then push gently along it and hold.</span>}
+      <div className="tw">
+        <table className="t bsign-t">
+          <thead>
+            <tr>
+              <th>Cell</th>
+              <th className="r">Change</th>
+              <th className="r wide-only">Counts</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cells.map((c, i) => {
+              const k = kg(c);
+              const v = now(c);
+              const z = zeroOf(c);
+              const m = moves(c);
+              return (
+                <tr key={c.id}>
+                  <td>
+                    <b>{i + 1}</b> {c.label} <span className="faint">{dirText(c.dir)}</span>
+                  </td>
+                  <td className={`r num ${m ? (k! > 0 ? 'up' : 'down') : 'faint'}`}>
+                    {v === null ? 'no reading' : k === null ? 'tap Zero here' : `${m ? (k > 0 ? '▲ ' : '▼ ') : ''}${grams(k)}`}
+                  </td>
+                  <td className="r num faint wide-only">{v === null || z === undefined ? '—' : fmt(v - z, 0)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <small className="cs-used">
+          Change: as grams on the cell, from its capacity and rated output ({cells.map((c, i) => `${i + 1}: ${fmt(countsAtCapacity(c) / c.capacity_kg / 1000, 0)} counts/g`).join(', ')}).
+        </small>
+      </div>
     </div>
   );
 }
 
-function Rule({ r, cells, kg, verdict, invert, on }: {
+function Rule({ r, cells, kg, moves, invert }: {
   r: SignRule;
   cells: BalanceCell[];
   kg: (c: BalanceCell) => number | null;
-  verdict: (i: number, want: 1 | -1) => 'ok' | 'bad' | '';
+  moves: (c: BalanceCell) => boolean;
   invert: (i: number) => void;
-  on: boolean;
 }) {
   const items = [...r.rise.map((i) => [i, 1] as const), ...r.fall.map((i) => [i, -1] as const)];
-  const bad = on ? items.filter(([i, w]) => verdict(i, w) === 'bad').map(([i]) => i) : [];
+  const all = items.every(([i]) => moves(cells[i]));
+  const verdict = (i: number, want: 1 | -1) => (moves(cells[i]) ? (Math.sign(kg(cells[i])!) === want ? 'ok' : 'bad') : '');
+  const bad = all ? items.filter(([i, w]) => verdict(i, w) === 'bad').map(([i]) => i) : [];
+  const minG = Math.max(...items.map(([i]) => MOVES * cells[i].capacity_kg * 1000));
   return (
     <div className="brule">
       <span className="brule-t">{ruleText(r)}</span>
-      {on ? (
-        <span className="brule-c">
-          {items.map(([i, w]) => {
-            const v = verdict(i, w);
-            const k = kg(cells[i]);
-            return (
-              <span key={i} className={`bchip ${v}`}>
-                {i + 1} {v === 'ok' ? '✓' : v === 'bad' ? (w > 0 ? 'falls' : 'rises') : ''}
-                <small>{k === null ? 'no reading' : grams(k)}</small>
-              </span>
-            );
-          })}
-          {bad.map((i) => (
-            <button key={i} className="btn sm" onClick={() => invert(i)}>
-              {cells[i].invert ? 'Untick' : 'Tick'} Invert for cell {i + 1}
-            </button>
-          ))}
-        </span>
-      ) : null}
+      <span className="brule-c">
+        {items.map(([i, w]) => {
+          const c = cells[i];
+          const v = verdict(i, w);
+          const k = kg(c);
+          const reads = !!c.channel && useLive.getState().values[c.channel]?.fresh;
+          return (
+            <span key={i} className={`bchip ${all ? v : ''}`}>
+              {i + 1} {all && v === 'ok' ? '✓' : all && v === 'bad' ? (w > 0 ? 'falls' : 'rises') : ''}
+              <small>{k !== null ? grams(k) : reads ? 'tap Zero here' : 'no reading'}</small>
+            </span>
+          );
+        })}
+        {bad.map((i) => (
+          <button key={i} className="btn sm" onClick={() => invert(i)}>
+            {cells[i].invert ? 'Untick' : 'Tick'} Invert for cell {i + 1}
+          </button>
+        ))}
+      </span>
+      <small className="brule-n">
+        {!all
+          ? `Push until ${items.length === 1 ? 'the cell moves' : 'all its cells move'} (at least ${fmt(minG, 0)} g on the cell); then each is judged.`
+          : bad.length
+            ? 'A cell moves the wrong way: tick its Invert (saved with Save), or check its wiring.'
+            : 'All right along this axis.'}
+      </small>
     </div>
   );
 }

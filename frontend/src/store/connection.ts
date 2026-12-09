@@ -1,7 +1,7 @@
 /* UI WebSocket: connect, reconnect with backoff, dispatch messages into the store and the
    series buffers, keep the plot subscriptions. */
 import { api } from '../api/client';
-import { refreshBalance, setBalance } from '../lib/balance';
+import { refreshBalance, refreshBalanceSoon, setBalance } from '../lib/balance';
 import type { BalanceInfo, Job } from '../api/models';
 import type { ClientMsg, ServerMsg } from '../api/ws';
 import { emitEvent, live, noteStop, powerButtonState, setChannels, setConn, setLive, type PowerButtonMsg } from './live';
@@ -163,7 +163,12 @@ class Connection {
           sequence: msg.sequence,
           clockOffset: msg.server_time / 1000 - Date.now(),
         };
-        if (msg.nodes) patch.nodes = msg.nodes;
+        if (msg.nodes) {
+          patch.nodes = msg.nodes;
+          // a node came online or went offline: the balance's problems may change with it
+          const online = (ns: { device_id: string; online: boolean }[]) => ns.filter((n) => n.online).map((n) => n.device_id).sort().join();
+          if (online(msg.nodes) !== online(live().nodes)) refreshBalanceSoon();
+        }
         if ('run' in msg) patch.run = msg.run ?? null;
         if (msg.system) patch.system = msg.system;
         if (msg.admin_remaining !== null && msg.admin_remaining !== undefined) {
@@ -194,6 +199,7 @@ class Connection {
       // once for a burst of changes (a node defines several channels at a time).
       window.clearTimeout(this.channelTimer);
       this.channelTimer = window.setTimeout(() => void api.get('/api/channels').then(setChannels).catch(() => undefined), 200);
+      refreshBalanceSoon(); // a cell's channel there or gone: the balance's problems change
     } else if (kind === 'clock.changed') {
       seriesStore.clockChanged();
     } else if (kind === 'pin.changed') {

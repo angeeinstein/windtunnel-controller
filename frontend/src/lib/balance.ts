@@ -4,7 +4,7 @@
    checks when saving, the calibration); these are for drawing and for a draft not saved yet. */
 import { create } from 'zustand';
 import { api } from '../api/client';
-import type { BalanceCell, BalanceInfo, BalanceSetup, CellDir, LoadDir, LoadName, Point3 } from '../api/models';
+import type { BalanceCell, BalanceInfo, ChannelMeta, BalanceSetup, CellDir, LoadDir, LoadName, Point3 } from '../api/models';
 import { fmt } from './format';
 
 // ---------------------------------------------------------------- the server's setup
@@ -19,6 +19,13 @@ export function refreshBalance(): void {
     .then((info) => n === loading && useBalance.setState({ info }))
     .catch(() => undefined);
 }
+let soon = 0;
+/** The same a moment later, once for a burst (channels appearing, nodes coming online): the
+    setup's problems and state follow them. */
+export function refreshBalanceSoon(): void {
+  window.clearTimeout(soon);
+  soon = window.setTimeout(refreshBalance, 500);
+}
 export const setBalance = (info: BalanceInfo) => {
   loading++; // an answer still on its way is older
   useBalance.setState({ info });
@@ -29,6 +36,20 @@ export const useBalanceChannels = (): string[] => {
   const ch = useBalance((s) => s.info?.channels);
   return ch ? LOADS.map((l) => ch[l]).filter((k): k is string => !!k) : [];
 };
+
+/** The channel is the balance's, or a formula made from one (C_L, C_m …), through at most a few
+    formulas. */
+export function fromBalance(key: string, channels: Record<string, ChannelMeta>, balance: string[], depth = 0): boolean {
+  if (balance.includes(key)) return true;
+  const c = channels[key];
+  if (!c || c.kind !== 'formula' || depth > 4) return false;
+  // a formula's description is its expression, with channel names
+  const byName = new Map(Object.values(channels).map((x) => [x.name, x.key]));
+  return (c.description.match(/[A-Za-z_][A-Za-z0-9_.]*/g) ?? []).some((n) => {
+    const k = byName.get(n);
+    return !!k && k !== key && fromBalance(k, channels, balance, depth + 1);
+  });
+}
 
 /** Its force values are nominal: from the geometry and the rated output, not calibrated. */
 export const NOMINAL_TEXT = 'From the geometry and the cells’ rated output, about ±15 %, until the balance is calibrated with weights.';
@@ -87,33 +108,38 @@ export const nominalKg = (c: BalanceCell, counts: number) => ((c.invert ? -count
 // ---------------------------------------------------------------- sign check
 export interface SignRule {
   axis: Axis;
-  /** what to do, in words */
+  /** the push, short (for the choice of what is pushed now) and in a sentence */
+  short: string;
   push: string;
   /** cells (as their place in the list, from 0) that should rise, and that should fall */
   rise: number[];
   fall: number[];
 }
 
-const PUSH: Record<Axis, [string, 1 | -1]> = {
-  x: ['Push the platform downstream (+x)', 1],
-  y: ['Push the platform towards +y', 1],
-  // pressing is easier than lifting: a push along −z, so the +z cells fall
-  z: ['Press the platform down towards its base (−z)', -1],
-};
+/** The push along each axis, and its sign. Along z it is a push towards the base (−z), which is
+    easier than lifting: pressing down on a balance standing platform up, pushing up towards the
+    ceiling on one hanging from it. */
+function pushOf(axis: Axis, mount: BalanceSetup['mount']): [string, string, 1 | -1] {
+  if (axis === 'x') return ['Downstream (+x)', 'Push the platform downstream (+x)', 1];
+  if (axis === 'y') return ['Towards +y', 'Push the platform towards +y', 1];
+  return mount === 'inverted'
+    ? ['Up, towards the ceiling (−z)', 'Push the platform up, towards the ceiling it hangs from (−z)', -1]
+    : ['Down (−z)', 'Press the platform down (−z)', -1];
+}
 
 /** For a push along each axis: the cells along it should rise (or fall, for those pointing the
     other way). Only axes some cell measures along. */
-export function signRules(cells: BalanceCell[]): SignRule[] {
+export function signRules(cells: BalanceCell[], mount: BalanceSetup['mount']): SignRule[] {
   const out: SignRule[] = [];
   for (const axis of ['x', 'y', 'z'] as Axis[]) {
-    const [push, s] = PUSH[axis];
+    const [short, push, s] = pushOf(axis, mount);
     const rise: number[] = [];
     const fall: number[] = [];
     cells.forEach((c, i) => {
       if (axisOf(c.dir) !== axis) return;
       (signOf(c.dir) * s > 0 ? rise : fall).push(i);
     });
-    if (rise.length || fall.length) out.push({ axis, push, rise, fall });
+    if (rise.length || fall.length) out.push({ axis, short, push, rise, fall });
   }
   return out;
 }
@@ -148,5 +174,13 @@ export const pointText = (p: Point3) => `(${p.map((v) => fmt(v, Math.abs(v - Mat
 
 export const samePoint = (a: Point3, b: Point3) => a.every((v, i) => Math.abs(v - b[i]) < 0.05);
 
-/** The setup as the server would store it, for comparing a draft with the saved one. */
-export const setupKey = (s: BalanceSetup) => JSON.stringify(s);
+/** The setup's content in a fixed order, for comparing a draft with the saved one (the server's
+    JSON may list the fields in another order). */
+export const setupKey = (s: BalanceSetup) =>
+  JSON.stringify([
+    s.preset,
+    s.name,
+    s.mount,
+    s.model_point,
+    s.cells.map((c) => [c.id, c.label, c.channel, c.dir, c.point, c.capacity_kg, c.rated_mv_v, c.gain, c.invert]),
+  ]);

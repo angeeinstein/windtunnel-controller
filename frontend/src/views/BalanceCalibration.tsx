@@ -2,10 +2,10 @@
    nominal from its geometry), the cells now, tare, its setup, and the weight calibration: tare,
    then known loads one at a time (weights and pulls over a pulley at points in 3D, following the
    suggested plan or not), a least-squares fit and how far off each load it reads. */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
 import type { BalanceFit, BalanceInfo, BalancePoint, CalibrationsResponse, LoadDir, LoadName, Point3 } from '../api/models';
-import { LOAD_DIRS, LOAD_WORDS, loadDirText, loadUnit, NOMINAL_TEXT, pointText, useBalance } from '../lib/balance';
+import { LOAD_DIRS, LOAD_WORDS, loadDirText, loadUnit, NOMINAL_TEXT, pointText, setupKey, useBalance } from '../lib/balance';
 import { fmt } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { modelTitle } from '../lib/model';
@@ -140,6 +140,7 @@ export function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSa
             <dt>Calibrated</dt>
             <dd>
               {B.calibrated} · {B.method}
+              {info?.calibration_mismatch ? <span className="pill warn">not used: made with other cells</span> : null}
             </dd>
             <dt>Fit</dt>
             <dd className="num">
@@ -163,15 +164,31 @@ type Step = 0 | 1 | 2;
 const STEPS = ['Tare', 'Known loads', 'Check and save'];
 type Captured = BalancePoint & { plan?: number };
 
-function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceInfo; onSaved: () => void }) {
+function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: BalanceInfo; onSaved: () => void }) {
   const M = useLive((s) => s.constants);
   const values = useLive((s) => s.values);
+  const info = useBalance((s) => s.info) ?? first;
   const { cells, model_point: mp } = info.setup;
   const [step, setStep] = useState<Step>(0);
   const [standing, setStanding] = useState<'up' | 'down'>(info.setup.mount === 'inverted' ? 'down' : 'up');
   const [zero, setZero] = useState<Record<string, number> | null>(null);
   const [points, setPoints] = useState<Captured[]>([]);
+  // the cells the tare was read from: the Pi refuses a fit when they were changed since
+  const [sensors, setSensors] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  // The balance set up again meanwhile (on another screen): what was captured belongs to the old
+  // cells, so the calibration starts again.
+  const [setupOf, setSetupOf] = useState(() => setupKey(first.setup));
+  const [restarted, setRestarted] = useState(false);
+  if (setupKey(info.setup) !== setupOf) {
+    setSetupOf(setupKey(info.setup));
+    setStep(0);
+    setZero(null);
+    setPoints([]);
+    setSensors(null);
+    setRestarted(true);
+  }
   // the load being set up by hand
   const [dir, setDir] = useState<LoadDir>('down');
   const [where, setWhere] = useState<'model' | 'point'>('model');
@@ -179,8 +196,7 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
   const [dist, setDist] = useState<number | null>(null);
   const [xyz, setXyz] = useState<Point3>([0, 0, 0]);
   const [grams, setGrams] = useState<number | null>(null);
-  // The cells the first capture was read from: the Pi refuses a fit when they were changed since.
-  const [sensors, setSensors] = useState<string | null>(null);
+
   // The fit with the points it was made from: shown only while those are still the points.
   const [fitOf, setFitOf] = useState<{ points: Captured[]; fit: BalanceFit } | null>(null);
   const fit = fitOf && fitOf.points === points ? fitOf.fit : null;
@@ -191,13 +207,12 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
   const needed = cells.length + 2;
   const point: Point3 | null = where === 'model' ? (dist === null ? null : [mp[0] + (front ? -dist : dist), mp[1], mp[2]]) : xyz;
 
-  const capture = (load: { grams: number; dir: LoadDir; point: Point3 } | null, then: (raw: Record<string, number>) => void) =>
+  const capture = (load: { grams: number; dir: LoadDir; point: Point3 } | null, then: (raw: Record<string, number>, sensors: string) => void) =>
     adminAction(async () => {
       setBusy(true);
       try {
         const r = await api.post('/api/calibration/capture', { body: { kind: 'balance', seconds: 5, load: load ? { ...load, standing } : null } });
-        setSensors((s) => s ?? r.sensors);
-        if (r.raw) then(r.raw);
+        if (r.raw) then(r.raw, r.sensors);
       } finally {
         setBusy(false);
       }
@@ -207,16 +222,19 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
 
   // The fit for these points (shown in the last step). An expired PIN goes back to adminAction,
   // which asks for it again; other errors are shown with a way to try again.
+  // Only the latest request's answer counts (loads removed one after another).
+  const fitReq = useRef(0);
   const refit = (pts: Captured[]) => {
     if (!zero) return;
     setFitErr('');
+    const n = ++fitReq.current;
     adminAction(async () => {
       try {
         const f = await api.post('/api/calibrations/balance', { body: body(pts) });
-        setFitOf({ points: pts, fit: f });
+        if (n === fitReq.current) setFitOf({ points: pts, fit: f });
       } catch (e) {
         if (e instanceof ApiError && e.code === 'admin_required') throw e;
-        setFitErr(errorMessage(e));
+        if (n === fitReq.current) setFitErr(errorMessage(e));
       }
     }, WHY);
   };
@@ -225,24 +243,36 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
     setPoints(next);
     if (again) refit(next);
   };
-  const save = () =>
+  const save = () => {
+    if (saving) return;
     adminAction(async () => {
-      await api.post('/api/calibrations/balance', { body: { ...body(points), save: true, note: M ? `with ${modelTitle(M)}` : '' } });
+      setSaving(true);
+      try {
+        await api.post('/api/calibrations/balance', { body: { ...body(points), save: true, note: M ? `with ${modelTitle(M)}` : '' } });
+      } finally {
+        setSaving(false);
+      }
       close();
       onSaved();
       toast('Balance calibration saved');
     }, WHY);
+  };
 
   // An airfoil's extent is known (another model is drawn as an outline only): weights must be on it.
   const reach = M && M.kind === 'airfoil' ? { front: M.pivot * 1000, behind: (M.chord - M.pivot) * 1000 } : null;
   const offModel = where === 'model' && dist !== null && reach !== null && (front ? dist > reach.front + 0.05 : dist > reach.behind + 0.05);
   const marks: LoadMark[] = points.map((p) => ({ point: p.point, dir: p.dir }));
   if (step === 1 && point) marks.push({ point, dir, current: true });
+  // The model's drawing (from the side, flow from the left) shows weights and downstream pulls;
+  // pulls upstream or across are on the top view only.
+  const sideKind = (d: LoadDir): Mark['kind'] | null => (d === 'down' ? 'mass' : d === '+x' ? 'pull' : null);
   const modelMarks: Mark[] = points.flatMap((p) => {
     const d = onModel(p.point, mp);
-    return d === null ? [] : [{ pos_mm: d, kind: p.dir === 'down' ? 'mass' : 'pull', label: `${fmt(p.grams, 0)} g` } as Mark];
+    const kind = sideKind(p.dir);
+    return d === null || !kind ? [] : [{ pos_mm: d, kind, label: `${fmt(p.grams, 0)} g` }];
   });
-  if (step === 1 && where === 'model' && dist !== null) modelMarks.push({ pos_mm: front ? -dist : dist, kind: dir === 'down' ? 'mass' : 'pull', label: grams ? `${fmt(grams, 0)} g` : 'here', current: true });
+  const curKind = sideKind(dir);
+  if (step === 1 && where === 'model' && dist !== null && curKind) modelMarks.push({ pos_mm: front ? -dist : dist, kind: curKind, label: grams ? `${fmt(grams, 0)} g` : 'here', current: true });
 
   const canNext = step === 0 ? !!zero : step === 1 ? points.length >= needed : false;
   const why =
@@ -319,8 +349,8 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
               <Icon name="next" />
             </button>
           ) : (
-            <button className="btn pri" disabled={!fit} onClick={save}>
-              Save calibration
+            <button className="btn pri" disabled={!fit || saving} onClick={save}>
+              {saving ? 'Saving…' : 'Save calibration'}
             </button>
           )}
         </>
@@ -337,6 +367,7 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
 
         {step === 0 ? (
           <>
+            {restarted ? <div className="note warn">The balance was set up again meanwhile: the calibration starts again with its cells. Tare first.</div> : null}
             <div className="field">
               <span className="cs-lab">How does the balance stand now?</span>
               <div className="seg" role="radiogroup" aria-label="How the balance stands">
@@ -362,9 +393,11 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
               disabled={busy}
               onClick={() => {
                 const tare = () =>
-                  capture(null, (raw) => {
+                  capture(null, (raw, sensors) => {
                     setZero(raw);
+                    setSensors(sensors); // the cells this zero was read from: the fit is refused for others
                     setPoints([]); // they were measured against the old zero
+                    setRestarted(false);
                   });
                 if (points.length)
                   confirmDialog('Tare again?', `The ${points.length} loads captured so far were measured against the old zero and are discarded.`, 'Tare again', tare);
@@ -448,11 +481,11 @@ function BalanceWizard({ close, info, onSaved }: { close: Close; info: BalanceIn
                 {where === 'model' ? (
                   <>
                     <div className="bload-row">
-                      <div className="seg sm">
-                        <button className={front ? 'on' : ''} onClick={() => setFront(true)}>
+                      <div className="seg sm" role="radiogroup" aria-label="Which side of the rod">
+                        <button role="radio" aria-checked={front} className={front ? 'on' : ''} onClick={() => setFront(true)}>
                           In front of the rod
                         </button>
-                        <button className={front ? '' : 'on'} onClick={() => setFront(false)}>
+                        <button role="radio" aria-checked={!front} className={front ? '' : 'on'} onClick={() => setFront(false)}>
                           Behind the rod
                         </button>
                       </div>

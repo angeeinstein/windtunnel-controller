@@ -193,6 +193,7 @@ export function BalanceSide({ cells, modelPoint, hi = null, loads = [], standing
   const X = (x: number) => L + Wd / 2 + x * s;
   const Z = (z: number) => 20 + (z1 - z) * s;
   const mp = modelPoint;
+  const zs = cells.map((c, i) => (axisOf(c.dir) === 'z' ? i : -1)).filter((i) => i >= 0);
   return (
     <svg className="bdraw" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="The balance from the side">
       <Defs id="bs" />
@@ -221,8 +222,10 @@ export function BalanceSide({ cells, modelPoint, hi = null, loads = [], standing
         const cls = `bcell ${i === hi ? 'hi' : ''}`;
         const sg = signOf(c.dir);
         if (a === 'z') {
-          // its height does not matter: drawn on z = 0, with its arrow
-          const x = X(c.point[0]);
+          // its height does not matter: drawn on z = 0, with its arrow; cells at the same x (one
+          // behind the other, seen from the side) side by side
+          const same = zs.filter((j) => Math.abs(cells[j].point[0] - c.point[0]) < 0.5);
+          const x = X(c.point[0]) + (same.indexOf(i) - (same.length - 1) / 2) * (2 * R - 2);
           const y = Z(0);
           return (
             <g key={c.id} className={`${cls} zc`}>
@@ -248,7 +251,7 @@ export function BalanceSide({ cells, modelPoint, hi = null, loads = [], standing
             </g>
           );
         }
-        // along y: seen end on (out of the page for +y)
+        // along y: seen end on (+y points into the page in this view)
         const x = X(c.point[0]);
         return (
           <g key={c.id} className={`${cls} xc`}>

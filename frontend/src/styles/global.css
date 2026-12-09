@@ -1036,6 +1036,7 @@ table.t th.nc{text-transform:none;letter-spacing:0}
 .brule{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2)}
 .brule-t{flex:1 1 320px;font-weight:600}
 .brule-c{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.brule-n{flex-basis:100%;color:var(--muted);font-size:14px}
 .bchip{display:inline-flex;align-items:baseline;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font:600 15px var(--f-num);min-height:30px}
 .bchip small{font-weight:500;color:var(--muted);font-size:13px}
 .bchip.ok{border-color:var(--ok);background:var(--ok-soft);color:var(--ok)}
