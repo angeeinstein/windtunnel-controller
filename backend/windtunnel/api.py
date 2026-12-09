@@ -925,6 +925,7 @@ def put_balance(body: BalanceBody, c: Core = Depends(core)) -> dict:
         raise fail(409, "holding", str(e)) from e
     c.sync_plant()
     c.ui.event("channels.changed", {"key": "balance"})
+    c.ui.event("constants.changed", c.deriver.constants_dict())  # a new mounting asks for a tare (Model screen)
     _setup_changed(c)
     return _balance_changed(c)
 

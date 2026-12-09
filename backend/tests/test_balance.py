@@ -455,7 +455,12 @@ def test_a_calibration_standing_otherwise_than_mounted_asks_for_a_tare(client):
     # Mounted the other way round: tare again.
     d = setup_dict()
     d["mount"] = "inverted"
+    seen: list = []
+    event = core.ui.event
+    core.ui.event = lambda kind, data: (seen.append((kind, data)), event(kind, data))
     assert client.put("/api/balance", json={"setup": d}).status_code == 200 and core.deriver.tare_needed
+    # the screens hear it (the Model screen shows its tare request from the constants)
+    assert any(k == "constants.changed" and data["tare_needed"] for k, data in seen)
 
 
 def test_a_channel_people_made_under_a_force_key_is_left_alone(tmp_path):
