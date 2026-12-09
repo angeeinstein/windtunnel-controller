@@ -310,7 +310,7 @@ function LiveValues({ outputs, outs }: { outputs: string[]; outs: ReturnType<typ
   add(roles?.aoa);
   // the node outputs the sequence sets, as the nodes report them (`<key>_cmd`)
   for (const name of outputs) add(`${outs.find((o) => o.name === name)?.key}_cmd`);
-  for (const k of ['lift', 'drag', 'cl', 'CL', 'cd', 'CD', 't_air', 'tair']) add(k);
+  for (const k of ['lift', 'drag', 'side', 'cl', 'CL', 'cd', 'CD', 't_air', 'tair']) add(k);
   return <ValueCards cards={cards.slice(0, 9)} />;
 }
 

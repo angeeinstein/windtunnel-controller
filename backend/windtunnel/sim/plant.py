@@ -12,10 +12,22 @@ from __future__ import annotations
 
 import math
 import random
+import zlib
 from collections import deque
 from dataclasses import dataclass, field
 
-from ..physics import BALANCE_OUTPUTS, AirspeedCalibration, _solve, air_density, calibration_load
+from ..balance import (
+    DEFAULT_PRESET,
+    LOADS,
+    Setup,
+    from_tunnel,
+    known_load,
+    measured_loads,
+    nominal_matrix,
+    preset,
+    readings_for,
+)
+from ..physics import AirspeedCalibration, air_density
 
 FAN_MAP = [(0, 0.0), (5, 0.0), (10, 0.6), (15, 1.8), (20, 3.1), (25, 4.5), (30, 5.8), (35, 7.4), (40, 8.8),
            (45, 10.0), (50, 11.5), (55, 12.9), (60, 14.1), (65, 15.4), (70, 16.8), (75, 18.0), (80, 19.3),
@@ -46,20 +58,15 @@ class Plant:
     rng: random.Random = field(default_factory=lambda: random.Random(7))
     sensor_cal: AirspeedCalibration = field(default_factory=AirspeedCalibration)
     zero_error: float = 0.003  # SDP raw offset at zero flow (removable with "zero")
-    # The balance as the bachelor thesis built it (docs/hardware/force-balance.md): two lift cells
-    # 99 mm apart along the flow, the front one 29 mm ahead of the rod, and the drag acting 335 mm
-    # above them, so drag tilts the lift cells. Counts per newton differ (different cells, one
-    # mounted the other way round); the drag cell feels a little of the lift.
-    cells_offset: dict[str, float] = field(default_factory=lambda: {"lift_front": 81234.0, "lift_rear": -40211.0,
-                                                                     "drag": 12650.0})
-    cells_k: dict[str, float] = field(default_factory=lambda: {"lift_front": -21480.0, "lift_rear": 20730.0,
-                                                                "drag": 51200.0})
-    cell_x: tuple[float, float] = (-0.029, 0.070)  # lift cells along the flow from the rod, m
-    drag_height: float = 0.335                       # the rod above the lift cells, m
-    drag_feels_lift: float = 0.02
-    # A calibration weight the person says is on the balance: (kind, grams, position_mm); see
-    # physics.calibration_load. Set by the capture endpoint in demo mode only.
-    test_load: tuple[str, float, float] | None = None
+    # The balance in use (D65): the simulated cells follow its geometry, so the demo works for any
+    # setup. Each real cell differs a little from its rated output (TRUE_GAIN), so the nominal
+    # values are a few per cent off until the weight calibration; the cells all read positive
+    # for a force along their direction (the setup's `invert` is a setting, not the cell).
+    balance: Setup = field(default_factory=lambda: preset(DEFAULT_PRESET))
+    # A calibration load the person says is on the balance: (grams, dir, point mm, standing); see
+    # balance.known_load. Set by the capture endpoint in demo mode only.
+    test_load: tuple[float, str, list[float], str] | None = None
+    _true: tuple[list[str], list[list[float]]] = field(init=False, repr=False)
 
     time: float = 0.0          # s since the plant was made
     fluct: float = 0.0         # slow fluctuation of the flow, relative to the airspeed
@@ -72,6 +79,11 @@ class Plant:
     FLUCT_S = 6.0              # its correlation time
     SURGE = 0.003              # amplitude of the surge, relative ...
     SURGE_HZ = 0.8             # ... and its frequency
+    TRUE_GAIN = (1.03, 0.97, 1.04, 0.98, 1.02, 0.96)  # each cell's output against its rated one
+    CELL_NOISE = 35.0          # counts rms
+
+    def __post_init__(self) -> None:
+        self.set_balance(self.balance)
 
     def dead_time(self) -> float:
         """The time the air takes to get round the circuit to the pitot, s: about 1.2 s at 20 m/s,
@@ -123,41 +135,63 @@ class Plant:
         s = (-c1 + math.sqrt(max(0.0, disc))) / (2 * c2) if c2 else dp / c1
         return s + 0.0025 * self.gauss() + self.zero_error, self.t_air + 0.03 * self.gauss()
 
-    def loads(self) -> tuple[float, float, float]:
-        """Aerodynamic lift, drag (N) and pitching moment about the rod (N·m, nose-up positive)."""
+    def loads(self) -> dict[str, float]:
+        """The aerodynamic loads in the tunnel frame (N, N·m), the moments about the model's moment
+        reference point (pitch nose-up positive); a little side force, roll and yaw, as a real
+        model mounted a little skewed would give."""
         q = 0.5 * self.rho * self.v * self.v
         area = self.area
         a = math.radians(self.aoa_deg)
         cl = 2 * math.pi * a * 0.85
         cd = 0.014 + 0.045 * cl * cl
-        lift, drag, m_ref = q * area * cl, q * area * cd, q * area * self.chord * -0.02
-        d = self.ref_offset  # the reference point behind the rod
-        return lift, drag, m_ref - lift * d * math.cos(a) - drag * d * math.sin(a)
+        lift, drag = q * area * cl, q * area * cd
+        return {"Fx": drag, "Fy": 0.02 * lift, "Fz": lift, "Mx": 0.005 * lift, "My": q * area * self.chord * -0.02,
+                "Mz": 0.002 * drag}
 
-    def cell_forces(self, lift: float, drag: float, moment: float) -> dict[str, float]:
-        """What each cell feels (N) under these loads at the rod: the two lift cells carry the lift
-        and the moment, the drag's included (it acts drag_height above them)."""
-        xf, xr = self.cell_x
-        m = moment + drag * self.drag_height
-        front = (m + xr * lift) / (xr - xf)
-        return {"lift_front": front, "lift_rear": lift - front, "drag": drag + self.drag_feels_lift * lift}
+    def set_balance(self, setup: Setup) -> None:
+        """The balance the simulated cells belong to (the active setup)."""
+        self.balance = setup
+        self._true = self.true_matrix(setup)
+
+    def true_matrix(self, setup: Setup) -> tuple[list[str], list[list[float]]]:
+        """The simulated balance's loads about O (balance frame) per count of each cell: what a
+        perfect weight calibration measures."""
+        loads = measured_loads(setup)
+        a = nominal_matrix(setup)
+        rows = [a[LOADS.index(k)] for k in loads]
+        gain = [abs(c.scale()) * self.TRUE_GAIN[i % len(self.TRUE_GAIN)] for i, c in enumerate(setup.cells)]
+        return loads, [[row[i] * gain[i] for i in range(len(gain))] for row in rows]
+
+    @staticmethod
+    def offset(channel: str) -> float:
+        """A cell's reading with nothing on it (each channel its own)."""
+        return float(zlib.crc32(channel.encode()) % 160_000 - 80_000)
 
     def cell_raw(self) -> dict[str, float]:
-        lift, drag, moment = self.loads()
-        if self.test_load:
-            tl, td, tm = calibration_load(*self.test_load) if self.test_load[0] != "none" else (0.0, 0.0, 0.0)
-            lift, drag, moment = lift + tl, drag + td, moment + tm
+        """The balance's cells' readings by channel."""
+        t = self.loads()
         buffet = 0.004 * self.v
-        f = self.cell_forces(lift + buffet * self.gauss(), drag + 0.6 * buffet * self.gauss(), moment)
-        return {k: self.cells_offset[k] + f[k] * self.cells_k[k] + 35 * self.gauss() for k in f}
+        t["Fz"] += buffet * self.gauss()
+        t["Fx"] += 0.6 * buffet * self.gauss()
+        s = self.balance
+        w = from_tunnel(t, s.mount, s.model_point, self.ref_offset, self.aoa_deg)
+        if self.test_load:
+            grams, d, point, standing = self.test_load
+            extra = known_load(d, grams, point, standing)
+            w = {k: w[k] + extra[k] for k in LOADS}
+        loads, matrix = self._true
+        r = readings_for(matrix, [w[k] for k in loads])
+        return {c.channel: self.offset(c.channel) + v + self.CELL_NOISE * self.gauss()
+                for c, v in zip(s.cells, r, strict=True) if c.channel}
 
-    def exact_calibration(self) -> dict:
-        """The calibration a perfect weight calibration of this simulated balance would give."""
-        names = list(self.cells_k)
-        # Counts per unit lift, drag and moment: the columns of counts = A · loads.
-        cols = [self.cell_forces(*(1.0 if i == j else 0.0 for j in range(3))) for i in range(3)]
-        a = [[cols[j][n] * self.cells_k[n] for j in range(3)] for n in names]
-        inv_cols = [_solve(a, [1.0 if r == o else 0.0 for r in range(3)]) for o in range(3)]
-        matrix = [[inv_cols[k][o] for k in range(3)] for o in range(len(BALANCE_OUTPUTS))]
-        return {"inputs": names, "zero": dict(self.cells_offset), "matrix": matrix, "points": [], "residuals": [],
-                "method": "Demo: the exact calibration of the simulated balance", "calibrated": "Demo"}
+    def idle_raw(self, channel: str) -> float:
+        """A load cell that belongs to no balance in use: its reading with nothing on it."""
+        return self.offset(channel) + self.CELL_NOISE * self.gauss()
+
+    def exact_calibration(self, setup: Setup) -> dict:
+        """The calibration a perfect weight calibration of the simulated balance would give."""
+        loads, matrix = self.true_matrix(setup)
+        return {"inputs": [c.id for c in setup.cells], "loads": loads, "matrix": matrix,
+                "zero": {c.id: self.offset(c.channel) for c in setup.cells if c.channel},
+                "made_with": setup.channels(), "standing": setup.standing(), "frame": "balance",
+                "method": "matrix", "note": "Demo: the exact calibration of the simulated balance", "calibrated": "Demo"}

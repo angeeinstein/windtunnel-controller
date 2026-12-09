@@ -549,6 +549,10 @@ const CARDS: Card[] = [
   ['lift', false],
   ['drag', false],
   ['moment', true],
+  // with a balance that measures them (D65)
+  ['side', true],
+  ['roll', true],
+  ['yaw', true],
   ['ld', true],
   ['cl', true],
   ['cd', true],

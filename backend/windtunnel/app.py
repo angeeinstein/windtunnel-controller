@@ -43,7 +43,8 @@ STARTUP_HOLD = "A check for an update still running"
 # The agent's job kinds for update, repair and rollback: the backend's job kind and title for each.
 SYSTEM_JOBS = {"update": ("update.install", "Install update"), "apply": ("apply", "Repair"), "rollback": ("rollback", "Roll back")}
 SIM_BY_DEVICE = {"wt-5e1f000a0a01": "aoa"}
-SIM_NAMES = {"pitot": ("Pitot", "pitot"), "balance": ("Force balance", "balance"), "aoa": ("AoA servo", "aoa")}
+SIM_NAMES = {"pitot": ("Pitot", "pitot"), "balance": ("Force balance", "balance"),
+             "balance6": ("6-component balance", "balance6"), "aoa": ("AoA servo", "aoa")}
 
 
 def _secret(settings: Settings, db: Database, name: str, make: Callable[[], str]) -> str:
@@ -102,7 +103,7 @@ class Core:
         self.https_up = False  # the HTTPS server runs (cli._run_https): the screens offer https:// links
         self._clock_offset: float | None = None  # wall minus monotonic clock, see check_clock
         self.plant: Plant | None = Plant() if settings.simulated else None
-        self.deriver = Deriver(self.store, self.db, self.plant.exact_calibration() if self.plant else None)
+        self.deriver = Deriver(self.store, self.db, self.plant)
         self.sync_plant()
         fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
                                                                    settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
@@ -188,6 +189,8 @@ class Core:
             env = self.deriver.constant_env()
             self.plant.aoa_deg = float(c["aoa"])
             self.plant.area, self.plant.chord, self.plant.ref_offset = env["area"], env["chord"], env["ref_offset"]
+            if self.plant.balance is not self.deriver.balance:
+                self.plant.set_balance(self.deriver.balance)
 
     def _seed_demo(self) -> None:
         """Demo: a few library models, so the screens show something. Only into a database made just

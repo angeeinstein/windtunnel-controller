@@ -350,7 +350,8 @@ class Tunnel:
     def feed(self) -> None:
         p, t = self.plant, now_us()
         v = max(0.0, p.airspeed())
-        lift, drag, _ = p.loads()
+        loads = p.loads()
+        lift, drag = loads["Fz"], loads["Fx"]
         for k, x in (("airspeed", v), ("q", 0.5 * p.rho * v * v), ("tair", p.t_air), ("lift", lift), ("drag", drag)):
             if k not in self.stale:
                 self.store.add(k, [(t, x, 1)])

@@ -1,5 +1,5 @@
-"""Physics of the core derived quantities (tested): calibrated pitot pressure, air density,
-airspeed, and force-balance loads."""
+"""Physics of the core derived quantities (tested): calibrated pitot pressure, air density and
+airspeed; small linear algebra shared with the force balance (balance.py)."""
 
 from __future__ import annotations
 
@@ -109,99 +109,6 @@ def _solve(a: list[list[float]], b: list[float]) -> list[float]:
 
 G = 9.80665  # m/s², standard gravity: grams of a calibration weight → newtons
 
-# What a balance calibration gives (D50): lift and drag in N, and the pitching moment in N·m about
-# the rod the model is mounted on, nose-up positive. A six-axis balance would add outputs.
-BALANCE_OUTPUTS = ("lift", "drag", "moment")
-MIN_SPREAD_MM = 20.0  # the two places for weights at least this far apart along the chord
-EXTRA_POINTS = 2      # calibration points beyond one per cell, so the check can show a misplaced weight
-
-
-@dataclass
-class BalanceCalibration:
-    """A force balance as a matrix (D50): loads = matrix · (raw − zero). One row per output
-    (BALANCE_OUTPUTS), one column per input (a load cell, in counts). The matrix comes from known
-    loads, so it holds every way one load shows on several cells (drag tilting the lift cells, for
-    example) without a geometry model."""
-
-    inputs: list[str]
-    zero: dict[str, float]
-    matrix: list[list[float]]
-    points: list[dict] = field(default_factory=list)
-    residuals: list[list[float]] = field(default_factory=list)
-    method: str = ""
-    calibrated: str = ""
-    made_with: dict[str, str] = field(default_factory=dict)  # the cells' channels (D60); {} = before D60
-
-    @classmethod
-    def from_dict(cls, d: dict) -> BalanceCalibration:
-        """A calibration as stored; ValueError when it is not one of this form."""
-        try:
-            cal = cls(inputs=list(d["inputs"]), zero={k: float(v) for k, v in d["zero"].items()},
-                      matrix=[[float(x) for x in row] for row in d["matrix"]], points=list(d.get("points", [])),
-                      residuals=[list(r) for r in d.get("residuals", [])], method=str(d.get("method", "")),
-                      calibrated=str(d.get("calibrated", "")), made_with=dict(d.get("made_with") or {}))
-        except (KeyError, TypeError, AttributeError) as e:
-            raise ValueError(f"not a balance calibration: {e}") from e
-        n = len(cal.inputs)
-        if not n or len(cal.matrix) != len(BALANCE_OUTPUTS) or any(len(r) != n for r in cal.matrix) \
-                or set(cal.zero) != set(cal.inputs):
-            raise ValueError("balance calibration has the wrong shape")
-        return cal
-
-    def loads(self, raw: dict[str, float]) -> dict[str, float]:
-        x = [raw[n] - self.zero[n] for n in self.inputs]
-        return {o: sum(c * v for c, v in zip(row, x, strict=True)) for o, row in zip(BALANCE_OUTPUTS, self.matrix, strict=True)}
-
-
-def calibration_load(kind: str, grams: float, position_mm: float = 0.0) -> tuple[float, float, float]:
-    """The (lift, drag, moment about the rod) a calibration weight puts on the balance.
-    "mass": lying on the model at position_mm along the chord from the rod (behind it positive),
-    with the model at 0°: it pushes down, and behind the rod it turns the nose up.
-    "pull": hanging on a string led horizontally over a pulley downstream, tied at the rod's
-    height: pure drag."""
-    f = grams / 1000.0 * G
-    if kind == "mass":
-        return (-f, 0.0, f * position_mm / 1000.0)
-    if kind == "pull":
-        return (0.0, f, 0.0)
-    raise ValueError(f"unknown calibration load '{kind}'")
-
-
-def fit_balance(inputs: list[str], zero: dict[str, float], points: list[dict]) -> tuple[list[list[float]], list[list[float]]]:
-    """Least-squares calibration matrix from points {raw: {input: counts}, kind, grams, position_mm}.
-    Returns (matrix, residuals): residuals are reading − known load per point and output.
-    ValueError, in words for the person calibrating, when the points cannot give a matrix."""
-    if not any(p["kind"] == "pull" for p in points):
-        raise ValueError("Pull on the string at least once, so the drag can be calibrated.")
-    places = [float(p.get("position_mm", 0.0)) for p in points if p["kind"] == "mass"]
-    if not places or max(places) - min(places) < MIN_SPREAD_MM:
-        raise ValueError(f"Put weights at two places at least {MIN_SPREAD_MM:.0f} mm apart along the chord, so the "
-                         "moment can be calibrated. The farther apart, the better.")
-    if len(points) < len(inputs) + EXTRA_POINTS:
-        # With as many points as cells the fit passes through every point and cannot show a mistake.
-        raise ValueError(f"Capture at least {len(inputs) + EXTRA_POINTS} weights in all (now {len(points)}): with fewer, "
-                         "the check cannot show a weight that was misplaced. Two weights at each place, for example.")
-    xs = [[float(p["raw"][n]) - zero[n] for n in inputs] for p in points]
-    ys = [calibration_load(p["kind"], float(p["grams"]), float(p.get("position_mm", 0.0))) for p in points]
-    for j, name in enumerate(inputs):
-        change = max(abs(x[j]) for x in xs)
-        if change < 100:
-            raise ValueError(f"Load cell '{name}' hardly changed with the weights ({change:.0f} counts). "
-                             "Check that it is connected and carries the model.")
-    n = len(inputs)
-    ata = [[sum(x[i] * x[k] for x in xs) for k in range(n)] for i in range(n)]
-    if _conditioning(ata) < 1e-6:
-        raise ValueError("These points cannot tell the cells apart: the loads are too much alike. Use weights at two "
-                         "places far apart and a pull on the string.")
-    try:
-        matrix = [_solve(ata, [sum(x[i] * y[o] for x, y in zip(xs, ys, strict=True)) for i in range(n)])
-                  for o in range(len(BALANCE_OUTPUTS))]
-    except ValueError as e:
-        raise ValueError("These points cannot tell the cells apart. Use weights at two places and a pull on the string.") from e
-    residuals = [[sum(c * v for c, v in zip(row, x, strict=True)) - y[o] for o, row in enumerate(matrix)]
-                 for x, y in zip(xs, ys, strict=True)]
-    return matrix, residuals
-
 
 def _conditioning(a: list[list[float]]) -> float:
     """How well a symmetric positive matrix can be solved, from 0 (not at all) to 1: the smallest
@@ -224,12 +131,3 @@ def _conditioning(a: list[list[float]]) -> float:
             for k in range(col, n):
                 m[r][k] -= f * m[col][k]
     return smallest
-
-
-def moment_about(m_rod: float, lift: float, drag: float, d: float, aoa_deg: float) -> float:
-    """The pitching moment about the model's moment reference point from the one about the rod or
-    mount (nose-up positive). The reference point sits d behind the rod along the model's
-    reference line (for an airfoil the quarter chord: d = c/4 − rod position), which the angle of
-    attack tilts."""
-    a = math.radians(aoa_deg)
-    return m_rod + lift * d * math.cos(a) + drag * d * math.sin(a)

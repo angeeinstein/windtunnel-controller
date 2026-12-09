@@ -9,21 +9,20 @@ from windtunnel.clock import US, now_us
 from windtunnel.db import Database
 from windtunnel.derive import Deriver
 from windtunnel.export import FrameWriter, export_channels
-from windtunnel.physics import BalanceCalibration
-from windtunnel.sim.plant import Plant
 
 
 def test_formulas_sharing_simulated_inputs_are_all_simulated(tmp_path: Path):
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
-    d.bal_cal = BalanceCalibration.from_dict(Plant().exact_calibration())
+    d.set_balance_zero({c.id: 900.0 for c in d.balance.cells})
     now = now_us()
-    for key in d.sources["cells"].values():
-        store.define(Channel(key, key))
-        store.add(key, [(now, 1000.0, int(St.SIMULATED))])
+    for c in d.balance.cells:
+        store.define(Channel(c.channel, c.channel))
+        store.add(c.channel, [(now, 1000.0, int(St.SIMULATED))])
     store.add("q", [(now, 100.0, int(St.SIMULATED))])
     d.frame()
-    formulas = [k for k, c in store.channels.items() if c.kind == "formula"]
+    # (side, roll and yaw: the floor balance does not measure them)
+    formulas = [k for k, c in store.channels.items() if c.kind == "formula" and not {"side", "roll", "yaw"} & set(d.formulas[k].names)]
     assert len(formulas) >= 3
     for key in formulas:
         s = store.current(key)
@@ -194,15 +193,15 @@ def test_live_samples_continue_after_a_clock_step(tmp_path: Path, monkeypatch):
     assert core.ui._new_samples(c)["airspeed"][-1][1] == 3.0
 
 
-def test_uncalibrated_balance_does_not_stop_formulas(tmp_path: Path):
-    """Without a weight calibration there are no forces (no stand-in factors), but the rest goes on."""
+def test_balance_not_zeroed_does_not_stop_formulas(tmp_path: Path):
+    """Not calibrated, the forces are nominal; not zeroed yet, there are none, but the rest goes on."""
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
-    assert d.bal_cal is None
+    assert d.bal_cal is None and d.balance_state() == "nominal"
     now = now_us()
-    for key in d.sources["cells"].values():
-        store.define(Channel(key, key))
-        store.add(key, [(now, 1000.0, 0)])
+    for c in d.balance.cells:
+        store.define(Channel(c.channel, c.channel))
+        store.add(c.channel, [(now, 1000.0, 0)])
     store.add("q", [(now, 100.0, 0)])
     d.save_formula("double_q", "double_q", "2q", "Pa", "2 * q", 1)
     d.frame()
@@ -258,10 +257,10 @@ def test_input_errors_keep_their_status(tmp_path: Path):
     store, db = ChannelStore(), Database(tmp_path / "wt.db")
     d = Deriver(store, db)
     now = now_us()
-    for key in d.sources["cells"].values():
-        store.define(Channel(key, key, max_age_ms=1000))
-        store.add(key, [(now, 1000.0, 0)])
-    first = next(iter(d.sources["cells"].values()))
+    for c in d.balance.cells:
+        store.define(Channel(c.channel, c.channel, max_age_ms=1000))
+        store.add(c.channel, [(now, 1000.0, 0)])
+    first = d.balance.cells[0].channel
     store.add(first, [(now, 8388607.0, int(St.SATURATED))])
     store.add("q", [(now, 100.0, 0)])
     d.save_formula("lift_x2", "lift_x2", "2L", "N", "2 * lift", 1)

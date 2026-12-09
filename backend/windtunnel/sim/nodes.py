@@ -27,8 +27,10 @@ FW_VERSION = "1.0.3"
 CATALOG: list[dict[str, Any]] = json.loads((Path(__file__).parent / "catalog.json").read_text())
 CATALOG_TEXT = json.dumps(CATALOG, separators=(",", ":"), ensure_ascii=False)
 CATALOG_HASH = "sha256:" + hashlib.sha256(CATALOG_TEXT.encode()).hexdigest()
-# The pins an ESP32 allows per role, as the firmware reports them (`tests --pins esp32`).
-PINS: dict[str, Any] = json.loads((Path(__file__).parent / "pins_esp32.json").read_text())
+# The pins each chip allows per role, as the firmware reports them (`tests --pins <chip>`).
+PINS: dict[str, dict[str, Any]] = {chip: json.loads((Path(__file__).parent / f"pins_{chip}.json").read_text())
+                                   for chip in ("esp32", "esp32s3")}
+CHIP = {"balance6": "esp32s3"}  # the 6-component balance's node is an ESP32-S3 (its datasheet); the others ESP32s
 
 
 def config_hash(config: dict | None) -> str | None:
@@ -44,6 +46,7 @@ class SimNode:
         self.token = token
         self.plant = plant
         self.device_id = "wt-5e1f00" + mac_suffix
+        self.chip = CHIP.get(kind, "esp32")
         self.config: dict | None = None
         self.adopted = False
         self.fw = FW_VERSION
@@ -75,7 +78,7 @@ class SimNode:
         await ws.send(json.dumps({
             "t": "hello", "proto": 1, "device_id": self.device_id, "token": self.token,
             "fw": {"version": self.fw, "build": "simulated", "idf": "sim", "partition": "ota_0"},
-            "hw": {"chip": "esp32", "cores": 2, "rev": 3, "flash_mb": 4, "board": "simulated", "pins": PINS},
+            "hw": {"chip": self.chip, "cores": 2, "rev": 3, "flash_mb": 4, "board": "simulated", "pins": PINS[self.chip]},
             "encodings": ["json"], "catalog_hash": CATALOG_HASH, "config_hash": config_hash(self.config),
             "reset_reason": "poweron", "time_synced": True, "simulated": True,
         }))
@@ -232,11 +235,12 @@ class SimNode:
         for c in self.components("sdp8xx"):
             s, t = self.plant.sdp_reading()
             out += [(f"{c['id']}.dp", s), (f"{c['id']}.temp", t)]
+        # The cells of the balance in use carry its loads; the other balance's cells read their
+        # idle values. A simulated node's alias is its kind (the template it is adopted with).
         raw = self.plant.cell_raw() if self.components("hx711") else {}
         for c in self.components("hx711"):
-            key = c["id"]
-            val = raw.get(key)
-            out.append((f"{key}.raw", val))
+            key = f"{self.kind}.{c['id']}.raw"
+            out.append((f"{c['id']}.raw", raw[key] if key in raw else self.plant.idle_raw(key)))
         for c in self.components("servo_pwm"):
             self.step_servo(c)
             out.append((f"{c['id']}.angle_cmd", self.servo["angle"]))
@@ -284,7 +288,7 @@ class SimNode:
 
 
 def make_nodes(kinds: list[str], server: str, token: str, plant: Plant) -> list[SimNode]:
-    suffix = {"pitot": "a1b2c3"[:6], "balance": "d4e5f6", "aoa": "0a0a01"}
+    suffix = {"pitot": "a1b2c3", "balance": "d4e5f6", "balance6": "d4e5f7", "aoa": "0a0a01"}
     return [SimNode(k, server, token, plant, suffix.get(k, "ffffff")[-6:]) for k in kinds]
 
 
@@ -305,7 +309,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Simulated wind tunnel nodes")
     ap.add_argument("--server", default="ws://127.0.0.1:8000/api/nodes/ws")
     ap.add_argument("--token", required=True)
-    ap.add_argument("--nodes", nargs="+", default=["pitot", "balance"])
+    ap.add_argument("--nodes", nargs="+", default=["pitot", "balance", "balance6"])
     ap.add_argument("--fan", type=float, default=0.0, help="fan output % for the standalone plant")
     logging.basicConfig(level=logging.INFO)
     asyncio.run(_main(ap.parse_args()))
