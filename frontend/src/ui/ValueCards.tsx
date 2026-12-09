@@ -3,7 +3,7 @@
    the balance's forces and moments are marked nominal until it is calibrated with weights (D65). */
 import type { CSSProperties, ReactNode } from 'react';
 import { openPlot } from '../chart/PlotDialog';
-import { fromBalance, NOMINAL_TEXT, useBalance } from '../lib/balance';
+import { fromBalance, NOMINAL_TEXT, nominalChannels, useBalance } from '../lib/balance';
 import { nodeDown } from '../lib/channels';
 import { chanUnit, fmt } from '../lib/format';
 import { useNow } from '../lib/hooks';
@@ -21,7 +21,7 @@ export function ValueCards({ cards, extra }: { cards: Card[]; extra?: ReactNode 
   useNow(450); // the mockup refreshes the cards about twice a second
   const { values, channels, nodes } = useLive.getState();
   const bal = useBalance((s) => s.info);
-  const nominal = bal?.state === 'nominal' ? Object.values(bal.channels) : [];
+  const nominal = nominalChannels(bal);
   return (
     <div className="vals">
       {cards.map(([k, small]) => {

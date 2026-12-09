@@ -3,7 +3,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { ChannelMeta, ChannelSetup, Constants, LoadName, NodeSummary } from '../api/models';
-import { NOMINAL_TEXT, useBalance } from '../lib/balance';
+import { NOMINAL_TEXT, nominalChannels, useBalance } from '../lib/balance';
 import { chanUnit, fmt } from '../lib/format';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -105,7 +105,7 @@ export function ChannelsView() {
                             {unitError.has(k) ? <span className="pill crit">not computed</span> : null}
                             {recalibrate(k) ? (
                               <span className="pill warn">calibrate again</span>
-                            ) : builtinOf(k) === 'balance' && balance?.state === 'nominal' ? (
+                            ) : nominalChannels(balance).includes(k) ? (
                               <span className="pill warn" title={NOMINAL_TEXT}>
                                 nominal
                               </span>
@@ -155,7 +155,8 @@ function builtFrom(c: ChannelMeta, setup: ChannelSetup | null, channels: Record<
   const bal = useBalance.getState().info;
   const load = bal ? (Object.keys(bal.channels) as LoadName[]).find((l) => bal.channels[l] === c.key) : undefined;
   if (bal && load) {
-    const scale = bal.state === 'calibrated' ? 'calibration matrix' : 'geometry and rated output (nominal)';
+    const st = bal.load_states[load];
+    const scale = st === 'matrix' ? 'calibration matrix' : st === 'scales' ? 'geometry and measured cell scales' : 'geometry and rated output (nominal)';
     return `${bal.setup.cells.length} load cells → tare → ${scale} → tunnel axes${load.startsWith('M') ? ' → moved to the reference point' : ''}`;
   }
   if (c.kind === 'scaled') {

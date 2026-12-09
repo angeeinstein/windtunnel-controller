@@ -14,7 +14,7 @@ import { confirmDialog } from '../ui/dialogs';
 import { MAX_A, MIN_A, ModelStage } from '../ui/ModelStage';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
-import { NOMINAL_TEXT, useBalance } from '../lib/balance';
+import { NOMINAL_TEXT, nominalChannels, useBalance } from '../lib/balance';
 import { openEditor, openLibrary, setConstants } from './Library';
 
 const CARDS: Card[] = [
@@ -58,7 +58,7 @@ function ModelPanel({ M }: { M: Constants }) {
   useNow(450);
   const { values } = useLive.getState();
   const control = useLive((s) => s.control);
-  const nominal = useBalance((s) => s.info?.state === 'nominal');
+  const nominal = useBalance((s) => nominalChannels(s.info).some((k) => k === 'lift' || k === 'drag'));
   const servo = useLive((s) => s.nodes.find((n) => n.online && n.components.some((c) => c.driver === 'servo_pwm')));
   const [lib, reload] = useLoad(() => api.get('/api/models'));
   useEffect(() => onEvent('models.changed', reload), [reload]);

@@ -4,7 +4,7 @@
    checks when saving, the calibration); these are for drawing and for a draft not saved yet. */
 import { create } from 'zustand';
 import { api } from '../api/client';
-import type { BalanceCell, BalanceInfo, ChannelMeta, BalanceSetup, CellDir, LoadDir, LoadName, Point3 } from '../api/models';
+import type { BalanceCell, BalanceInfo, BalanceState, ChannelMeta, BalanceSetup, CellDir, LoadDir, LoadName, LoadState, Point3 } from '../api/models';
 import { fmt } from './format';
 
 // ---------------------------------------------------------------- the server's setup
@@ -30,6 +30,29 @@ export const setBalance = (info: BalanceInfo) => {
   loading++; // an answer still on its way is older
   useBalance.setState({ info });
 };
+
+/** The balance's channels whose values are nominal now (their load is neither from the matrix
+    nor from the cells' measured scales). */
+export const nominalChannels = (info: BalanceInfo | null): string[] =>
+  info ? LOADS.filter((l) => info.load_states[l] === 'nominal').map((l) => info.channels[l]).filter((k): k is string => !!k) : [];
+
+/** The balance's state in words. */
+export const STATE_WORDS: Record<BalanceState, string> = {
+  calibrated: 'Calibrated with weights (measured matrix)',
+  scales: 'Calibrated with weights (cell scales)',
+  nominal: 'Nominal: not calibrated with weights',
+  none: 'No forces: a cell has no channel',
+};
+
+/** "Fz, Mx, My: calibrated (cell scales) · Fx, Fy, Mz: still nominal" */
+export function statesText(loads: LoadName[], states: Partial<Record<LoadName, LoadState>>): string {
+  const words: Record<LoadState, string> = { matrix: 'calibrated (measured matrix)', scales: 'calibrated (cell scales)', nominal: 'still nominal' };
+  return (['matrix', 'scales', 'nominal'] as LoadState[])
+    .map((st) => [loads.filter((l) => states[l] === st), words[st]] as const)
+    .filter(([ls]) => ls.length)
+    .map(([ls, w]) => `${ls.join(', ')}: ${w}`)
+    .join(' · ');
+}
 
 /** The channels the balance makes (lift, drag, moment, side, roll, yaw: the measured ones). */
 export const useBalanceChannels = (): string[] => {

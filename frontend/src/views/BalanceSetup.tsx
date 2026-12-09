@@ -149,7 +149,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
         const r = await api.put('/api/balance', { body: { setup: d } });
         setBalance(r);
         close();
-        toast(r.state === 'calibrated' ? 'Force balance saved' : 'Force balance saved. Its forces are nominal until it is calibrated with weights.');
+        toast(r.state === 'nominal' ? 'Force balance saved. Its forces are nominal until it is calibrated with weights.' : 'Force balance saved');
       } catch (e) {
         if (e instanceof ApiError && e.code === 'admin_required') throw e;
         setErr(errorMessage(e));

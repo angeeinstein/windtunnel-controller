@@ -8,7 +8,7 @@ import { fmt } from '../lib/format';
 import { useAdmin, useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { setLive, useLive } from '../store/live';
-import { loadUnit, NOMINAL_TEXT, useBalance } from '../lib/balance';
+import { loadUnit, NOMINAL_TEXT, STATE_WORDS, statesText, useBalance } from '../lib/balance';
 import { adminAction, keypad } from '../ui/dialogs';
 import { toast, useDismiss, type Close } from '../ui/overlay-store';
 import { ChannelSelect, LiveVal, LockNote, LookSection, Rail, SetupFooter, SetupModal, Stage, UsedBy } from './ChannelParts';
@@ -302,7 +302,7 @@ export function BalanceChannels({ close }: { close: Close }) {
       close();
       toast('Force balance saved');
     }, WHY);
-  const B = info?.state === 'calibrated' ? cal?.balance : null;
+  const B = info?.state === 'calibrated' || info?.state === 'scales' ? cal?.balance : null;
   const cells = info?.setup.cells ?? [];
   return (
     <SetupModal
@@ -350,12 +350,12 @@ export function BalanceChannels({ close }: { close: Close }) {
         <Stage
           n={2}
           layer="Calibration"
-          title={B ? 'Tare and matrix' : 'Tare and nominal scale'}
+          title={B?.method === 'matrix' ? 'Tare and matrix' : B?.method === 'scales' ? 'Tare, geometry and cell scales' : 'Tare and nominal scale'}
           right={B ? <span className="cs-key">{B.calibrated}</span> : info?.state === 'nominal' ? <span className="pill warn">nominal</span> : null}
         >
           {!info || !cal ? (
             <span className="muted">Loading the calibration…</span>
-          ) : B ? (
+          ) : B?.method === 'matrix' ? (
             <>
               <div className="tw">
                 <table className="cs-mx">
@@ -384,14 +384,53 @@ export function BalanceChannels({ close }: { close: Close }) {
                       <th>Zero (tare)</th>
                       {B.inputs.map((id) => (
                         <td key={id} className="num">
-                          {fmt(B.zero[id], 0)}
+                          {fmt(info.zero[id], 0)}
                         </td>
                       ))}
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <span className="cs-used">loads about O = matrix · (cells − zero) · {B.method}</span>
+              <span className="cs-used">
+                {STATE_WORDS.calibrated}: loads about O = matrix · (cells − zero) · {B.note}
+              </span>
+            </>
+          ) : B?.method === 'scales' ? (
+            <>
+              <div className="tw">
+                <table className="cs-mx">
+                  <thead>
+                    <tr>
+                      <th />
+                      {B.inputs.map((id) => (
+                        <th key={id}>{cells.findIndex((c) => c.id === id) + 1 || id}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th>N per count</th>
+                      {B.inputs.map((id) => (
+                        <td key={id} className="num">
+                          {B.scales?.[id] === undefined ? 'rated' : sci(B.scales[id])}
+                        </td>
+                      ))}
+                    </tr>
+                    <tr>
+                      <th>Zero (tare)</th>
+                      {B.inputs.map((id) => (
+                        <td key={id} className="num">
+                          {fmt(info.zero[id], 0)}
+                        </td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <span className="cs-used">
+                {STATE_WORDS.scales}: loads about O = geometry · scale · (cells − zero); a cell the weights did not move keeps its rated scale.{' '}
+                {statesText(info.loads, info.load_states)}. {B.note}
+              </span>
             </>
           ) : info.calibration_mismatch ? (
             <div className="note warn">

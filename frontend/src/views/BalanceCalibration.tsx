@@ -4,8 +4,8 @@
    suggested plan or not), a least-squares fit and how far off each load it reads. */
 import { useRef, useState } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
-import type { BalanceFit, BalanceInfo, BalancePoint, CalibrationsResponse, LoadDir, LoadName, Point3 } from '../api/models';
-import { LOAD_DIRS, LOAD_WORDS, loadDirText, loadUnit, NOMINAL_TEXT, pointText, setupKey, useBalance } from '../lib/balance';
+import type { BalanceFit, BalanceInfo, BalanceMethod, BalancePoint, CalibrationsResponse, LoadDir, LoadName, PlanItem, Point3 } from '../api/models';
+import { LOAD_DIRS, LOAD_WORDS, loadDirText, loadUnit, NOMINAL_TEXT, pointText, setupKey, STATE_WORDS, statesText, useBalance } from '../lib/balance';
 import { fmt } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { modelTitle } from '../lib/model';
@@ -65,6 +65,10 @@ export function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSa
           </span>
         ) : state === 'calibrated' ? (
           <span className="pill ok">calibrated</span>
+        ) : state === 'scales' ? (
+          <span className="pill ok" title={STATE_WORDS.scales}>
+            cell scales
+          </span>
         ) : null}
         <span className="sp" />
         {state !== 'none' ? (
@@ -104,6 +108,11 @@ export function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSa
             Not calibrated with weights yet. The forces are nominal: from the geometry and the cells’ rated output, about ±15 %. Do the sign check in Setup,
             then calibrate with known weights.
           </div>
+        ) : state === 'scales' && info ? (
+          <div className={`note ${info.loads.some((l) => info.load_states[l] === 'nominal') ? 'warn' : ''}`}>
+            Quick calibration with weights (cell scales). {statesText(info.loads, info.load_states)}. A full calibration (measured matrix) also measures how
+            the loads mix.
+          </div>
         ) : null}
       </div>
       <div className="tw">
@@ -139,7 +148,7 @@ export function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSa
           <dl className="kv">
             <dt>Calibrated</dt>
             <dd>
-              {B.calibrated} · {B.method}
+              {B.calibrated} · {B.method === 'scales' ? 'cell scales' : 'measured matrix'} · {B.note}
               {info?.calibration_mismatch ? <span className="pill warn">not used: made with other cells</span> : null}
             </dd>
             <dt>Fit</dt>
@@ -160,8 +169,10 @@ export function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSa
 }
 
 // ---------------------------------------------------------------- the wizard
-type Step = 0 | 1 | 2;
-const STEPS = ['Tare', 'Known loads', 'Check and save'];
+type Step = 0 | 1 | 2 | 3;
+const STEPS = ['Quick or full', 'Tare', 'Known loads', 'Check and save'];
+const optional = (it: PlanItem) => it.text.startsWith('Optional');
+
 type Captured = BalancePoint & { plan?: number };
 
 function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: BalanceInfo; onSaved: () => void }) {
@@ -170,6 +181,9 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   const info = useBalance((s) => s.info) ?? first;
   const { cells, model_point: mp } = info.setup;
   const [step, setStep] = useState<Step>(0);
+  // quick: each cell's scale (weights on the platform are enough); full: the measured matrix
+  const [method, setMethod] = useState<BalanceMethod | null>(null);
+  const plan = method === 'scales' ? info.plan_quick : info.plan;
   const [standing, setStanding] = useState<'up' | 'down'>(info.setup.mount === 'inverted' ? 'down' : 'up');
   const [zero, setZero] = useState<Record<string, number> | null>(null);
   const [points, setPoints] = useState<Captured[]>([]);
@@ -183,7 +197,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   const [restarted, setRestarted] = useState(false);
   if (setupKey(info.setup) !== setupOf) {
     setSetupOf(setupKey(info.setup));
-    setStep(0);
+    setStep(method ? 1 : 0);
     setZero(null);
     setPoints([]);
     setSensors(null);
@@ -204,7 +218,8 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   const dismiss = useDismiss(close);
   // as the server checks: at least two loads more than there are cells, so the check can show a
   // load that was not where it was entered
-  const needed = cells.length + 2;
+  // (the quick one has no minimum: one weight at the centre may be enough)
+  const needed = method === 'scales' ? 1 : cells.length + 2;
   const point: Point3 | null = where === 'model' ? (dist === null ? null : [mp[0] + (front ? -dist : dist), mp[1], mp[2]]) : xyz;
 
   const capture = (load: { grams: number; dir: LoadDir; point: Point3 } | null, then: (raw: Record<string, number>, sensors: string) => void) =>
@@ -218,7 +233,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
       }
     }, WHY);
   const add = (load: { grams: number; dir: LoadDir; point: Point3 }, plan?: number) => capture(load, (raw) => setPoints((p) => [...p, { ...load, raw, plan }]));
-  const body = (pts: Captured[]) => ({ zero: zero!, standing, points: pts.map(({ raw, grams, dir, point }) => ({ raw, grams, dir, point })), sensors: sensors ?? '' });
+  const body = (pts: Captured[]) => ({ method: method ?? 'matrix', zero: zero!, standing, points: pts.map(({ raw, grams, dir, point }) => ({ raw, grams, dir, point })), sensors: sensors ?? '' });
 
   // The fit for these points (shown in the last step). An expired PIN goes back to adminAction,
   // which asks for it again; other errors are shown with a way to try again.
@@ -262,7 +277,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   const reach = M && M.kind === 'airfoil' ? { front: M.pivot * 1000, behind: (M.chord - M.pivot) * 1000 } : null;
   const offModel = where === 'model' && dist !== null && reach !== null && (front ? dist > reach.front + 0.05 : dist > reach.behind + 0.05);
   const marks: LoadMark[] = points.map((p) => ({ point: p.point, dir: p.dir }));
-  if (step === 1 && point) marks.push({ point, dir, current: true });
+  if (step === 2 && point) marks.push({ point, dir, current: true });
   // The model's drawing (from the side, flow from the left) shows weights and downstream pulls;
   // pulls upstream or across are on the top view only.
   const sideKind = (d: LoadDir): Mark['kind'] | null => (d === 'down' ? 'mass' : d === '+x' ? 'pull' : null);
@@ -272,14 +287,18 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
     return d === null || !kind ? [] : [{ pos_mm: d, kind, label: `${fmt(p.grams, 0)} g` }];
   });
   const curKind = sideKind(dir);
-  if (step === 1 && where === 'model' && dist !== null && curKind) modelMarks.push({ pos_mm: front ? -dist : dist, kind: curKind, label: grams ? `${fmt(grams, 0)} g` : 'here', current: true });
+  if (step === 2 && where === 'model' && dist !== null && curKind) modelMarks.push({ pos_mm: front ? -dist : dist, kind: curKind, label: grams ? `${fmt(grams, 0)} g` : 'here', current: true });
 
-  const canNext = step === 0 ? !!zero : step === 1 ? points.length >= needed : false;
+  const canNext = step === 0 ? !!method : step === 1 ? !!zero : step === 2 ? points.length >= needed : false;
   const why =
-    step === 0 && !zero
-      ? 'Tare first.'
-      : step === 1 && points.length < needed
-        ? `Next: ${needed - points.length} more load${needed - points.length === 1 ? '' : 's'} (at least ${needed} for ${cells.length} cells).`
+    step === 0 && !method
+      ? 'Choose one.'
+      : step === 1 && !zero
+        ? 'Tare first.'
+        : step === 2 && points.length < needed
+          ? method === 'scales'
+            ? 'Next: capture a weight.'
+            : `Next: ${needed - points.length} more load${needed - points.length === 1 ? '' : 's'} (at least ${needed} for ${cells.length} cells).`
         : '';
   const ask = (title: string, unit: string, value: number | null, min: number, max: number, hint: string, onOk: (v: number) => void) =>
     keypad({ title, unit, value, min, max, dig: 1, hint, onOk });
@@ -336,12 +355,12 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
           <span className="muted" style={{ flex: 1, fontSize: 13, textAlign: 'right' }}>
             {why}
           </span>
-          {step < 2 ? (
+          {step < 3 ? (
             <button
               className="btn pri"
               disabled={!canNext || busy}
               onClick={() => {
-                if (step === 1) refit(points);
+                if (step === 2) refit(points);
                 setStep((step + 1) as Step);
               }}
             >
@@ -366,6 +385,36 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
         </ol>
 
         {step === 0 ? (
+          <>
+            <div className="cs-types" role="radiogroup" aria-label="Which calibration">
+              {(
+                [
+                  ['scales', 'Quick: cell scales', 'Weights on the platform are enough. Keeps the geometry and measures how much each cell reads per newton. For a balance on a desk, or a first calibration.'],
+                  ['matrix', 'Full: measured matrix', `Needs the whole plan: weights and pulls along each direction, at least ${cells.length + 2} loads. Measures how every load shows on every cell, so the geometry need not be exact. For the balance in the tunnel.`],
+                ] as const
+              ).map(([k, t, sub]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="radio"
+                  aria-checked={method === k}
+                  className={`cs-type ${method === k ? 'on' : ''}`}
+                  disabled={!!points.length}
+                  onClick={() => {
+                    setMethod(k);
+                    setWhere(k === 'scales' ? 'point' : 'model'); // the quick one is often on a desk, without the model
+                  }}
+                >
+                  <b>{t}</b>
+                  <span>{sub}</span>
+                </button>
+              ))}
+            </div>
+            {points.length ? <small className="cs-used">To change this, tare again (the loads captured so far are discarded).</small> : null}
+          </>
+        ) : null}
+
+        {step === 1 ? (
           <>
             {restarted ? <div className="note warn">The balance was set up again meanwhile: the calibration starts again with its cells. Tare first.</div> : null}
             <div className="field">
@@ -410,28 +459,30 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
           </>
         ) : null}
 
-        {step === 1 ? (
+        {step === 2 ? (
           <div className="bwiz">
             <div className="bwiz-main">
               <p style={{ margin: 0 }}>
-                One load at a time: put the weight on, or hang it on a string led level over a pulley; wait until the readings are calm; capture; take it off. The
-                plan below covers every load the balance measures; any other loads work too.
+                {method === 'scales'
+                  ? 'One weight at a time: put it on, wait until the readings are calm, capture, take it off. Each weight once is enough; any other loads work too.'
+                  : 'One load at a time: put the weight on, or hang it on a string led level over a pulley; wait until the readings are calm; capture; take it off. The plan below covers every load the balance measures; any other loads work too.'}
               </p>
-              {info.plan.length ? (
+              {plan.length ? (
                 <div className="bplan">
                   <div className="cs-sh" style={{ margin: 0 }}>
                     <span>
                       <span className="cs-layer">Suggested plan</span>{' '}
                       <b>
-                        {info.plan.filter((_, i) => points.some((p) => p.plan === i)).length} of {info.plan.length} done
+                        {plan.filter((it, i) => !optional(it) && points.some((p) => p.plan === i)).length} of {plan.filter((it) => !optional(it)).length} done
+                        {plan.some(optional) ? ` (and ${plan.filter(optional).length} optional)` : ''}
                       </b>
                     </span>
                   </div>
                   <ol className="bplan-l">
-                    {info.plan.map((it, i) => {
+                    {plan.map((it, i) => {
                       const done = points.filter((p) => p.plan === i).length;
                       return (
-                        <li key={i} className={done ? 'done' : ''}>
+                        <li key={i} className={`${done ? 'done' : ''} ${optional(it) ? 'opt' : ''}`}>
                           <span className="bplan-ck">{done ? <Icon name="check" /> : i + 1}</span>
                           <span className="bplan-t">
                             {it.text}
@@ -440,7 +491,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                             </small>
                           </span>
                           <button
-                            className={`btn sm ${done ? '' : 'pri'}`}
+                            className={`btn sm ${done || optional(it) ? '' : 'pri'}`}
                             disabled={busy}
                             onClick={() =>
                               ask('Weight used', 'g', it.grams, 1, 20000, `About ${fmt(it.grams, 0)} g is suggested; enter the mass you used.`, (g) =>
@@ -460,7 +511,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
               <div className="bload-f">
                 <div className="cs-sh" style={{ margin: 0 }}>
                   <span>
-                    <span className="cs-layer">{info.plan.length ? 'Another load' : 'A load'}</span>
+                    <span className="cs-layer">{plan.length ? 'Another load' : 'A load'}</span>
                   </span>
                 </div>
                 <div className="seg sm bwrap" role="radiogroup" aria-label="Direction">
@@ -572,7 +623,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
           </div>
         ) : null}
 
-        {step === 2 ? (
+        {step === 3 ? (
           fitErr || !fit ? (
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
               {fitErr ? <div className="note crit" style={{ flex: 1 }}>{fitErr}</div> : <span className="muted" style={{ flex: 1 }}>Computing…</span>}
@@ -583,6 +634,17 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
             </div>
           ) : (
             <>
+              <div className={`note ${fit.loads.some((l) => fit.load_states[l] === 'nominal') ? 'warn' : 'ok'}`}>
+                <b>With this calibration:</b> {statesText(fit.loads, fit.load_states)}.
+                {fit.loads.some((l) => fit.load_states[l] === 'nominal') ? ' Those stay at the cells’ rated output (about ±15 %).' : ''}
+              </div>
+              {fit.notes.length ? (
+                <ul className="note bnotes">
+                  {fit.notes.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              ) : null}
               <p style={{ margin: 0 }}>How far off the known load the balance reads each load with this calibration:</p>
               <div className="tw">
                 <table className="t">

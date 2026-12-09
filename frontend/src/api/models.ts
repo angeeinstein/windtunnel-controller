@@ -765,9 +765,17 @@ export interface PlanItem {
   grams: number;
 }
 
-/** calibrated: from a weight calibration; nominal: from the geometry and the cells' rated
-    output (about ±15 %); none: a cell has no channel, no forces. */
-export type BalanceState = 'calibrated' | 'nominal' | 'none';
+/** calibrated: from a full weight calibration (a measured matrix); scales: the geometry with
+    each cell's scale measured with weights (the quick calibration); nominal: from the geometry and
+    the cells' rated output (about ±15 %); none: a cell has no channel, no forces. */
+export type BalanceState = 'calibrated' | 'scales' | 'nominal' | 'none';
+
+/** How a weight calibration is made: the full one (a matrix measured from load cases along every
+    load) or the quick one (each cell's scale, weights on the platform are enough). */
+export type BalanceMethod = 'matrix' | 'scales';
+
+/** Where each measured load comes from: the matrix, the cells' measured scales, or nominal. */
+export type LoadState = BalanceMethod | 'nominal';
 
 /** GET /api/balance (and PUT's answer). */
 export interface BalanceInfo {
@@ -778,10 +786,13 @@ export interface BalanceInfo {
   /** the channel each measured load is shown as (Fx: drag, Fz: lift, My: moment, …) */
   channels: Partial<Record<LoadName, string>>;
   state: BalanceState;
+  /** per measured load */
+  load_states: Partial<Record<LoadName, LoadState>>;
   /** a calibration exists, but it was made with other cells */
   calibration_mismatch: boolean;
-  /** the suggested load cases for the weight calibration */
+  /** the suggested load cases for the full weight calibration, and for the quick one */
   plan: PlanItem[];
+  plan_quick: PlanItem[];
   /** the tare by cell id (counts with nothing on the balance); null: not tared yet */
   zero: Record<string, number | null>;
   /** what is wrong with the setup, in words */
@@ -791,14 +802,20 @@ export interface BalanceInfo {
 /** A captured load case: the cells' mean counts (by cell id) while the load acted. */
 export type BalancePoint = Schemas['BalancePoint'];
 
-/** The stored weight calibration: measured loads = matrix · (raw − zero), about O. */
+/** The stored weight calibration: measured loads = matrix · (raw − zero), about O (matrix); or
+    the geometry with each fitted cell's scale (scales). */
 export interface BalanceCalibration {
+  method: BalanceMethod;
   /** cell ids, the matrix's columns */
   inputs: string[];
   /** the measured loads, the matrix's rows */
   loads: LoadName[];
   zero: Record<string, number>;
+  /** matrix: loads × cells (empty for scales) */
   matrix: number[][];
+  /** scales: N per count of the cells the loads moved (`fitted`); the others keep their rated value */
+  scales?: Record<string, number>;
+  fitted?: string[];
   points: BalancePoint[];
   /** reading − known load per point and load: N, N·m */
   residuals: number[][];
@@ -807,16 +824,24 @@ export interface BalanceCalibration {
   standing: 'up' | 'down';
   /** cell id → channel when it was made */
   made_with: Record<string, string | null>;
-  method: string;
+  /** how many loads, and with which model, in words */
+  note: string;
   calibrated: string;
 }
 
 export interface BalanceFit {
   ok: boolean;
+  method: BalanceMethod;
   /** cell ids and measured loads: the matrix's columns and rows */
   inputs: string[];
   loads: LoadName[];
-  matrix: number[][];
+  matrix?: number[][];
+  scales?: Record<string, number>;
+  fitted?: string[];
+  /** what the loads would come from with this calibration */
+  load_states: Partial<Record<LoadName, LoadState>>;
+  /** things to know, in words (not refusals) */
+  notes: string[];
   /** per point, per load (as `loads`) */
   residuals: number[][];
   worst: Partial<Record<LoadName, number>>;

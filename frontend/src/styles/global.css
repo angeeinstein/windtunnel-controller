@@ -1054,7 +1054,10 @@ table.t th.nc{text-transform:none;letter-spacing:0}
 .bplan-ck svg{width:16px;height:16px}
 .bplan-l li.done .bplan-ck{background:var(--ok);border-color:var(--ok);color:#fff}
 .bplan-t{flex:1;min-width:0}
+.bplan-l li.opt .bplan-t{color:var(--muted)}
+.bplan-l li.opt:not(.done) .bplan-ck{border-style:dashed}
 .bplan-t small{display:block;color:var(--muted);font-size:13px}
+.bnotes{margin:0;padding-left:32px;display:flex;flex-direction:column;gap:4px}
 .bload-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 @media (max-width:1100px){
   .bset,.bwiz{grid-template-columns:minmax(0,1fr)}
