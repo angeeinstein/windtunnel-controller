@@ -503,7 +503,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Tare Balance */
+        /**
+         * Tare Balance
+         * @description The balance's zero: each cell's reading with nothing on the model, in still air.
+         */
         post: operations["tare_balance_api_calibration_tare_balance_post"];
         delete?: never;
         options?: never;
@@ -537,8 +540,37 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Save Balance Calibration */
+        /**
+         * Save Balance Calibration
+         * @description Fits the balance's matrix to the load cases (D65); save: true stores it.
+         */
         post: operations["save_balance_calibration_api_calibrations_balance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/balance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Balance
+         * @description The balance setup, the presets, what it measures, its state (calibrated, nominal or none),
+         *     the suggested load plan for its calibration, and what keeps it from giving loads.
+         */
+        get: operations["get_balance_api_balance_get"];
+        /**
+         * Put Balance
+         * @description A new balance setup (D65). The force channels follow it; a weight calibration made with
+         *     other cells is kept but not used (the loads are nominal until it is calibrated again).
+         */
+        put: operations["put_balance_api_balance_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -862,7 +894,7 @@ export interface paths {
         /**
          * Set Source
          * @description dp (pitot pressure), temp (air temperature), pressure and humidity (ambient air; null:
-         *     typed-in pressure, dry air), cells ({lift_front, lift_rear, drag}).
+         *     typed-in pressure, dry air). The force balance's cells are chosen in its setup (PUT /api/balance).
          */
         put: operations["set_source_api_setup_sources__what__put"];
         post?: never;
@@ -1751,12 +1783,21 @@ export interface components {
              */
             channel?: number;
         };
+        /** BalanceBody */
+        BalanceBody: {
+            setup: components["schemas"]["BalanceSetupBody"];
+        };
         /** BalanceCalibrationBody */
         BalanceCalibrationBody: {
             /** Zero */
             zero: {
                 [key: string]: number;
             };
+            /**
+             * Standing
+             * @enum {string}
+             */
+            standing: "up" | "down";
             /** Points */
             points: components["schemas"]["BalancePoint"][];
             /**
@@ -1772,24 +1813,92 @@ export interface components {
             /** Sensors */
             sensors: string;
         };
-        /** BalancePoint */
+        /** BalanceCellBody */
+        BalanceCellBody: {
+            /** Id */
+            id: string;
+            /**
+             * Label
+             * @default
+             */
+            label?: string;
+            /** Channel */
+            channel?: string | null;
+            /**
+             * Dir
+             * @enum {string}
+             */
+            dir: "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
+            /** Point */
+            point: [
+                number,
+                number,
+                number
+            ];
+            /** Capacity Kg */
+            capacity_kg: number;
+            /**
+             * Rated Mv V
+             * @default 1
+             */
+            rated_mv_v?: number;
+            /**
+             * Gain
+             * @default 128
+             * @enum {integer}
+             */
+            gain?: 128 | 64 | 32;
+            /**
+             * Invert
+             * @default false
+             */
+            invert?: boolean;
+        };
+        /**
+         * BalancePoint
+         * @description A load case: the cells' readings (by cell id) under a known load.
+         */
         BalancePoint: {
             /** Raw */
             raw: {
                 [key: string]: number;
             };
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "mass" | "pull";
             /** Grams */
             grams: number;
             /**
-             * Position Mm
-             * @default 0
+             * Dir
+             * @enum {string}
              */
-            position_mm?: number;
+            dir: "+x" | "-x" | "+y" | "-y" | "down";
+            /** Point */
+            point: [
+                number,
+                number,
+                number
+            ];
+        };
+        /** BalanceSetupBody */
+        BalanceSetupBody: {
+            /**
+             * Preset
+             * @enum {string}
+             */
+            preset: "platform6" | "floor3" | "custom";
+            /** Name */
+            name: string;
+            /**
+             * Mount
+             * @enum {string}
+             */
+            mount: "upright" | "inverted";
+            /** Cells */
+            cells: components["schemas"]["BalanceCellBody"][];
+            /** Model Point */
+            model_point: [
+                number,
+                number,
+                number
+            ];
         };
         /** BrowserFlashBody */
         BrowserFlashBody: {
@@ -2250,9 +2359,7 @@ export interface components {
         /** SourceBody */
         SourceBody: {
             /** Key */
-            key?: string | {
-                [key: string]: string;
-            } | null;
+            key?: string | null;
         };
         /** StartBody */
         StartBody: {
@@ -2287,24 +2394,26 @@ export interface components {
         };
         /**
          * TestLoad
-         * @description The weight on the balance during a capture: none (zero), on the model, or over the pulley.
+         * @description A known load on the balance during a capture (D65): a weight ("down") or a pull over a
+         *     pulley along ±x or ±y, `grams`, acting at `point`. `standing`: how the platform stands (null:
+         *     as mounted).
          */
         TestLoad: {
+            /** Grams */
+            grams: number;
             /**
-             * Kind
+             * Dir
              * @enum {string}
              */
-            kind: "none" | "mass" | "pull";
-            /**
-             * Grams
-             * @default 0
-             */
-            grams?: number;
-            /**
-             * Position Mm
-             * @default 0
-             */
-            position_mm?: number;
+            dir: "+x" | "-x" | "+y" | "-y" | "down";
+            /** Point */
+            point: [
+                number,
+                number,
+                number
+            ];
+            /** Standing */
+            standing?: ("up" | "down") | null;
         };
         /** TimeBody */
         TimeBody: {
@@ -3549,6 +3658,63 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["BalanceCalibrationBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_balance_api_balance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    put_balance_api_balance_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BalanceBody"];
             };
         };
         responses: {

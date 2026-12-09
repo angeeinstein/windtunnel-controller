@@ -20,7 +20,8 @@ class FanConfig:
 
 @dataclass
 class SimConfig:
-    nodes: list[str] = field(default_factory=lambda: ["pitot", "balance"])
+    # Both force balances (D65): the one in use carries the loads, the other's cells read idle.
+    nodes: list[str] = field(default_factory=lambda: ["pitot", "balance", "balance6"])
 
 
 @dataclass

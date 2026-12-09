@@ -1,6 +1,7 @@
 """Derived channels (spec backend §6; D60): airspeed and scaled sensors per sample; balance loads
 and formula channels on a 10 Hz frame from fresh inputs only. Which channels feed them (the
-sources), what the tunnel uses (the roles) and how each channel looks are chosen by people."""
+sources and the balance setup, D65), what the tunnel uses (the roles) and how each channel looks
+are chosen by people."""
 
 from __future__ import annotations
 
@@ -12,12 +13,14 @@ import re
 from dataclasses import asdict, replace
 from typing import Any
 
+from . import balance as bal
+from .balance import CHANNEL_OF, FORCE_CHANNELS, BalanceCalibration, BalanceError, Converter, Setup
 from .channels import Channel, ChannelStore, Sample, St, is_valid
 from .clock import now_us
 from .db import Database
 from .formula import CONSTANTS, FUNCTIONS, Formula, FormulaError, substitute
 from .library import reference
-from .physics import AirspeedCalibration, BalanceCalibration, air_density, airspeed, moment_about
+from .physics import AirspeedCalibration, air_density, airspeed
 from .units import Found, UnitError, factor, infer, same_quantity, show_units
 
 log = logging.getLogger("windtunnel.derive")
@@ -38,16 +41,18 @@ DEFAULT_FORMULAS = [
     {"key": "cl", "label": "C_L", "unit": "", "expression": "lift / (q * area)", "digits": 3},
     {"key": "cd", "label": "C_D", "unit": "", "expression": "drag / (q * area)", "digits": 4},
     {"key": "cm", "label": "C_m", "unit": "", "expression": "moment / (q * area * chord)", "digits": 4},
+    # Only computable with a balance that measures them (D65): the 6-component one.
+    {"key": "cy", "label": "C_Y", "unit": "", "expression": "side / (q * area)", "digits": 4},
+    {"key": "cl_roll", "label": "C_l", "unit": "", "expression": "roll / (q * area * span)", "digits": 4},
+    {"key": "cn", "label": "C_n", "unit": "", "expression": "yaw / (q * area * span)", "digits": 4},
 ]
 # The channels the built-in values are made from (D60), each chosen on the Channels screen:
 #   dp: the pitot tube's differential pressure → airspeed and q
 #   temp, pressure, humidity: the air temperature, ambient pressure and relative humidity → air
 #     density (and the tair channel); None: the typed-in temperature (constant t_air; the SDP8xx's
 #     own temperature is that of its warm box, D62) and pressure (constant p_amb), and dry air
-#   cells: the force balance's load cells by their place → lift, drag, moment
-SOURCES: dict[str, Any] = {"dp": "pitot.sdp.dp", "temp": None, "pressure": None, "humidity": None,
-                           "cells": {"lift_front": "balance.lift_front.raw", "lift_rear": "balance.lift_rear.raw",
-                                     "drag": "balance.drag.raw"}}
+# The force balance's cells are chosen in its setup (D65, setting "balance").
+SOURCES: dict[str, str | None] = {"dp": "pitot.sdp.dp", "temp": None, "pressure": None, "humidity": None}
 # The quantity each source must measure (the unit of its channel, at any scale).
 SOURCE_UNIT = {"dp": "Pa", "temp": "°C", "pressure": "hPa", "humidity": "%"}
 # What the tunnel uses, each a channel chosen on the Channels screen (D60): the airspeed the fan
@@ -58,13 +63,17 @@ ROLE_UNIT = {"airspeed": "m/s", "aoa": "°"}
 # same range): the typed-in pressure or temperature, or dry air, instead.
 PLAUSIBLE = {"pressure": (500.0, 1200.0), "humidity": (0.0, 100.0), "temp": (-30.0, 70.0)}
 NAME_RE = r"[A-Za-z_][A-Za-z0-9_]{0,63}"  # chosen names have no dots: node keys (a.b.c) do
-SOURCE_TEXT = {"dp": "pitot pressure", "temp": "air temperature", "pressure": "ambient pressure", "humidity": "humidity",
-               "cells": "force balance's cell"}
+SOURCE_TEXT = {"dp": "pitot pressure", "temp": "air temperature", "pressure": "ambient pressure", "humidity": "humidity"}
 ROLE_TEXT = {"airspeed": "the airspeed the fan controller holds", "aoa": "the measured model angle"}
 # The units of the model constants formulas can use (constant_env).
 CONSTANT_UNITS = {"aoa": "°", "chord": "m", "span": "m", "pivot": "m", "area": "m²", "ref_offset": "m", "p_amb": "hPa"}
 Q_MIN_PA = 3.0
-FLOW_NAMES = {"q", "airspeed", "lift", "drag", "moment"}  # formulas using these need flow
+FLOW_NAMES = {"q", "airspeed", *FORCE_CHANNELS}  # formulas using these need flow
+# The force channels (D65): label, unit, digits, colour.
+FORCE_LOOK = {"lift": ("Lift", "N", 3, "--lift"), "drag": ("Drag", "N", 3, "--drag"),
+              "moment": ("Pitching moment", "N·m", 4, "--moment"), "side": ("Side force", "N", 3, "auto"),
+              "roll": ("Rolling moment", "N·m", 4, "auto"), "yaw": ("Yawing moment", "N·m", 4, "auto")}
+NOMINAL = "nominal: geometry and rated output, not calibrated (±15 %)"
 
 
 def formula_order(formulas: dict[str, Formula]) -> tuple[list[str], set[str]]:
@@ -82,26 +91,35 @@ def formula_order(formulas: dict[str, Formula]) -> tuple[list[str], set[str]]:
 
 
 class Deriver:
-    def __init__(self, store: ChannelStore, db: Database, demo_balance: dict | None = None) -> None:
+    def __init__(self, store: ChannelStore, db: Database, demo: Any = None) -> None:
         self.store = store
         self.db = db
-        # Demo: the simulated balance's exact calibration, used while none is saved. It is never
-        # written to the database (a demo start on the tunnel must not calibrate the real balance).
-        self.demo_balance = demo_balance
+        # Demo: the simulated plant. Its balance's exact calibration (for the setup at the start)
+        # and its cells' readings at rest stand in while none is saved; they are never written to
+        # the database (a demo start on the tunnel must not calibrate or zero the real balance).
+        self.demo = demo
         self.constants: dict[str, Any] = {**DEFAULT_CONSTANTS, **db.get_setting("constants", {})}
+        self._move_old_cells()
         self.sources: dict[str, Any] = {**SOURCES, **(db.get_setting("sources", {}) or {})}
         self.roles: dict[str, str | None] = {**ROLES, **{k: v for k, v in (db.get_setting("roles", {}) or {}).items() if k in ROLES}}
         # Scaled sensors (D60): key → {input, x0, k, unit}: (input − x0) · k, in `unit`.
         self.scaled: dict[str, dict] = db.get_setting("scaled", {}) or {}
         store.looks = db.get_setting("channel_looks", {}) or {}
         self.air_cal = AirspeedCalibration()
-        self.bal_cal: BalanceCalibration | None = None  # None: the balance is not calibrated
+        self.balance: Setup = self._load_balance()
+        # The cells' readings with nothing on them (the tare), by channel: a zero belongs to the
+        # cell's channel, so a changed setup keeps the zeros of the cells it still uses.
+        self.zero: dict[str, float] = {k: float(v) for k, v in (db.get_setting("balance_zero", {}) or {}).items()}
+        self.demo_cal = BalanceCalibration.from_dict(demo.exact_calibration(self.balance)) if demo else None
+        self.bal_cal: BalanceCalibration | None = None  # the stored (or demo) calibration, also one for other cells
+        self.bal: Converter = Converter(self.balance, None)  # readings → loads about O, for the setup in use
         # A different model was mounted since the balance was last zeroed (D51): the Model screen
         # asks for a tare. Kept in the settings, so a reload or restart does not lose it.
         self.tare_needed: bool = bool(db.get_setting("tare_needed", False))
         self.formulas: dict[str, Formula] = {}
         self.formula_order: list[str] = []
         self.formula_cyclic: set[str] = set()
+        self._drop_old_balance_calibrations()
         self._load_calibrations()
         self._define()
         self._define_scaled()
@@ -122,18 +140,56 @@ class Deriver:
             for k, v in data.items():
                 if hasattr(self.air_cal, k):
                     setattr(self.air_cal, k, [tuple(p) for p in v] if k == "points" else v)
-        # The balance has no stand-in: until it is calibrated with known weights it gives no forces.
-        data = self._active_calibration("balance")
-        self.bal_cal = None
-        if data is None and self.demo_balance is not None:
-            self.bal_cal = BalanceCalibration.from_dict(self.demo_balance)
-        elif data is not None:
-            try:
-                self.bal_cal = BalanceCalibration.from_dict(data)
-            except ValueError:
-                # Per-cell factors from before D50: kept in the history, but they cannot give the
-                # moment right. The balance needs a calibration with the wizard.
-                log.warning("The saved balance calibration is of the old per-cell kind. Calibrate the balance again.")
+        # The balance (D65): the newest weight calibration made with the cells in use (each
+        # balance keeps its own when people switch between them); else the nominal loads from its
+        # geometry and the cells' rated output, and the last calibration saved, to say it was made
+        # with other cells.
+        loads = bal.measured_loads(self.balance)
+        cals = [(bool(r["active"]), BalanceCalibration.from_dict(json.loads(r["data"])))
+                for r in self.db.query("SELECT active, data FROM calibrations WHERE kind='balance' ORDER BY id DESC")]
+        if self.demo_cal is not None:
+            cals.append((not cals, self.demo_cal))
+        self.bal_cal = next((cal for _, cal in cals if cal.fits(self.balance, loads)),
+                            next((cal for active, cal in cals if active), None))
+        self.bal = Converter(self.balance, self.bal_cal)
+
+    def _drop_old_balance_calibrations(self) -> None:
+        """Balance calibrations from before D65 (the 3 × 3 matrix of lift, drag and moment about
+        the rod) are removed once: only test calibrations were made with them (owner, 2026-12-09)."""
+        old = [r["id"] for r in self.db.query("SELECT id, data FROM calibrations WHERE kind='balance'")
+               if "loads" not in json.loads(r["data"])]
+        if old:
+            self.db.atomic([("DELETE FROM calibrations WHERE id=?", (i,)) for i in old])
+            log.warning("Removed %d force-balance calibration(s) of the old form (before D65). Calibrate the balance "
+                        "again: System, Calibration, Force balance.", len(old))
+            self.db.event("calibration.removed", {"kind": "balance", "count": len(old),
+                                                  "reason": "old form (before D65): calibrate the balance again"})
+
+    def _move_old_cells(self) -> None:
+        """The cells chosen on the Channels screen before D65 (sources.cells) become the floor
+        balance's setup, once, unless a balance setup exists already: a choice people made is kept."""
+        stored = self.db.get_setting("sources", {}) or {}
+        if "cells" not in stored:
+            return
+        cells = stored.pop("cells")
+        if self.db.get_setting("balance") is None and isinstance(cells, dict):
+            setup = bal.preset("floor3").to_dict()
+            for c in setup["cells"]:
+                c["channel"] = cells.get(c["id"], c["channel"])
+            self.db.set_setting("balance", setup)
+        self.db.set_setting("sources", stored)
+        log.info("The force balance's cells moved from the Channels screen to the balance setup (D65).")
+
+    def _load_balance(self) -> Setup:
+        stored = self.db.get_setting("balance")
+        if stored is None:
+            return bal.preset(bal.DEFAULT_PRESET)
+        try:
+            return bal.parse(stored)
+        except BalanceError as e:  # only a setup that was checked is stored: a damaged database
+            log.error("The stored balance setup cannot be used (%s): the %s preset stands in. Choose the setup again.",
+                      e, bal.PRESETS[bal.DEFAULT_PRESET]["title"])
+            return bal.preset(bal.DEFAULT_PRESET)
 
     def set_tare_needed(self, needed: bool) -> None:
         if needed != self.tare_needed:
@@ -142,17 +198,107 @@ class Deriver:
 
     def save_calibration(self, kind: str, data: dict, fitted: bool) -> None:
         """Stores a new active calibration. `fitted`: a new curve or matrix, made with the sensors
-        chosen now (D60: another sensor needs a calibration of its own); a zero or tare keeps the
-        sensors its curve or matrix was made with."""
-        if fitted:
-            data = {**data, "made_with": self._sensor(self.sources["dp"]) if kind == "airspeed" else dict(self.sources["cells"])}
+        chosen now (D60: another sensor needs a calibration of its own); a zero keeps the sensors
+        its curve was made with. A balance calibration is always fitted, with the cells in use,
+        and its zero becomes the balance's zero."""
+        if kind == "balance":
+            data = {**data, "made_with": self.balance.channels()}
+        elif fitted:
+            data = {**data, "made_with": self._sensor(self.sources["dp"])}
         # One transaction: a power cut in between must not leave no active calibration.
         self.db.atomic([("UPDATE calibrations SET active=0 WHERE kind=?", (kind,)),
                         ("INSERT INTO calibrations(kind,created,active,data) VALUES(?,?,1,?)", (kind, now_us(), json.dumps(data)))])
         self.db.event("calibration.changed", {"kind": kind})
-        if kind == "balance":
-            self.set_tare_needed(False)  # a new zero (tare or calibration) is taken with this model
         self._load_calibrations()
+        if kind == "balance":
+            self.set_balance_zero(data["zero"])  # its zero is taken with this model (a tare)
+            self._define_forces()
+
+    # --- the force balance (D65) -------------------------------------------------------------------
+    def balance_state(self) -> str:
+        """none: a cell has no channel; calibrated: a weight calibration made with these cells is
+        used; nominal: the loads come from the geometry and the cells' rated output."""
+        if any(c.channel is None for c in self.balance.cells):
+            return "none"
+        return "calibrated" if self.bal.calibrated else "nominal"
+
+    def balance_mismatch(self) -> bool:
+        """A weight calibration exists, but for other cells (or other loads) than the setup's."""
+        return self.bal_cal is not None and not self.bal.calibrated
+
+    def zero_of(self, channel: str | None) -> float | None:
+        if channel is None:
+            return None
+        if channel in self.zero:
+            return self.zero[channel]
+        return self.demo.offset(channel) if self.demo else None
+
+    def balance_problems(self) -> list[str]:
+        """What keeps the balance from giving loads, or makes them less sure, in words."""
+        out = []
+        for c in self.balance.cells:
+            name = c.label or c.id
+            if c.channel is None:
+                out.append(f"{name} has no channel: choose one in the balance setup.")
+            elif c.channel not in self.store.channels:
+                out.append(f"{name}: there is no channel {c.channel} (is its node adopted?).")
+        if any(c.channel and self.zero_of(c.channel) is None for c in self.balance.cells):
+            out.append("Not zeroed yet: tare the balance with nothing on the model (Model or Calibration screen).")
+        if self.balance_mismatch():
+            out.append("The weight calibration was made with other cells: the loads are nominal until the balance is "
+                       "calibrated again.")
+        return out
+
+    def balance_dict(self) -> dict[str, Any]:
+        """The balance setup screen's and wizard's view (GET /api/balance)."""
+        loads = self.bal.loads
+        return {"setup": self.balance.to_dict(), "presets": bal.presets(self.balance), "loads": loads,
+                "channels": {k: CHANNEL_OF[k] for k in loads}, "state": self.balance_state(),
+                "calibration_mismatch": self.balance_mismatch(), "plan": bal.plan(self.balance),
+                "zero": {c.id: self.zero_of(c.channel) for c in self.balance.cells}, "problems": self.balance_problems()}
+
+    def set_balance(self, d: dict[str, Any]) -> None:
+        """A new balance setup (BalanceError in words when it cannot be used). Refused while the
+        held airspeed is made from the forces."""
+        self._not_while_holding(*FORCE_CHANNELS)
+        setup = bal.parse(d)
+        for c in setup.cells:
+            ch = self.store.channels.get(c.channel) if c.channel else None
+            if c.channel and (ch is None or ch.kind not in ("node", "scaled")):
+                raise BalanceError(f"{c.label or c.id}: {c.channel} is not a sensor channel (of a node, or scaled).")
+        self.balance = setup
+        self.db.set_setting("balance", setup.to_dict())
+        self.db.event("balance.changed", {"setup": setup.to_dict()})
+        self._load_calibrations()
+        self._define_forces()
+
+    def set_balance_zero(self, zero: dict[str, float]) -> None:
+        """The zero (a tare) by cell id: kept by the cells' channels."""
+        for c in self.balance.cells:
+            if c.channel and c.id in zero:
+                self.zero[c.channel] = float(zero[c.id])
+        self.db.set_setting("balance_zero", self.zero)
+        self.db.event("balance.zeroed", {"zero": dict(zero)})
+        self.set_tare_needed(False)  # a new zero is taken with this model
+
+    def _define_forces(self) -> None:
+        """The force channels the balance measures (lift, drag and moment keep their keys; side,
+        roll and yaw only when measured); the others are removed (their recordings stay)."""
+        measured = {CHANNEL_OF[k] for k in self.bal.loads}
+        how = ("calibration matrix · (cells − zero)" if self.balance_state() == "calibrated" else NOMINAL)
+        moment = ("About the model's moment reference point (an airfoil's quarter chord){}: measured about the "
+                  "balance's origin, moved there with the model's dimensions and angle. Force balance, ")
+        for key in FORCE_CHANNELS:
+            if key not in measured:
+                self.store.remove(key)
+                continue
+            label, unit, digits, color = FORCE_LOOK[key]
+            if key in ("moment", "roll", "yaw"):
+                desc = moment.format(", nose-up positive" if key == "moment" else "") + how
+            else:
+                desc = f"Force balance, in the tunnel's axes: {how}"
+            self.store.define(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500,
+                                      description=desc))
 
     def _define(self) -> None:
         d = self.store.define
@@ -166,13 +312,7 @@ class Deriver:
         d(Channel("rho", "Air density", "kg/m³", 3, "derived", "Flow", color="--muted", max_age_ms=1000,
                   description="Dry air: 100 · p_amb / (R · T), p_amb in hPa (measured or typed in), T in K; "
                               "with a humidity sensor, moist air (lighter by the water vapour)"), rate_hz=100)
-        for key, label, unit, digits, color, desc in (
-                ("lift", "Lift", "N", 3, "--lift", "Force balance: calibration matrix · (cells − zero)"),
-                ("drag", "Drag", "N", 3, "--drag", "Force balance: calibration matrix · (cells − zero)"),
-                ("moment", "Pitching moment", "N·m", 4, "--moment",
-                 "About the model's moment reference point (an airfoil's quarter chord), nose-up positive: measured "
-                 "about the rod, moved there with the model's dimensions and angle")):
-            d(Channel(key, label, unit, digits, "derived", "Forces", color=color, max_age_ms=500, description=desc))
+        self._define_forces()
 
     # --- scaled sensors and formulas (D60) -------------------------------------------------------
     def _define_scaled(self) -> None:
@@ -256,6 +396,8 @@ class Deriver:
 
     def _name_taken(self, name: str, key: str) -> str | None:
         """Which other channel has `name` (as its name, or as its key while it keeps it)."""
+        if name in FORCE_CHANNELS and name != key and name not in self.store.channels:
+            return f"the force balance's {FORCE_LOOK[name][0].lower()} (when the balance measures it)"
         for k, c in self.store.channels.items():
             if k != key and (c.name or k) == name:
                 return c.label
@@ -282,7 +424,8 @@ class Deriver:
         """A key for a new channel: its name, made unique among all keys ever recorded."""
         base = re.sub(r"[^A-Za-z0-9_.]", "_", name) or "c"
         key, n = base, 1
-        while key in self.store.channels or key in CONSTANTS or self.db.query("SELECT 1 FROM channels WHERE key=?", (key,)):
+        while key in self.store.channels or key in CONSTANTS or key in FORCE_CHANNELS or \
+                self.db.query("SELECT 1 FROM channels WHERE key=?", (key,)):
             n += 1
             key = f"{base}_{n}"
         return key
@@ -330,8 +473,12 @@ class Deriver:
     def _check_unused(self, key: str) -> None:
         """A channel that feeds the built-in values or the tunnel, or another formula, stays."""
         for what, k in self.sources.items():
-            if k == key or isinstance(k, dict) and key in k.values():
+            if k == key:
                 raise FormulaError(f"It is the {SOURCE_TEXT.get(what, what)}: choose another channel for that first.")
+        for c in self.balance.cells:
+            if c.channel == key:
+                raise FormulaError(f"It is the force balance's {c.label or c.id}: choose another channel for that cell "
+                                   "first (balance setup).")
         for role, k in self.roles.items():
             if k == key:
                 raise FormulaError(f"It is {ROLE_TEXT[role]}: choose another channel for that first.")
@@ -419,14 +566,12 @@ class Deriver:
     def recalibrate(self) -> dict[str, bool]:
         """Whether a calibration was made with other sensors than the ones chosen now."""
         air = self.air_cal.made_with or SOURCES["dp"]
-        bal = (self.bal_cal.made_with or SOURCES["cells"]) if self.bal_cal else None
-        return {"airspeed": air != self._sensor(self.sources["dp"]),
-                "balance": bal is not None and bal != self.sources["cells"]}
+        return {"airspeed": air != self._sensor(self.sources["dp"]), "balance": self.balance_mismatch()}
 
     def sensors(self, kind: str) -> str:
         """The sensors a calibration of `kind` is made with now: a capture reports it, and a fit is
         refused when they changed before it was saved (its points are of the earlier ones)."""
-        return self._sensor(self.sources["dp"]) if kind == "airspeed" else json.dumps(self.sources["cells"], sort_keys=True)
+        return self._sensor(self.sources["dp"]) if kind == "airspeed" else json.dumps(self.balance.channels(), sort_keys=True)
 
     def _sensor(self, key: str) -> str:
         """What a calibration remembers of a channel: its key, and for a scaled sensor also its
@@ -436,7 +581,8 @@ class Deriver:
         return f"{key} = ({sc['input']} - {sc['x0']:.9g}) * {sc['k']:.9g} {sc['unit']}" if sc else key
 
     def setup_dict(self) -> dict[str, Any]:
-        return {"sources": self.sources, "roles": self.roles, "scaled": self.scaled, "recalibrate": self.recalibrate()}
+        return {"sources": self.sources, "roles": self.roles, "scaled": self.scaled, "recalibrate": self.recalibrate(),
+                "balance_state": self.balance_state()}
 
     # The fan controller holds an airspeed (set by the app): what it is made from cannot change then.
     holding_airspeed: Any = staticmethod(lambda: False)
@@ -450,10 +596,9 @@ class Deriver:
             return seen
         seen.add(key)
         s = self.sources
-        cells = list(s["cells"].values())
+        cells = [c.channel for c in self.balance.cells]
         built = {"airspeed": [s["dp"], "rho"], "q": [s["dp"]], "rho": [s["temp"], s["pressure"], s["humidity"]],
-                 "tair": [s["temp"]], "p_amb": [s["pressure"]], "lift": cells, "drag": cells,
-                 "moment": cells}.get(key, [])
+                 "tair": [s["temp"]], "p_amb": [s["pressure"]], **dict.fromkeys(FORCE_CHANNELS, cells)}.get(key, [])
         more = built + ([self.scaled[key]["input"]] if key in self.scaled else []) + \
             (list(self.formulas[key].names) if key in self.formulas else [])
         for k in more:
@@ -463,7 +608,7 @@ class Deriver:
 
     # The built-in values each source feeds (p_amb: the constant formulas can use).
     SOURCE_FEEDS = {"dp": {"airspeed", "q"}, "temp": {"rho", "tair"}, "pressure": {"rho", "p_amb"},
-                    "humidity": {"rho"}, "cells": {"lift", "drag", "moment"}}
+                    "humidity": {"rho"}}
 
     def _not_while_holding(self, *keys: str | None, what: str = "") -> None:
         """Refuses to change what the held airspeed is made from while the controller holds it."""
@@ -474,14 +619,12 @@ class Deriver:
             raise FormulaError("The fan controller holds an airspeed made from this. Stop the fan or switch to fan "
                                "power first.")
 
-    def _source_problem(self, what: str, key: Any, unit: str | None = None) -> str | None:
+    def _source_problem(self, what: str, key: str | None, unit: str | None = None) -> str | None:
         """Why `key` cannot feed `what` (with `unit` in place of its own), or None."""
         if what not in SOURCE_UNIT:
             return f"Unknown input {what}."
         if key is None:
             return None if what in ("temp", "pressure", "humidity") else f"The {SOURCE_TEXT[what]} needs a channel."
-        if not isinstance(key, str):
-            return f"The {SOURCE_TEXT[what]} takes one channel."
         ch = self.store.channels.get(key)
         if ch is None or ch.kind not in ("node", "scaled"):
             return f"{key} is not a sensor channel (of a node, or scaled)."
@@ -528,23 +671,14 @@ class Deriver:
     def _label(self, key: str) -> str:
         return self.store.channels[key].label if key in self.store.channels else key
 
-    def set_source(self, what: str, key: Any) -> None:
+    def set_source(self, what: str, key: str | None) -> None:
         """Which channel feeds a built-in value (SOURCES)."""
         if what in self.SOURCE_FEEDS:
             # Refused when the held airspeed uses a value this source feeds, also when it has no
             # source yet (pressure and humidity: the typed-in p_amb and dry air until then).
             held = self._made_from(self.roles["airspeed"] or "airspeed")
             self._not_while_holding(what=what if self.SOURCE_FEEDS[what] & held else "")
-        if what == "cells":
-            if not isinstance(key, dict) or set(key) != set(SOURCES["cells"]):
-                raise FormulaError("The balance takes the cells lift_front, lift_rear and drag.")
-            for k in key.values():
-                ch = self.store.channels.get(k)
-                if ch is None or ch.kind != "node":
-                    raise FormulaError(f"{k} is not a channel of a node.")
-            if len(set(key.values())) != len(key):
-                raise FormulaError("Each cell needs a channel of its own.")
-        elif problem := self._source_problem(what, key):
+        if problem := self._source_problem(what, key):
             raise FormulaError(problem)
         self.sources[what] = key
         self.db.set_setting("sources", self.sources)
@@ -673,37 +807,45 @@ class Deriver:
         return int(St.STALE)
 
     # --- 10 Hz frame: balance and formulas ----------------------------------------------------
+    def _balance_frame(self, now: int) -> None:
+        """The force channels from the cells' latest readings (D65): minus the zero, to loads about
+        the balance's origin (calibrated or nominal), turned to the tunnel's axes and moved to the
+        model's moment reference point."""
+        keys = [CHANNEL_OF[k] for k in self.bal.loads]
+        cells = self.balance.cells
+        if any(c.channel is None for c in cells):
+            return
+        r: list[float] = []
+        sim = False
+        for c in cells:
+            s = self.store.current(c.channel, now)  # type: ignore[arg-type]
+            if s is None:
+                if any(x.channel in self.store.latest for x in cells):
+                    st = self._missing_status(c.channel, now)  # type: ignore[arg-type]
+                    for k in keys:
+                        self.store.add(k, [(now, None, st)])
+                return
+            z = self.zero_of(c.channel)
+            if z is None:  # not zeroed yet
+                for k in keys:
+                    self.store.add(k, [(now, None, int(St.NOT_COMPUTABLE))])
+                return
+            r.append(float(s[1]) - z)  # type: ignore[arg-type]
+            sim |= s[2] == St.SIMULATED
+        c = self.constant_env()
+        t = bal.to_tunnel(self.bal.about_o(r), self.balance.mount, self.balance.model_point, c["ref_offset"], c["aoa"])
+        st = int(St.SIMULATED if sim else St.OK)
+        for k in self.bal.loads:
+            self.store.add(CHANNEL_OF[k], [(now, t[k], st)])
+
     def frame(self) -> None:
         now = now_us()
-        cells = self.sources["cells"]
-        raw: dict[str, float] = {}
-        sim = False
-        missing_st = int(St.STALE)
-        for name, key in cells.items():
-            s = self.store.current(key, now)
-            if s is None:
-                raw = {}
-                missing_st = self._missing_status(key, now)
-                break
-            raw[name] = s[1]  # type: ignore[assignment]
-            sim |= s[2] == St.SIMULATED
-        st = int(St.SIMULATED if sim else St.OK)
-        if raw and len(raw) == len(cells):
-            try:
-                if self.bal_cal is None:
-                    raise ValueError("not calibrated")
-                loads = self.bal_cal.loads(raw)
-                c = self.constant_env()
-                loads["moment"] = moment_about(loads["moment"], loads["lift"], loads["drag"], c["ref_offset"], c["aoa"])
-            except (ZeroDivisionError, KeyError, TypeError, ValueError):
-                # A broken balance calibration must not stop the formulas below.
-                loads = {"lift": None, "drag": None, "moment": None}
-                st = int(St.NOT_COMPUTABLE)
-            for k in ("lift", "drag", "moment"):
-                self.store.add(k, [(now, loads[k], st)])
-        elif any(k in self.store.latest for k in cells.values()):
-            for k in ("lift", "drag", "moment"):
-                self.store.add(k, [(now, None, missing_st)])
+        try:
+            self._balance_frame(now)
+        except (ZeroDivisionError, KeyError, TypeError, ValueError):
+            # A broken balance calibration must not stop the formulas below.
+            for k in self.bal.loads:
+                self.store.add(CHANNEL_OF[k], [(now, None, int(St.NOT_COMPUTABLE))])
         env: dict[str, float | None] = dict(self.constant_env())
         simulated: dict[str, bool] = {}  # per input, so a value cached for one formula keeps its provenance
         missing: dict[str, int] = {}  # why an input has no value: its own error status, or stale

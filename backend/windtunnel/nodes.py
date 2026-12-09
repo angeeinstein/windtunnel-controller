@@ -57,6 +57,14 @@ TEMPLATES: dict[str, dict[str, Any]] = {
             {"id": "drag", "driver": "hx711", "pins": {"dout": 17, "sck": 5}, "params": {"gain": 128, "rate_hz": 10}},
         ]},
     },
+    # The 6-component platform balance (D65, docs/hardware/force-balance.md): an ESP32-S3 with six
+    # HX711s on the datasheet's pins (DOUT/SCK).
+    "balance6": {
+        "title": "6-component balance node", "alias": "balance6", "chips": ["esp32s3"],
+        "config": {"schema": 1, "batch_ms": 100, "components": [
+            {"id": f"c{i}", "driver": "hx711", "pins": {"dout": dout, "sck": dout + 1}, "params": {"gain": 128, "rate_hz": 10}}
+            for i, dout in enumerate((11, 13, 15, 17, 39, 41), 1)]},
+    },
     "aoa": {
         "title": "AoA servo node", "alias": "aoa", "chips": ["esp32"],
         "config": {"schema": 1, "batch_ms": 100, "components": [

@@ -20,7 +20,7 @@ from .clock import US
 from .db import Database
 
 FRAME_US = 100_000
-DERIVED_ORDER = ["airspeed", "control.setpoint", "fan.output", "q", "tair", "rho", "lift", "drag", "moment"]
+DERIVED_ORDER = ["airspeed", "control.setpoint", "fan.output", "q", "tair", "rho", "lift", "drag", "moment", "side", "roll", "yaw"]
 
 
 def export_channels(db: Database, t0: int, t1: int, include_raw: bool) -> list[dict]:

@@ -22,6 +22,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import sequence_lang as seq_lang
+from .balance import BalanceError
+from .balance import fit as fit_balance
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
@@ -32,7 +34,7 @@ from .formula import FormulaError
 from .library import KINDS, LibraryError, check_shape, constants_of
 from .nodes import NodeError, chip_name
 from .outputs import OutputError
-from .physics import BALANCE_OUTPUTS, AirspeedCalibration, fit_balance, fit_polynomial
+from .physics import AirspeedCalibration, fit_polynomial
 from .sequences import MAX_CODE, SequenceError
 from .system import AgentError, follow_agent_job, normalize_usb
 from .tuning import MAX_FAN_TOO_LOW, MIN_MAX_FAN, Tuning, summary
@@ -659,8 +661,8 @@ def calibrations(c: Core = Depends(core)) -> dict:
     from dataclasses import asdict
     rows = c.db.query("SELECT id,kind,created,active FROM calibrations ORDER BY id DESC LIMIT 50")
     bal = c.deriver.bal_cal
-    return {"airspeed": asdict(c.deriver.air_cal), "balance": asdict(bal) if bal else None, "history": [dict(r) for r in rows],
-            "sources": c.deriver.sources}
+    return {"airspeed": asdict(c.deriver.air_cal), "balance": asdict(bal) if bal else None,
+            "balance_state": c.deriver.balance_state(), "history": [dict(r) for r in rows], "sources": c.deriver.sources}
 
 
 STILL_AIR_MS = 1.5  # m/s: above this 2 s mean the air is not still
@@ -726,42 +728,55 @@ async def zero_airspeed(c: Core = Depends(core)) -> dict:
 
 
 def _cell_means(c: Core, seconds: float) -> dict[str, dict[str, float]]:
-    """Mean, standard deviation and count of each load cell over the last `seconds`."""
+    """Mean, standard deviation and count of each load cell (by its id) over the last `seconds`."""
+    if c.deriver.balance_state() == "none":
+        raise fail(409, "no_cells", "A cell of the force balance has no channel. Choose one in the balance setup.")
     out: dict[str, dict[str, float]] = {}
-    for cell, key in c.deriver.sources["cells"].items():
-        st = c.store.stats(key, seconds)
+    for cell in c.deriver.balance.cells:
+        st = c.store.stats(cell.channel, seconds)  # type: ignore[arg-type]
         if not st.n:
-            raise fail(409, "no_data", "No load-cell data. Check the force-balance node.")
-        out[cell] = {"mean": st.mean, "sd": st.sd, "n": st.n}
+            raise fail(409, "no_data", f"No data from the load cell {cell.label or cell.id}. Check the force-balance node.")
+        out[cell.id] = {"mean": st.mean, "sd": st.sd, "n": st.n}
+    return out
+
+
+def _balance_changed(c: Core) -> dict:
+    out = c.deriver.balance_dict()
+    c.ui.event("balance.changed", out)
+    c.ui.event("calibration.changed", {"kind": "balance"})
     return out
 
 
 @router.post("/calibration/tare-balance")
 async def tare_balance(c: Core = Depends(core)) -> dict:
-    if c.deriver.bal_cal is None:
-        raise fail(409, "not_calibrated", "The balance is not calibrated yet. Calibrate it on the Calibration screen; "
-                   "zeroing is the first step there.")
+    """The balance's zero: each cell's reading with nothing on the model, in still air."""
+    if c.deriver.balance_state() == "none":
+        raise fail(409, "no_cells", "A cell of the force balance has no channel. Choose one in the balance setup.")
     await _still_air_window(c, "Zeroing the balance")
-    from dataclasses import asdict
-    cal = asdict(c.deriver.bal_cal)
-    cal["zero"] = {cell: m["mean"] for cell, m in _cell_means(c, 2.0).items()}
-    c.deriver.save_calibration("balance", cal, fitted=False)
-    c.ui.event("calibration.changed", {"kind": "balance"})
+    zero = {cell: m["mean"] for cell, m in _cell_means(c, 2.0).items()}
+    c.deriver.set_balance_zero(zero)
+    _balance_changed(c)
     c.ui.event("constants.changed", c.deriver.constants_dict())  # the Model screen's tare request is done
-    return {"zero": cal["zero"]}
+    return {"zero": zero}
+
+
+Point = tuple[float, float, float]  # mm, balance frame
 
 
 class TestLoad(Body):
-    """The weight on the balance during a capture: none (zero), on the model, or over the pulley."""
-    kind: Literal["none", "mass", "pull"]
-    grams: float = Field(0.0, ge=0, le=20000)
-    position_mm: float = Field(0.0, ge=-1000, le=1000)
+    """A known load on the balance during a capture (D65): a weight ("down") or a pull over a
+    pulley along ±x or ±y, `grams`, acting at `point`. `standing`: how the platform stands (null:
+    as mounted)."""
+    grams: float = Field(gt=0, le=20000)
+    dir: Literal["+x", "-x", "+y", "-y", "down"]
+    point: Point
+    standing: Literal["up", "down"] | None = None
 
 
 class CaptureBody(Body):
     kind: Literal["airspeed", "balance"]
     seconds: float = Field(5.0, ge=1, le=30)
-    load: TestLoad | None = None  # balance: what is on it, so the demo can simulate it
+    load: TestLoad | None = None  # balance: what is on it (null: nothing), so the demo can simulate it
 
 
 @router.post("/calibration/capture", dependencies=ADMIN)
@@ -775,11 +790,13 @@ async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
     # The balance in still air: the fan is held off while the cells are averaged.
     what = "Calibrating the balance"
     _require_still(c)
+    if c.deriver.balance_state() == "none":
+        raise fail(409, "no_cells", "A cell of the force balance has no channel. Choose one in the balance setup.")
     c.control.hold = what
     try:
-        if c.plant is not None:  # demo: the simulated balance carries the weight the person describes
-            load = body.load or TestLoad(kind="none")
-            c.plant.test_load = (load.kind, load.grams, load.position_mm)
+        if c.plant is not None and body.load is not None:  # demo: the simulated balance carries the load described
+            ld = body.load
+            c.plant.test_load = (ld.grams, ld.dir, list(ld.point), ld.standing or c.deriver.balance.standing())
             await asyncio.sleep(0.5)
         await asyncio.sleep(body.seconds)
         if c.control.mode != "stopped" or c.control.motors_running():
@@ -802,40 +819,98 @@ def _same_sensors(c: Core, kind: str, sensors: str) -> None:
 
 
 class BalancePoint(Body):
+    """A load case: the cells' readings (by cell id) under a known load."""
     raw: dict[str, float]
-    kind: Literal["mass", "pull"]
     grams: float = Field(gt=0, le=20000)
-    position_mm: float = Field(0.0, ge=-1000, le=1000)
+    dir: Literal["+x", "-x", "+y", "-y", "down"]
+    point: Point
 
 
 class BalanceCalibrationBody(Body):
-    zero: dict[str, float]
+    zero: dict[str, float]  # by cell id, nothing on the balance
+    standing: Literal["up", "down"]  # the platform during the calibration (sets which way a weight pulls)
     points: list[BalancePoint] = Field(min_length=1, max_length=100)
     note: str = Field("", max_length=500)
     save: bool = False  # False: only fit, to show the result before it is saved
-    sensors: str = Field(min_length=1, max_length=1000)  # as the first capture reported them
+    sensors: str = Field(min_length=1, max_length=4000)  # as the first capture reported them
 
 
 @router.post("/calibrations/balance", dependencies=ADMIN)
 async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depends(core)) -> dict:
+    """Fits the balance's matrix to the load cases (D65); save: true stores it."""
     _same_sensors(c, "balance", body.sensors)
-    inputs = list(c.deriver.sources["cells"])
+    inputs = [cell.id for cell in c.deriver.balance.cells]
+    loads = list(c.deriver.bal.loads)
     points = [p.model_dump() for p in body.points]
+    for p in points:
+        p["point"] = list(p["point"])
     if set(body.zero) != set(inputs) or any(set(p["raw"]) != set(inputs) for p in points):
         raise fail(400, "bad_points", "The points do not match the balance's load cells. Start the calibration again.")
     try:
-        matrix, residuals = fit_balance(inputs, body.zero, points)
-    except ValueError as e:
+        matrix, residuals = fit_balance(inputs, loads, body.zero, points, body.standing)
+    except BalanceError as e:
         raise fail(400, "bad_points", str(e)) from e
-    worst = {o: max(abs(r[i]) for r in residuals) for i, o in enumerate(BALANCE_OUTPUTS)}
+    worst = {k: max(abs(r[i]) for r in residuals) for i, k in enumerate(loads)}
     if body.save:
         c.deriver.save_calibration("balance", {
-            "inputs": inputs, "zero": body.zero, "matrix": matrix, "points": points, "residuals": residuals,
-            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()}, fitted=True)
+            "inputs": inputs, "loads": loads, "zero": body.zero, "matrix": matrix, "points": points,
+            "residuals": residuals, "standing": body.standing, "frame": "balance",
+            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()},
+            fitted=True)
         _setup_changed(c)  # the screens' warning to calibrate again goes
-        c.ui.event("calibration.changed", {"kind": "balance"})
+        _balance_changed(c)
         c.ui.event("constants.changed", c.deriver.constants_dict())
-    return {"inputs": inputs, "matrix": matrix, "residuals": residuals, "worst": worst}
+    return {"ok": True, "inputs": inputs, "loads": loads, "matrix": matrix, "residuals": residuals, "worst": worst}
+
+
+# ---------------------------------------------------------------- force balance setup (D65)
+@router.get("/balance")
+def get_balance(c: Core = Depends(core)) -> dict:
+    """The balance setup, the presets, what it measures, its state (calibrated, nominal or none),
+    the suggested load plan for its calibration, and what keeps it from giving loads."""
+    return c.deriver.balance_dict()
+
+
+class BalanceCellBody(Body):
+    id: str = Field(min_length=1, max_length=40)
+    label: str = Field("", max_length=60)
+    channel: str | None = Field(None, max_length=200)
+    dir: Literal["+x", "-x", "+y", "-y", "+z", "-z"]
+    point: Point  # a point on its line of action, mm, balance frame
+    capacity_kg: float = Field(gt=0, le=10000)
+    rated_mv_v: float = Field(1.0, gt=0, le=100)
+    gain: Literal[128, 64, 32] = 128
+    invert: bool = False
+
+
+class BalanceSetupBody(Body):
+    preset: Literal["platform6", "floor3", "custom"]
+    name: str = Field(min_length=1, max_length=80)
+    mount: Literal["upright", "inverted"]
+    cells: list[BalanceCellBody] = Field(min_length=1, max_length=12)
+    model_point: Point  # where the model is held, mm, balance frame
+
+
+class BalanceBody(Body):
+    setup: BalanceSetupBody
+
+
+@router.put("/balance", dependencies=ADMIN)
+def put_balance(body: BalanceBody, c: Core = Depends(core)) -> dict:
+    """A new balance setup (D65). The force channels follow it; a weight calibration made with
+    other cells is kept but not used (the loads are nominal until it is calibrated again)."""
+    if c.sequences.engaged:
+        raise fail(409, "running", "A sequence is running: change the balance when it is done.")
+    try:
+        c.deriver.set_balance(body.setup.model_dump())
+    except BalanceError as e:
+        raise fail(400, "invalid_balance", str(e)) from e
+    except FormulaError as e:
+        raise fail(409, "holding", str(e)) from e
+    c.sync_plant()
+    c.ui.event("channels.changed", {"key": "balance"})
+    _setup_changed(c)
+    return _balance_changed(c)
 
 
 class CalibrationBody(Body):
@@ -1087,13 +1162,13 @@ def get_setup(c: Core = Depends(core)) -> dict:
 
 
 class SourceBody(Body):
-    key: str | dict[str, str] | None = None
+    key: str | None = Field(None, max_length=200)
 
 
 @router.put("/setup/sources/{what}", dependencies=ADMIN)
 def set_source(what: str, body: SourceBody, c: Core = Depends(core)) -> dict:
     """dp (pitot pressure), temp (air temperature), pressure and humidity (ambient air; null:
-    typed-in pressure, dry air), cells ({lift_front, lift_rear, drag})."""
+    typed-in pressure, dry air). The force balance's cells are chosen in its setup (PUT /api/balance)."""
     try:
         c.deriver.set_source(what, body.key)
     except FormulaError as e:

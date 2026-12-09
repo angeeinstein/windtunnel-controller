@@ -68,7 +68,7 @@ pwm_channel = 0       # GPIO12 = PWM0 channel 0 with dtoverlay=pwm,pin=12,func=4
 frequency_hz = 2000
 
 [sim]
-nodes = ["pitot", "balance"]      # simulated nodes started in demo/dev mode
+nodes = ["pitot", "balance", "balance6"]  # simulated nodes started in demo/dev mode
 ```
 
 ## Node link

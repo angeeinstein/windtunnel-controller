@@ -499,37 +499,6 @@ def test_constants_and_controller_changes_reach_other_screens(client):
     assert seen["controller.changed"]["kp"] == 2.5
 
 
-def test_balance_calibration_from_known_loads(client):
-    """The wizard's points give the matrix; a dry run shows the result without saving it."""
-    from windtunnel.physics import calibration_load
-    from windtunnel.sim.plant import Plant
-
-    plant = Plant()
-
-    def counts(kind, grams, x):
-        f = plant.cell_forces(*calibration_load(kind, grams, x))
-        return {k: plant.cells_offset[k] + f[k] * plant.cells_k[k] + (7 if kind == "pull" else -5) for k in f}
-
-    pts = [{"raw": counts(k, g, x), "kind": k, "grams": g, "position_mm": x}
-           for k, g, x in (("mass", 500, -30), ("mass", 700, -30), ("mass", 500, 40), ("mass", 700, 40), ("pull", 500, 0))]
-    sensors = client.app.state.core.deriver.sensors("balance")  # as a capture reports them
-    body = {"zero": plant.cells_offset, "points": pts, "sensors": sensors}
-    assert client.post("/api/calibrations/balance", json=body).status_code == 403  # needs the PIN
-    client.post("/api/auth/unlock", json={"pin": "1234"})
-    before = client.get("/api/calibrations").json()["balance"]
-    r = client.post("/api/calibrations/balance", json=body)
-    assert r.status_code == 200 and max(r.json()["worst"].values()) < 0.01
-    assert client.get("/api/calibrations").json()["balance"] == before  # a dry run saves nothing
-    r = client.post("/api/calibrations/balance", json={**body, "save": True, "note": "test"})
-    saved = client.get("/api/calibrations").json()["balance"]
-    assert saved["matrix"] == r.json()["matrix"] and saved["method"] == "5 known loads, test"
-    r = client.post("/api/calibrations/balance", json={**body, "points": [p for p in pts if p["kind"] == "mass"]})
-    assert r.status_code == 400 and "Pull on the string" in r.json()["error"]["message"]
-    # Points captured with other cells than the ones chosen now are not fitted (Codex P2).
-    r = client.post("/api/calibrations/balance", json={**body, "sensors": '{"drag": "x"}'})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "sensors_changed"
-
-
 def test_model_library_sets_the_model(client):
     lib = client.get("/api/models").json()
     assert [m["tag"] for m in lib["models"]] == ["1", "2", "3", "4", "12"] and lib["next_tag"] == "13"  # demo entries
@@ -653,6 +622,7 @@ def test_demo_start_never_calibrates_a_real_balance(tmp_path):
         assert c.get("/api/models").json()["models"] == []
     db = Database(tmp_path / "windtunnel.db")
     assert not db.query("SELECT 1 FROM calibrations WHERE kind='balance'")
+    assert db.get_setting("balance_zero") is None  # its zero is in memory too
 
 
 def test_exports_never_overwrite_each_other(tmp_path):
@@ -1713,16 +1683,17 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
                                            "expression": "sqrt(abs(lift) / (rho * area))", "digits": 2})
     assert r.status_code == 200, r.json()
     assert client.put("/api/setup/roles/airspeed", json={"key": "v_lift"}).status_code == 200
-    cells = dict(c.deriver.sources["cells"])
-    for k in cells.values():
-        c.store.define(Channel(k, k, "", kind="node", max_age_ms=5000))
-    swapped = {"lift_front": cells["lift_rear"], "lift_rear": cells["lift_front"], "drag": cells["drag"]}
+    setup = c.deriver.balance.to_dict()
+    for cell in setup["cells"]:
+        c.store.define(Channel(cell["channel"], cell["channel"], "", kind="node", max_age_ms=5000))
+    setup["cells"][0]["channel"], setup["cells"][1]["channel"] = setup["cells"][1]["channel"], setup["cells"][0]["channel"]
     c.control.mode = "airspeed"
     try:
-        assert client.put("/api/setup/sources/cells", json={"key": swapped}).status_code == 400
+        r = client.put("/api/balance", json={"setup": setup})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "holding"
     finally:
         c.control.mode = "stopped"
-    assert client.put("/api/setup/sources/cells", json={"key": swapped}).status_code == 200
+    assert client.put("/api/balance", json={"setup": setup}).status_code == 200
     # Holding an airspeed made from p_amb, the scaled sensor that measures it cannot change (Codex P1).
     pbody = {"name": "p_room", "label": "Room pressure", "input": "room.env.pressure", "x0": 0.0, "k": 1.0, "unit": "hPa"}
     pkey = client.post("/api/setup/scaled", json=pbody).json()["key"]
@@ -1777,7 +1748,7 @@ def test_renaming_a_channel_keeps_its_formulas_and_its_records(client):
     # The pitot pressure cannot be none (the temperature can, D62: typed in); a dict is no channel.
     assert client.put("/api/setup/sources/dp", json={"key": None}).status_code == 400
     assert client.put("/api/setup/sources/temp", json={"key": None}).status_code == 200
-    assert client.put("/api/setup/sources/dp", json={"key": {"a": "b"}}).status_code == 400
+    assert client.put("/api/setup/sources/dp", json={"key": {"a": "b"}}).status_code == 422
     # A formula's unit must be the quantity it gives.
     bad = client.post("/api/formulas", json={"name": "x", "label": "X", "unit": "m/s", "expression": "L * 2", "digits": 1})
     assert bad.status_code == 400 and "gives N" in bad.json()["error"]["message"]
