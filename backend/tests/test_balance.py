@@ -484,6 +484,18 @@ def test_a_channel_people_made_under_a_force_key_is_left_alone(tmp_path):
         define_cells(core, setup_dict("platform6"))
         r = c.put("/api/balance", json={"setup": setup_dict("platform6")})
         assert r.status_code == 400 and "Delete it on the Channels screen first" in r.json()["error"]["message"]
+        # not a force: formulas using it need no flow, and an export has it once, with the formulas
+        assert "yaw" not in core.deriver.flow_names() and "lift" in core.deriver.flow_names()
+
+
+def test_an_export_has_a_channel_people_made_under_a_force_key_once():
+    from types import SimpleNamespace
+
+    from windtunnel.export import export_channels
+
+    stored = [{"key": "lift", "kind": "derived"}, {"key": "yaw", "kind": "formula"}, {"key": "side", "kind": "scaled"}]
+    db = SimpleNamespace(channels_with_data=lambda t0, t1: stored)
+    assert [c["key"] for c in export_channels(db, 0, 1, False)] == ["lift", "side", "yaw"]
 
 
 def test_a_damaged_calibration_or_zero_does_not_stop_the_backend(tmp_path):

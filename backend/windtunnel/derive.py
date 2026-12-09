@@ -68,7 +68,7 @@ ROLE_TEXT = {"airspeed": "the airspeed the fan controller holds", "aoa": "the me
 # The units of the model constants formulas can use (constant_env).
 CONSTANT_UNITS = {"aoa": "°", "chord": "m", "span": "m", "pivot": "m", "area": "m²", "ref_offset": "m", "p_amb": "hPa"}
 Q_MIN_PA = 3.0
-FLOW_NAMES = {"q", "airspeed", *FORCE_CHANNELS}  # formulas using these need flow
+FLOW_BASE = {"q", "airspeed"}  # formulas using these, or the balance's force channels, need flow (Deriver.flow_names)
 # The force channels (D65): label, unit, digits, colour.
 FORCE_LOOK = {"lift": ("Lift", "N", 3, "--lift"), "drag": ("Drag", "N", 3, "--drag"),
               "moment": ("Pitching moment", "N·m", 4, "--moment"), "side": ("Side force", "N", 3, "auto"),
@@ -899,6 +899,11 @@ class Deriver:
         for k, key in self.force_keys.items():
             self.store.add(key, [(now, t[k], st)])
 
+    def flow_names(self) -> set[str]:
+        """What needs flow: q, the airspeed and the force channels the balance makes now (a channel
+        people made under one of those keys before D65 is not a force)."""
+        return FLOW_BASE | set(self.force_keys.values())
+
     def frame(self) -> None:
         now = now_us()
         try:
@@ -933,7 +938,7 @@ class Deriver:
                 missing[key] = missing.get(absent[0], int(St.STALE))
                 self.store.add(key, [(now, None, missing[key])])
                 continue
-            if FLOW_NAMES & set(f.names) and key not in held:
+            if self.flow_names() & set(f.names) and key not in held:
                 qs = self.store.current("q", now)
                 q = qs[1] if qs else None
             else:

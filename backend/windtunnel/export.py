@@ -29,7 +29,9 @@ def export_channels(db: Database, t0: int, t1: int, include_raw: bool) -> list[d
     then scaled sensors and formulas (D60: measured values in physical units, always), then
     (optionally) the raw node values."""
     stored = {c["key"]: c for c in db.channels_with_data(t0, t1)}
-    ordered = [stored[k] for k in DERIVED_ORDER if k in stored]
+    # the built-in values in their order; a channel people made under such a key (a formula called
+    # "yaw" from before D65) comes with the others of its kind, once
+    ordered = [stored[k] for k in DERIVED_ORDER if k in stored and stored[k]["kind"] not in ("scaled", "formula", "node")]
 
     def of(kind: str) -> list[dict]:
         return sorted((c for c in stored.values() if c["kind"] == kind), key=lambda c: c["key"])
