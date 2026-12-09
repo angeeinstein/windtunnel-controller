@@ -961,3 +961,121 @@ table.t tr.sq-newrow td{animation:sqrowin 1.2s ease-out}
 /* why a motor can't run, in the server's words: its own line under the control */
 .outctl.motor{flex-wrap:wrap}
 .motor-why{flex-basis:100%;order:9;font-size:13px;color:var(--warn);line-height:1.3}
+/* the force balance (D65): its drawing, the setup dialog with the sign check, the calibration's loads */
+.bdraw{width:100%;height:auto;display:block;font-family:var(--f-num);font-size:14px;user-select:none}
+.bdraw .grid line{stroke:var(--line-2);stroke-width:1}
+.bdraw .axisline line,.bdraw line.axisline{stroke:var(--line);stroke-width:1.4}
+.bdraw .cap{fill:var(--muted);font-size:14px}
+.bdraw .lab{fill:var(--fg);font-size:14px;font-weight:600}
+.bdraw .flow{stroke:var(--faint);stroke-width:1.6;fill:none}
+.bdraw .mk-flow,.bdraw .mk-axis{fill:var(--muted)}
+.bdraw .mk-cell{fill:var(--fg)}
+.bdraw .mk-load{fill:var(--muted)}
+.bdraw .mk-cur{fill:var(--accent)}
+.bdraw .axes path{stroke:var(--muted);stroke-width:1.6}
+.bdraw .axes text{fill:var(--muted);font-weight:600}
+.bdraw .tri{fill:none;stroke:var(--q);stroke-width:1.2;stroke-dasharray:5 4;opacity:.8}
+.bdraw .origin{fill:var(--fg)}
+.bdraw .o{fill:var(--fg);font-weight:700}
+.bdraw .mpt circle{fill:none;stroke:var(--moment);stroke-width:2.2}
+.bdraw .mpt path{stroke:var(--moment);stroke-width:1.6}
+.bdraw .rodline{stroke:var(--muted);stroke-width:3;stroke-linecap:round}
+.bdraw .bcell text{fill:var(--panel);font-weight:700;font-size:14px}
+.bdraw .bcell text.sm{font-size:12px}
+.bdraw .zc circle{fill:var(--q)}
+.bdraw .xc rect{fill:var(--set)}
+.bdraw .xc .loa{stroke:var(--set);stroke-width:1.2;stroke-dasharray:5 4;opacity:.7}
+.bdraw .bcell .arr{stroke:var(--fg);stroke-width:1.8}
+.bdraw .bcell.hi circle,.bdraw .bcell.hi rect{stroke:var(--fg);stroke-width:3}
+.bdraw .bcell.hi .loa{opacity:1;stroke-width:2}
+.bdraw .lmark circle{fill:none;stroke:var(--muted);stroke-width:2}
+.bdraw .lmark path,.bdraw .lmark line{stroke:var(--muted);stroke-width:2;fill:none}
+.bdraw .lmark circle.dot{fill:var(--muted);stroke:none}
+.bdraw .lmark.cur circle{stroke:var(--accent);stroke-width:3}
+.bdraw .lmark.cur path,.bdraw .lmark.cur line{stroke:var(--accent);stroke-width:3}
+.bdraw .lmark.cur circle.dot{fill:var(--accent)}
+.bset{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px}
+.bset-main{display:flex;flex-direction:column;gap:18px;min-width:0}
+.bset-side{min-width:0}
+.bset-stick{position:sticky;top:0;display:flex;flex-direction:column;gap:8px}
+.bsec{display:flex;flex-direction:column;gap:10px;min-width:0}
+.bsec-h{display:flex;gap:12px;align-items:flex-end;justify-content:space-between;flex-wrap:wrap}
+.bsec-h h3{margin:0;font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.bsec-h p{margin:2px 0 0;font-size:14px;color:var(--muted);max-width:70ch}
+.bpresets{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.cs-type.on{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent)}
+.seg button.bmount{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px 12px;white-space:normal;line-height:1.2}
+.seg button.bmount small{font-weight:500;font-size:13px;color:var(--muted)}
+.seg.bwrap{flex-wrap:wrap}
+.seg.bwrap button{flex:1 1 auto}
+.bcells th{text-transform:none;letter-spacing:0;font-size:13px;line-height:1.15;vertical-align:bottom;padding:6px 3px}
+.bcells td{padding:6px 3px}
+.bcells tr.hi td{background:var(--accent-soft)}
+table.t th.nc{text-transform:none;letter-spacing:0}
+.bcells input:not([type=checkbox]){min-height:38px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2);padding:0 8px;width:100%;min-width:100px}
+.bcells select{min-height:38px;padding:0 8px}
+.bcells .bc-ch select{width:100%;min-width:130px}
+.bnum{min-width:58px;justify-content:flex-end}
+.bany{display:inline-block;min-width:58px;padding:0 11px;color:var(--faint);font-style:italic;text-align:right}
+.bnum-badge{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:5px;background:var(--set);color:var(--panel);font:700 14px var(--f-num)}
+.bnum-badge.z{border-radius:50%;background:var(--q)}
+.bpt{display:grid;grid-template-columns:repeat(3,minmax(0,140px));gap:10px}
+.bpt label{font-size:13px;font-weight:600;color:var(--muted)}
+.bpt .btn{min-height:44px}
+.bdraws{display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+.bdraws figure:last-child .bdraw{max-height:230px}
+.bdraws figure,.bwiz-draw{margin:0;display:flex;flex-direction:column;gap:4px;min-width:0}
+.bmeas{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line-2);padding-top:10px}
+.bloads{display:flex;gap:5px}
+.bload{flex:1;display:inline-flex;flex-direction:column;align-items:center;font:600 15px var(--f-num);padding:3px 4px;border-radius:var(--r-sm);border:1px dashed var(--line);color:var(--faint);min-width:0}
+.bload small{font:500 12px var(--f-ui)}
+.bload.on{border:1px solid var(--accent);background:var(--accent-soft);color:var(--fg)}
+.bsign{display:flex;flex-direction:column;gap:10px}
+.bsign-start{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.bsign-start span{flex:1;min-width:240px}
+.brule{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2)}
+.brule-t{flex:1 1 320px;font-weight:600}
+.brule-c{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.bchip{display:inline-flex;align-items:baseline;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font:600 15px var(--f-num);min-height:30px}
+.bchip small{font-weight:500;color:var(--muted);font-size:13px}
+.bchip.ok{border-color:var(--ok);background:var(--ok-soft);color:var(--ok)}
+.bchip.bad{border-color:var(--crit);background:var(--crit-soft);color:var(--crit)}
+.bsign-t td.up{color:var(--ok);font-weight:600}
+.bsign-t td.down{color:var(--drag);font-weight:600}
+.bwiz{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr);gap:20px;align-items:start}
+.bwiz-main{display:flex;flex-direction:column;gap:12px;min-width:0}
+.bwiz-draw{position:sticky;top:0}
+.bplan,.bload-f{display:flex;flex-direction:column;gap:8px;border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.bplan-l{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;max-height:420px;overflow:auto}
+.bplan-l li{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line-2)}
+.bplan-l li:last-child{border-bottom:0}
+.bplan-ck{flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;border:2px solid var(--line);font:700 13px var(--f-num);color:var(--muted)}
+.bplan-ck svg{width:16px;height:16px}
+.bplan-l li.done .bplan-ck{background:var(--ok);border-color:var(--ok);color:#fff}
+.bplan-t{flex:1;min-width:0}
+.bplan-t small{display:block;color:var(--muted);font-size:13px}
+.bload-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+@media (max-width:1100px){
+  .bset,.bwiz{grid-template-columns:minmax(0,1fr)}
+  .bset-stick,.bwiz-draw{position:static}
+  .bdraws{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+}
+/* phones: each cell a card, its fields labelled */
+@media (max-width:900px){
+  .bcells thead{display:none}
+  .bcells,.bcells tbody{display:block}
+  .bcells tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px 8px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .bcells td{display:flex;flex-direction:column;gap:3px;border:0;padding:0;text-align:left}
+  .bcells td[data-l]::before{content:attr(data-l);font-size:12px;font-weight:600;color:var(--muted)}
+  .bcells td.bc-name{grid-column:2/-2}
+  .bcells td.bc-ch{grid-column:1/-1}
+  .bcells td:first-child::before{content:none}
+  .bcells td:last-child{grid-row:1;grid-column:-2;align-items:flex-end;justify-content:flex-start}
+  .bcells input:not([type=checkbox]){min-width:0}
+  .bcells .bc-ch select{min-width:0}
+  .bcells select{width:100%;padding:0 4px}
+  .bnum,.bany{min-width:0;width:100%}
+  .bany{padding:0;text-align:left;line-height:34px}
+  .bnum{justify-content:center}
+}
+@media (max-width:420px){.bpt{grid-template-columns:repeat(3,minmax(0,1fr))}}

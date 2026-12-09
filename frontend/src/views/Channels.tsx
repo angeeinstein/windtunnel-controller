@@ -2,7 +2,8 @@
    from and what uses it, and the model constants. Tapping a channel opens its setup. */
 import { useEffect, type ReactNode } from 'react';
 import { api, errorMessage } from '../api/client';
-import type { ChannelMeta, ChannelSetup, Constants, NodeSummary } from '../api/models';
+import type { ChannelMeta, ChannelSetup, Constants, LoadName, NodeSummary } from '../api/models';
+import { NOMINAL_TEXT, useBalance } from '../lib/balance';
 import { chanUnit, fmt } from '../lib/format';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -11,7 +12,7 @@ import { onEvent, setLive, useLive } from '../store/live';
 import { adminAction, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ChannelSelect } from './ChannelParts';
-import { openChannel, openNewChannel } from './channelOpen';
+import { openBalanceSetup, openChannel, openNewChannel } from './channelOpen';
 import { builtinOf, CONSTANT_UNITS, putRole, roleOptions, sensorText, shown, usesOf, type Role } from './channelSetup';
 
 const GROUPS: [title: string, sub: string, kinds: string[]][] = [
@@ -31,11 +32,12 @@ export function ChannelsView() {
   useEffect(() => onEvent('channels.changed', reloadFormulas), [reloadFormulas]);
   useNow(500);
   const values = useLive.getState().values;
+  const balance = useBalance((s) => s.info);
   const uses = usesOf(channels, setup);
   // Its calibration was made with another sensor than the one chosen now.
   const recalibrate = (k: string) => {
     const b = builtinOf(k);
-    return (b === 'airspeed' && !!setup?.recalibrate?.airspeed) || (b === 'balance' && !!setup?.recalibrate?.balance);
+    return (b === 'airspeed' && !!setup?.recalibrate?.airspeed) || (b === 'balance' && !!balance?.calibration_mismatch);
   };
   const unitError = new Set((formulas?.formulas ?? []).filter((f) => f.unit_error).map((f) => f.key));
 
@@ -101,7 +103,13 @@ export function ChannelsView() {
                             <span className="cs-dot" style={{ background: `var(${c.color || '--faint'})` }} />
                             {c.label}
                             {unitError.has(k) ? <span className="pill crit">not computed</span> : null}
-                            {recalibrate(k) ? <span className="pill warn">calibrate again</span> : null}
+                            {recalibrate(k) ? (
+                              <span className="pill warn">calibrate again</span>
+                            ) : builtinOf(k) === 'balance' && balance?.state === 'nominal' ? (
+                              <span className="pill warn" title={NOMINAL_TEXT}>
+                                nominal
+                              </span>
+                            ) : null}
                           </div>
                           <div className="cs-key">{c.name}</div>
                         </td>
@@ -143,11 +151,12 @@ function builtFrom(c: ChannelMeta, setup: ChannelSetup | null, channels: Record<
       );
     case 'tair':
       return ch(src?.temp, 'typed-in temperature');
-    case 'lift':
-    case 'drag':
-      return '3 load cells → tare → calibration matrix';
-    case 'moment':
-      return '3 load cells → matrix → moved to the reference point';
+  }
+  const bal = useBalance.getState().info;
+  const load = bal ? (Object.keys(bal.channels) as LoadName[]).find((l) => bal.channels[l] === c.key) : undefined;
+  if (bal && load) {
+    const scale = bal.state === 'calibrated' ? 'calibration matrix' : 'geometry and rated output (nominal)';
+    return `${bal.setup.cells.length} load cells → tare → ${scale} → tunnel axes${load.startsWith('M') ? ' → moved to the reference point' : ''}`;
   }
   if (c.kind === 'scaled') {
     const sc = setup?.scaled[c.key];
@@ -180,15 +189,19 @@ function UsesPanel() {
         <RoleRow role="aoa" what="Model angle, measured" none="Not measured" admin={admin} />
       </div>
       <p className="cs-also">
-        Lift, drag, pitching moment and the dynamic pressure q come from the{' '}
+        The forces and moments come from the{' '}
         <button className="cs-link" onClick={() => openChannel('lift')}>
           Force balance
         </button>{' '}
-        and{' '}
+        (its load cells are chosen in its{' '}
+        <button className="cs-link" onClick={openBalanceSetup}>
+          setup
+        </button>
+        ), the dynamic pressure q from{' '}
         <button className="cs-link" onClick={() => openChannel('airspeed')}>
           Airspeed
-        </button>{' '}
-        channels: tap them to choose their inputs.
+        </button>
+        : tap them to see how they are built.
       </p>
     </section>
   );

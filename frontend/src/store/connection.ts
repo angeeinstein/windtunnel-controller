@@ -1,7 +1,8 @@
 /* UI WebSocket: connect, reconnect with backoff, dispatch messages into the store and the
    series buffers, keep the plot subscriptions. */
 import { api } from '../api/client';
-import type { Job } from '../api/models';
+import { refreshBalance, setBalance } from '../lib/balance';
+import type { BalanceInfo, Job } from '../api/models';
 import type { ClientMsg, ServerMsg } from '../api/ws';
 import { emitEvent, live, noteStop, powerButtonState, setChannels, setConn, setLive, type PowerButtonMsg } from './live';
 import { seriesStore } from './series';
@@ -151,6 +152,7 @@ class Connection {
           powerButton: powerButtonState(msg.power_button),
         });
         seriesStore.connectionOpened();
+        refreshBalance(); // its state may have changed while this screen was away
         this.send({ t: 'subscribe', channels: this.subs });
         break;
       }
@@ -200,6 +202,9 @@ class Connection {
       setLive({ constants: data as never });
     } else if (kind === 'power.button') {
       setLive({ powerButton: powerButtonState(data as unknown as PowerButtonMsg) });
+    } else if (kind === 'balance.changed') {
+      // its setup, tare or calibration (and with it whether its forces are nominal): GET /api/balance's answer
+      setBalance(data as unknown as BalanceInfo);
     } else if (kind === 'setup.changed') {
       setLive({ setup: data as never });
     } else if (kind === 'controller.changed') {

@@ -14,6 +14,7 @@ import { confirmDialog } from '../ui/dialogs';
 import { MAX_A, MIN_A, ModelStage } from '../ui/ModelStage';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
+import { NOMINAL_TEXT, useBalance } from '../lib/balance';
 import { openEditor, openLibrary, setConstants } from './Library';
 
 const CARDS: Card[] = [
@@ -21,6 +22,10 @@ const CARDS: Card[] = [
   ['lift', false],
   ['drag', false],
   ['moment', false],
+  // with a balance that measures them (D65)
+  ['side', true],
+  ['roll', true],
+  ['yaw', true],
   ['cl', true],
   ['cd', true],
   ['cm', true],
@@ -53,6 +58,7 @@ function ModelPanel({ M }: { M: Constants }) {
   useNow(450);
   const { values } = useLive.getState();
   const control = useLive((s) => s.control);
+  const nominal = useBalance((s) => s.info?.state === 'nominal');
   const servo = useLive((s) => s.nodes.find((n) => n.online && n.components.some((c) => c.driver === 'servo_pwm')));
   const [lib, reload] = useLoad(() => api.get('/api/models'));
   useEffect(() => onEvent('models.changed', reload), [reload]);
@@ -159,6 +165,15 @@ function ModelPanel({ M }: { M: Constants }) {
               ? 'Dot: the rod. Cross: the quarter chord, where lift and drag are drawn (drag 10× longer) and the moment is taken.'
               : 'Dot: the mount. Cross: the moment reference point, where lift and drag are drawn (drag 10× longer). The outline only shows the idea.'}{' '}
             Lift and drag are the 5 s means of the balance.
+            {nominal ? (
+              <>
+                {' '}
+                <span className="pill warn" title={NOMINAL_TEXT}>
+                  nominal
+                </span>{' '}
+                About ±15 % until the balance is calibrated with weights.
+              </>
+            ) : null}
           </p>
           {M.tare_needed ? (
             <div className="note warn mtare">

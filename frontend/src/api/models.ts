@@ -1,6 +1,7 @@
 /* Response shapes of the backend. The OpenAPI schema (schema.d.ts, generated) types the
    requests; the backend returns plain dicts, so the responses are written down here from
    backend/windtunnel/*.py. Times are Unix microseconds, values SI. */
+import type { components } from './schema';
 
 export type ChannelKind = 'node' | 'derived' | 'scaled' | 'formula' | 'system';
 
@@ -256,14 +257,15 @@ export interface Constants extends Omit<ModelDims, 'name'> {
     tunnel uses, and the scaled sensors. */
 export interface ChannelSetup {
   /** dp: pitot pressure; temp, pressure: air temperature and ambient pressure (null: the typed-in
-      value); humidity (null: dry air); cells: the balance's load cells by place */
-  sources: { dp: string | null; temp: string | null; pressure: string | null; humidity: string | null; cells: Record<string, string> };
+      value); humidity (null: dry air). The balance's cells are in its own setup (BalanceSetup). */
+  sources: { dp: string | null; temp: string | null; pressure: string | null; humidity: string | null };
   /** airspeed: what the fan controller holds; aoa: the measured model angle */
   roles: { airspeed: string | null; aoa: string | null };
   /** key → (input − x0) · k, in unit */
   scaled: Record<string, { input: string; x0: number; k: number; unit: string }>;
-  /** a calibration was made with other sensors than the ones chosen now: calibrate again */
-  recalibrate: { airspeed: boolean; balance: boolean };
+  /** the airspeed calibration was made with another sensor than the one chosen now: calibrate
+      again (the balance's: BalanceInfo.calibration_mismatch) */
+  recalibrate: { airspeed: boolean };
 }
 
 /** A model in the library (backend library.py): `tag` is the number written on it. */
@@ -719,43 +721,114 @@ export interface AirspeedCalibration {
   note: string;
 }
 
-/** A calibration weight (backend physics.calibration_load): on the model at position_mm from
-    the rod (behind it positive), or pulling over the pulley. */
-export interface BalanceLoad {
-  kind: 'mass' | 'pull';
+// ---------------------------------------------------------------- force balance (D65)
+/** A load in the balance's frame: forces along x (downstream), y and z (out of the platform), and
+    the moments about them, about O (the centre of the platform's underside). */
+export type LoadName = 'Fx' | 'Fy' | 'Fz' | 'Mx' | 'My' | 'Mz';
+
+/* The setup as PUT /api/balance takes it (schema.d.ts); GET returns it with every field filled in. */
+type Schemas = components['schemas'];
+
+/** One load cell: its node channel with the raw counts (null: not chosen yet, the balance gives no
+    forces), its line of action (dir: ±x ±y ±z; point: a point on it, mm, the coordinate along dir
+    does not matter), capacity, rated output and the HX711's gain (for the nominal scale), and
+    invert (the sign check found it reversed). */
+export type BalanceCell = Required<Schemas['BalanceCellBody']>;
+export type CellDir = BalanceCell['dir'];
+/** The HX711's gain: 128 or 64 on its channel A, 32 on B. */
+export type HxGain = BalanceCell['gain'];
+/** A point in the balance's frame, mm: [x, y, z]. */
+export type Point3 = BalanceCell['point'];
+
+/** The force balance: its cells, how it is mounted (upright: platform up, under the floor or on
+    a table; inverted: platform down, on the ceiling), where the model is held (its rod or pivot at
+    0°, mm), and the preset it was filled from (platform6, floor3, or custom). */
+export type BalanceSetup = Omit<Schemas['BalanceSetupBody'], 'cells'> & { cells: BalanceCell[] };
+export type BalancePresetKey = BalanceSetup['preset'];
+
+export interface BalancePreset {
+  key: BalancePresetKey;
+  title: string;
+  description: string;
+  setup: BalanceSetup;
+}
+
+/** How a calibration load acts: a weight (down: gravity), or a pull over a pulley, level. */
+export type LoadDir = Schemas['TestLoad']['dir'];
+
+/** A load case of the suggested plan. */
+export interface PlanItem {
+  /** what to do, in words */
+  text: string;
+  dir: LoadDir;
+  point: Point3;
   grams: number;
-  position_mm: number;
 }
 
-export interface BalancePoint extends BalanceLoad {
-  raw: Record<string, number>;
+/** calibrated: from a weight calibration; nominal: from the geometry and the cells' rated
+    output (about ±15 %); none: a cell has no channel, no forces. */
+export type BalanceState = 'calibrated' | 'nominal' | 'none';
+
+/** GET /api/balance (and PUT's answer). */
+export interface BalanceInfo {
+  setup: BalanceSetup;
+  presets: BalancePreset[];
+  /** the loads it measures, in the order Fx Fy Fz Mx My Mz */
+  loads: LoadName[];
+  /** the channel each measured load is shown as (Fx: drag, Fz: lift, My: moment, …) */
+  channels: Partial<Record<LoadName, string>>;
+  state: BalanceState;
+  /** a calibration exists, but it was made with other cells */
+  calibration_mismatch: boolean;
+  /** the suggested load cases for the weight calibration */
+  plan: PlanItem[];
+  /** the tare by cell id (counts with nothing on the balance); null: not tared yet */
+  zero: Record<string, number | null>;
+  /** what is wrong with the setup, in words */
+  problems: string[];
 }
 
-/** loads = matrix · (raw − zero); rows lift, drag, moment about the rod (D50). */
+/** A captured load case: the cells' mean counts (by cell id) while the load acted. */
+export type BalancePoint = Schemas['BalancePoint'];
+
+/** The stored weight calibration: measured loads = matrix · (raw − zero), about O. */
 export interface BalanceCalibration {
+  /** cell ids, the matrix's columns */
   inputs: string[];
+  /** the measured loads, the matrix's rows */
+  loads: LoadName[];
   zero: Record<string, number>;
   matrix: number[][];
   points: BalancePoint[];
-  /** reading − known load per point: lift N, drag N, moment N·m */
+  /** reading − known load per point and load: N, N·m */
   residuals: number[][];
+  frame: 'balance';
+  /** how the platform stood while it was made */
+  standing: 'up' | 'down';
+  /** cell id → channel when it was made */
+  made_with: Record<string, string | null>;
   method: string;
   calibrated: string;
 }
 
 export interface BalanceFit {
+  ok: boolean;
+  /** cell ids and measured loads: the matrix's columns and rows */
   inputs: string[];
+  loads: LoadName[];
   matrix: number[][];
+  /** per point, per load (as `loads`) */
   residuals: number[][];
-  worst: { lift: number; drag: number; moment: number };
+  worst: Partial<Record<LoadName, number>>;
 }
 
 export interface CalibrationsResponse {
   airspeed: AirspeedCalibration;
-  /** null: not calibrated, the balance gives no forces */
+  /** null: no weight calibration */
   balance: BalanceCalibration | null;
+  balance_state: BalanceState;
   history: { id: number; kind: string; created: number; active: number }[];
-  sources: { dp: string; temp: string | null; cells: Record<string, string> };
+  sources: { dp: string; temp: string | null };
 }
 
 export interface Storage {

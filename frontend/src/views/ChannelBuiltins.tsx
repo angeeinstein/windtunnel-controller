@@ -1,5 +1,5 @@
 /* Setup dialogs of the built-in channels (D60): Airspeed (airspeed and q from a pitot tube), Air
-   density (rho and tair) and the Force balance (lift, drag, moment); the view of a node's or the
+   density (rho and tair) and the Force balance (lift, drag, moment, side, roll, yaw); the view of a node's or the
    fan controller's channel; and the choice of a new channel's kind. Zero and calibration stay on
    the Calibration screen. */
 import { api } from '../api/client';
@@ -8,11 +8,12 @@ import { fmt } from '../lib/format';
 import { useAdmin, useLoad } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { setLive, useLive } from '../store/live';
+import { loadUnit, NOMINAL_TEXT, useBalance } from '../lib/balance';
 import { adminAction, keypad } from '../ui/dialogs';
 import { toast, useDismiss, type Close } from '../ui/overlay-store';
 import { ChannelSelect, LiveVal, LockNote, LookSection, Rail, SetupFooter, SetupModal, Stage, UsedBy } from './ChannelParts';
-import { openChannel, openFormula, openScaled } from './channelOpen';
-import { CELLS, lookOf, useDrafts, nodeOptions, OUTPUTS, putSource, sci, sensorText, sourceOptions, useChannelState, useLooks, WHY, type Look, type SourceWhat } from './channelSetup';
+import { openBalanceSetup, openChannel, openFormula, openScaled } from './channelOpen';
+import { lookOf, useDrafts, OUTPUTS, putSource, sci, sensorText, sourceOptions, useChannelState, useLooks, WHY, type Look, type SourceWhat } from './channelSetup';
 
 const unsavedText = (title: string) => `Discard your changes to ${title}?`;
 
@@ -285,78 +286,74 @@ function TypedIn({ v, unit }: { v: number | undefined; unit: string }) {
 }
 
 // ---------------------------------------------------------------- force balance
-export function BalanceSetup({ close }: { close: Close }) {
+/** The balance's channels (D65): what they are made from and their appearance. Its cells, their
+    geometry and the sign check are in the balance's own setup (Calibration screen). */
+export function BalanceChannels({ close }: { close: Close }) {
   const admin = useAdmin();
-  const { channels, order, setup } = useChannelState();
+  const { channels, nodes } = useChannelState();
+  const info = useBalance((s) => s.info);
   const [cal] = useLoad(() => api.get('/api/calibrations'));
-  const live = setup?.sources.cells ?? {};
-  const D = useDrafts(Object.fromEntries(CELLS.map(([c]) => [c, live[c] ?? null])));
-  const cells = Object.fromEntries(CELLS.map(([c]) => [c, D.value(c) ?? ''])) as Record<string, string>;
-  const L = useBuiltinLooks(OUTPUTS.balance);
+  const outputs = OUTPUTS.balance.filter((k) => channels[k]);
+  const L = useBuiltinLooks(outputs);
   const dismiss = useDismiss(close);
-  const cellsChanged = D.any;
-  const changed = cellsChanged || L.changed;
-  const picked = CELLS.map(([c]) => cells[c]);
-  const twice = picked.some((k, i) => k && picked.indexOf(k) !== i);
-  const complete = picked.every(Boolean);
   const save = () =>
     adminAction(async () => {
-      if (cellsChanged) await putSource('cells', Object.fromEntries(CELLS.map(([c]) => [c, cells[c]])));
       await L.save();
       close();
       toast('Force balance saved');
     }, WHY);
-  const ro = !admin;
-  const options = nodeOptions(channels, order);
-  const B = cal?.balance;
+  const B = info?.state === 'calibrated' ? cal?.balance : null;
+  const cells = info?.setup.cells ?? [];
   return (
     <SetupModal
       title="Force balance"
       sub={
         <>
           Makes{' '}
-          {OUTPUTS.balance.map((k, i) => (
+          {outputs.map((k, i) => (
             <span key={k}>
               <span className="mono">{channels[k]?.name ?? k}</span>
-              {i === 0 ? ', ' : i === 1 ? ' and ' : ''}
+              {i < outputs.length - 2 ? ', ' : i === outputs.length - 2 ? ' and ' : ''}
             </span>
           ))}{' '}
-          from 3 load cells
+          from {cells.length} load cells
         </>
       }
       close={close}
-      unsaved={changed ? unsavedText('the force balance') : null}
-      footer={<SetupFooter admin={admin} changed={changed} canSave={complete && !twice && !L.problem} onSave={save} dismiss={dismiss} />}
+      unsaved={L.changed ? unsavedText('the force balance') : null}
+      footer={<SetupFooter admin={admin} changed={L.changed} canSave={!L.problem} onSave={save} dismiss={dismiss} />}
     >
       <LockNote admin={admin} />
-      <UsedBy keys={OUTPUTS.balance} />
+      <UsedBy keys={outputs} />
       <Rail>
-        <Stage n={1} layer="Source" title="Load cells">
-          {CELLS.map(([cell, name]) => (
-            <div key={cell} className="cs-cell">
-              <label htmlFor={`bal-${cell}`}>{name}</label>
-              <ChannelSelect
-                id={`bal-${cell}`}
-                value={cells[cell] || null}
-                options={options}
-                disabled={ro}
-                onChange={(k) => k && D.set(cell, k)}
-              />
-              <LiveVal k={cells[cell]} />
-            </div>
-          ))}
-          {twice ? <div className="note crit" style={{ marginTop: 8 }}>Each cell needs a channel of its own.</div> : null}
-          {cellsChanged && B ? (
-            <div className="note warn" style={{ marginTop: 8 }}>
-              The calibration was made with the cells as they were. After changing a cell, tare and calibrate the balance again on the Calibration screen.
-            </div>
-          ) : null}
+        <Stage n={1} layer="Source" title={info ? info.setup.name : 'Load cells'}>
+          {cells.map((c, i) => {
+            const ch = c.channel ? channels[c.channel] : undefined;
+            return (
+              <div key={c.id} className="cs-cell">
+                <span>
+                  <b>{i + 1}</b> {c.label}
+                </span>
+                <span className="cs-used">{ch ? sensorText(nodes, ch) : c.channel || 'no channel yet'}</span>
+                <LiveVal k={c.channel || null} />
+              </div>
+            );
+          })}
+          <div className="cs-row">
+            <span className="cs-used">The cells, where each one sits and which way it measures, are chosen in the balance’s setup.</span>
+            <button className="btn sm" onClick={openBalanceSetup}>
+              <Icon name="lock" />
+              Set up the force balance
+            </button>
+          </div>
         </Stage>
-        <Stage n={2} layer="Calibration" title="Tare and matrix" right={B ? <span className="cs-key">{B.calibrated}</span> : null}>
-          {B && setup?.recalibrate?.balance ? (
-            <div className="note warn cs-gap">This calibration was made with other load cells: tare and calibrate again on the Calibration screen.</div>
-          ) : null}
-          {!cal ? (
+        <Stage
+          n={2}
+          layer="Calibration"
+          title={B ? 'Tare and matrix' : 'Tare and nominal scale'}
+          right={B ? <span className="cs-key">{B.calibrated}</span> : info?.state === 'nominal' ? <span className="pill warn">nominal</span> : null}
+        >
+          {!info || !cal ? (
             <span className="muted">Loading the calibration…</span>
           ) : B ? (
             <>
@@ -365,15 +362,17 @@ export function BalanceSetup({ close }: { close: Close }) {
                   <thead>
                     <tr>
                       <th />
-                      {B.inputs.map((c) => (
-                        <th key={c}>{CELLS.find(([x]) => x === c)?.[1].replace(' cell', '') ?? c}</th>
+                      {B.inputs.map((id) => (
+                        <th key={id}>{cells.findIndex((c) => c.id === id) + 1 || id}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {['Lift N', 'Drag N', 'Moment N·m'].map((r, i) => (
-                      <tr key={r}>
-                        <th>{r}</th>
+                    {B.loads.map((l, i) => (
+                      <tr key={l}>
+                        <th>
+                          {l} {loadUnit(l)}
+                        </th>
                         {B.matrix[i]?.map((v, j) => (
                           <td key={j} className="num">
                             {sci(v)}
@@ -383,19 +382,25 @@ export function BalanceSetup({ close }: { close: Close }) {
                     ))}
                     <tr>
                       <th>Zero (tare)</th>
-                      {B.inputs.map((c) => (
-                        <td key={c} className="num">
-                          {fmt(B.zero[c], 0)}
+                      {B.inputs.map((id) => (
+                        <td key={id} className="num">
+                          {fmt(B.zero[id], 0)}
                         </td>
                       ))}
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <span className="cs-used">loads = matrix · (cells − zero) · {B.method}</span>
+              <span className="cs-used">loads about O = matrix · (cells − zero) · {B.method}</span>
             </>
+          ) : info.calibration_mismatch ? (
+            <div className="note warn">
+              The weight calibration was made with other load cells, so the forces are nominal (about ±15 %): tare and calibrate again on the Calibration screen.
+            </div>
+          ) : info.state === 'nominal' ? (
+            <div className="note warn">Not calibrated with weights yet. {NOMINAL_TEXT}</div>
           ) : (
-            <div className="note warn">Not calibrated yet: lift, drag and moment are not computed.</div>
+            <div className="note warn">Not every cell has a channel yet: no forces.</div>
           )}
           <div className="cs-row">
             <span className="cs-used">Taring and calibrating with weights are on the Calibration screen.</span>
@@ -405,16 +410,17 @@ export function BalanceSetup({ close }: { close: Close }) {
             </button>
           </div>
         </Stage>
-        <Stage n={3} layer="Physics" title="Moment reference" right={<span className="pill">from the model</span>}>
-          <div className="cs-formula">moment = M_rod + lift · d · cos α + drag · d · sin α</div>
+        <Stage n={3} layer="Physics" title="Into the tunnel’s axes, to the model" right={<span className="pill">from the setup and the model</span>}>
+          <div className="cs-formula">{'F = R · F_O      M = R · M_O − r_ref × F'}</div>
           <span className="cs-used">
-            Measured about the rod, moved to the model’s moment reference point (d behind the rod; an airfoil’s quarter chord) with the angle of attack α. The
-            model’s dimensions are on the Model screen.
+            Measured about O (the centre of the platform’s underside), turned into the tunnel’s axes by the mounting (R), and moved to the model’s moment
+            reference point r_ref: the model’s point, then d behind the rod (an airfoil’s quarter chord) at the angle of attack. The model’s dimensions are on
+            the Model screen.
           </span>
         </Stage>
-        <Stage n={4} layer="Outputs" title="Lift · Drag · Moment" out>
+        <Stage n={4} layer="Outputs" title={outputs.map((k) => channels[k]?.label ?? k).join(' · ')} out>
           <div className="cs-outs">
-            {OUTPUTS.balance.map((k) => (
+            {outputs.map((k) => (
               <span key={k}>
                 <span className="cs-used">{channels[k]?.label ?? k}</span> <LiveVal k={k} />
               </span>
@@ -422,7 +428,7 @@ export function BalanceSetup({ close }: { close: Close }) {
           </div>
         </Stage>
       </Rail>
-      <LookSection keys={Object.keys(L.looks)} looks={L.looks} set={L.set} disabled={ro} metas={channels} />
+      <LookSection keys={Object.keys(L.looks)} looks={L.looks} set={L.set} disabled={!admin} metas={channels} />
     </SetupModal>
   );
 }

@@ -2,17 +2,17 @@
    (D60) — the sources of the built-in values, a scaled sensor's input, a formula's inputs. */
 import type { ChannelMeta, ChannelSetup, NodeSummary } from '../api/models';
 import { useLive } from '../store/live';
+import { useBalance } from './balance';
 
 const alias = (key: string) => key.split('.')[0];
 
-/** The inputs each built-in channel is made from. */
+/** The inputs each built-in channel is made from: the balance's from all its cells (D65). */
 function inputsOf(key: string, setup: ChannelSetup): string[] {
   const s = setup.sources;
   const air = [s.temp, s.pressure, s.humidity];
-  const made: Record<string, (string | null)[]> = {
-    airspeed: [s.dp, ...air], q: [s.dp], rho: air, tair: [s.temp],
-    lift: Object.values(s.cells), drag: Object.values(s.cells), moment: Object.values(s.cells),
-  };
+  const made: Record<string, (string | null)[]> = { airspeed: [s.dp, ...air], q: [s.dp], rho: air, tair: [s.temp] };
+  const bal = useBalance.getState().info;
+  if (bal && Object.values(bal.channels).includes(key)) return bal.setup.cells.map((c) => c.channel).filter((k): k is string => !!k);
   return (made[key] ?? []).filter((k): k is string => !!k);
 }
 

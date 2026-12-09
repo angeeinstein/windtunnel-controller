@@ -1,7 +1,9 @@
 /* The value cards beside the plots (mockup WT.views.tunnel): each channel's 5 s mean, its spread
-   and rate; a tap opens its plot. Channels whose accuracy is not yet checked are marked rough. */
+   and rate; a tap opens its plot. Channels whose accuracy is not yet checked are marked rough;
+   the balance's forces and moments are marked nominal until it is calibrated with weights (D65). */
 import type { CSSProperties, ReactNode } from 'react';
 import { openPlot } from '../chart/PlotDialog';
+import { NOMINAL_TEXT, useBalance } from '../lib/balance';
 import { nodeDown } from '../lib/channels';
 import { chanUnit, fmt } from '../lib/format';
 import { useNow } from '../lib/hooks';
@@ -18,6 +20,8 @@ const ROUGH = ['moment', 'cm'];
 export function ValueCards({ cards, extra }: { cards: Card[]; extra?: ReactNode }) {
   useNow(450); // the mockup refreshes the cards about twice a second
   const { values, channels, nodes } = useLive.getState();
+  const bal = useBalance((s) => s.info);
+  const nominal = bal?.state === 'nominal' ? Object.values(bal.channels) : [];
   return (
     <div className="vals">
       {cards.map(([k, small]) => {
@@ -29,10 +33,11 @@ export function ValueCards({ cards, extra }: { cards: Card[]; extra?: ReactNode 
         const isV = k === 'airspeed';
         const { unit, factor } = chanUnit(c);
         const down = nodeDown(k, channels, nodes);
-        let pill: [string, string] | null = null;
+        let pill: [string, string, string?] | null = null;
         if (down) pill = ['node offline', 'crit'];
         else if (isV && !stale && x!.mean! < 3 && x!.mean! > 0.2) pill = ['low confidence', 'warn'];
         else if (c.kind === 'formula' && (stale || val?.st === 7)) pill = ['needs flow', ''];
+        else if (nominal.includes(k)) pill = ['nominal', 'warn', NOMINAL_TEXT];
         else if (ROUGH.includes(k)) pill = ['rough', 'warn'];
         const dig = c.digits;
         return (
@@ -48,7 +53,11 @@ export function ValueCards({ cards, extra }: { cards: Card[]; extra?: ReactNode 
           >
             <div className="n">
               {c.label}
-              {pill ? <span className={`pill ${pill[1]}`}>{pill[0]}</span> : null}
+              {pill ? (
+                <span className={`pill ${pill[1]}`} title={pill[2]}>
+                  {pill[0]}
+                </span>
+              ) : null}
             </div>
             <div>
               <span className="v">{stale ? '—' : fmt(x!.mean! * factor, dig)}</span>

@@ -1,11 +1,13 @@
 /* Opens a channel's setup dialog (D60): the built-in ones for the values they make, the scaled
-   sensor and formula editors, the node and system channels' views. */
+   sensor and formula editors, the node and system channels' views; and the force balance's own
+   setup (D65), where its load cells are chosen. */
 import { createElement } from 'react';
 import { useLive } from '../store/live';
 import { requireAdmin } from '../ui/dialogs';
 import { openOverlay } from '../ui/overlay-store';
+import { BALANCE_WHY, BalanceSetupDialog } from './BalanceSetup';
 import { FormulaSetup, ScaledSetup } from './ChannelEdit';
-import { AirDensitySetup, AirspeedSetup, BalanceSetup, NewChannel, PlainChannel } from './ChannelBuiltins';
+import { AirDensitySetup, AirspeedSetup, BalanceChannels, NewChannel, PlainChannel } from './ChannelBuiltins';
 import { builtinOf } from './channelSetup';
 
 export function openChannel(key: string): void {
@@ -13,7 +15,7 @@ export function openChannel(key: string): void {
   const b = builtinOf(key);
   if (b === 'airspeed') openOverlay((close) => createElement(AirspeedSetup, { close }));
   else if (b === 'air') openOverlay((close) => createElement(AirDensitySetup, { close }));
-  else if (b === 'balance') openOverlay((close) => createElement(BalanceSetup, { close }));
+  else if (b === 'balance') openOverlay((close) => createElement(BalanceChannels, { close }));
   else if (c?.kind === 'scaled') openScaled(key);
   else if (c?.kind === 'formula') openFormula(key);
   else if (c) openOverlay((close) => createElement(PlainChannel, { close, k: key }));
@@ -34,4 +36,9 @@ export function openFormula(key: string | null): void {
 
 export function openNewChannel(): void {
   requireAdmin(() => openOverlay((close) => createElement(NewChannel, { close })), 'Adding a channel needs the admin PIN.');
+}
+
+/** The force balance's setup: its cells, mounting and model point, and the sign check. */
+export function openBalanceSetup(): void {
+  requireAdmin(() => openOverlay((close) => createElement(BalanceSetupDialog, { close })), BALANCE_WHY);
 }

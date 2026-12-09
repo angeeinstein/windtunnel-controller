@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import { api } from '../api/client';
 import type { ChannelMeta, ChannelSetup, LiveValue, NodeSummary } from '../api/models';
+import { useBalance } from '../lib/balance';
 import { chanUnit, fmt } from '../lib/format';
 import { setLive, useLive } from '../store/live';
 
@@ -30,15 +31,9 @@ export const WHY = 'Changing how channels are built needs the admin PIN.';
 export type SourceWhat = 'dp' | 'temp' | 'pressure' | 'humidity';
 export type Role = 'airspeed' | 'aoa';
 
-/** The force balance's load cells by their place (backend derive.py SOURCES cells). */
-export const CELLS: [cell: string, name: string][] = [
-  ['lift_front', 'Front lift cell'],
-  ['lift_rear', 'Rear lift cell'],
-  ['drag', 'Drag cell'],
-];
-
-/** The built-in channels each setup makes. */
-export const OUTPUTS = { airspeed: ['airspeed', 'q'], air: ['rho', 'tair'], balance: ['lift', 'drag', 'moment'] } as const;
+/** The built-in channels each setup makes. The balance makes those of the loads it measures
+    (D65): side, roll and yaw only with cells that measure them. */
+export const OUTPUTS = { airspeed: ['airspeed', 'q'], air: ['rho', 'tair'], balance: ['lift', 'drag', 'moment', 'side', 'roll', 'yaw'] } as const;
 export type Builtin = keyof typeof OUTPUTS;
 
 export function builtinOf(key: string): Builtin | null {
@@ -96,7 +91,7 @@ export function usesOf(channels: Record<string, ChannelMeta>, setup: ChannelSetu
     add(setup.sources.temp, lab('tair'));
     add(setup.sources.pressure, lab('rho'));
     add(setup.sources.humidity, lab('rho'));
-    for (const k of Object.values(setup.sources.cells)) for (const o of OUTPUTS.balance) add(k, lab(o));
+    for (const c of useBalance.getState().info?.setup.cells ?? []) for (const o of OUTPUTS.balance) if (channels[o]) add(c.channel, lab(o));
     for (const [k, sc] of Object.entries(setup.scaled)) add(sc.input, lab(k));
   }
   add('rho', lab('airspeed'));
@@ -217,7 +212,7 @@ export function useDrafts<K extends string>(live: Record<K, string | null>) {
   };
 }
 
-export async function putSource(what: SourceWhat | 'cells', key: string | null | Record<string, string>): Promise<void> {
+export async function putSource(what: SourceWhat, key: string | null): Promise<void> {
   setLive({ setup: await api.put('/api/setup/sources/{what}', { path: { what }, body: { key } }) });
 }
 
