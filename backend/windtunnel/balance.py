@@ -410,13 +410,31 @@ def fit_scales(setup: Setup, zero: dict[str, float], points: list[dict],
     ids = [c.id for c in setup.cells]
     ws = _known(loads, points, standing)
     xs = [[float(p["raw"][n]) - zero[n] for n in ids] for p in points]
-    moved = [i for i in range(len(ids)) if max(abs(x[i]) for x in xs) >= MIN_CHANGE]
-    notes = [f"{setup.cells[i].label or ids[i]} did not move with these loads: it keeps its rated value."
-             for i in range(len(ids)) if i not in moved]
+    unit = _arm_scale(a_m, loads)
+    # A cell is fitted only when it moved AND the known loads act along what it mainly carries:
+    # a drag cell that drifts or feels crosstalk under weights alone would otherwise get a scale
+    # of about 0 (the weights have no drag), and drag would read 0 while shown as calibrated.
+    big = max((abs(w[j]) / unit[j] for w in ws for j in range(len(loads))), default=0.0)
+
+    def excited(i: int) -> bool:
+        col = [abs(a_m[j][i]) / unit[j] for j in range(len(loads))]
+        main = [j for j, v in enumerate(col) if v > 0 and v >= MAIN_SHARE * max(col)]
+        return any(abs(w[j]) / unit[j] >= EXCITE_SHARE * big for w in ws for j in main)
+
+    notes = []
+    moved = []
+    for i in range(len(ids)):
+        name = setup.cells[i].label or ids[i]
+        if max(abs(x[i]) for x in xs) < MIN_CHANGE:
+            notes.append(f"{name} did not move with these loads: it keeps its rated value.")
+        elif not excited(i):
+            notes.append(f"{name}: none of these loads acts along it (it moved only a little with the others), so it "
+                         "keeps its rated value. A known pull along its direction calibrates it.")
+        else:
+            moved.append(i)
     if not moved:
         raise BalanceError("No cell moved with these loads. Check that the cells are connected and that the weights "
                            "are on the platform.")
-    unit = _arm_scale(a_m, loads)
     nominal = [c.scale() for c in setup.cells]
     rows, rhs = [], []  # one equation per case and measured load that a moved cell feels
     for x, w in zip(xs, ws, strict=True):
@@ -443,6 +461,7 @@ def fit_scales(setup: Setup, zero: dict[str, float], points: list[dict],
 
 # --- from readings to loads ---------------------------------------------------------------------
 MAIN_SHARE = 0.4  # the cells that carry a load: each with at least this share of its largest cell's
+EXCITE_SHARE = 0.05  # a cell's main load is excited by the known loads: at least this share of the largest
 
 
 class Converter:

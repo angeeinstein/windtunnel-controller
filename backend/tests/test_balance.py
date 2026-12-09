@@ -545,6 +545,12 @@ def test_quick_calibration_with_weights_only():
     scales, fitted, _, notes = b.fit_scales(s, dict.fromkeys([c.id for c in s.cells], 0.0), pts[:1], "down")
     assert [scales[k] for k in fitted] == pytest.approx(true[:3], rel=1e-3)
     assert any("a misplaced weight cannot be seen" in n for n in notes)
+    # The drag cell drifts or feels crosstalk under the weights (300 counts): it is not fitted
+    # (it would get a scale of about 0 and drag would read 0 as if calibrated).
+    drift = [{**p, "raw": {**p["raw"], "c4": p["raw"]["c4"] + 300.0}} for p in pts]
+    scales, fitted, _, notes = b.fit_scales(s, dict.fromkeys([c.id for c in s.cells], 0.0), drift, "down")
+    assert fitted == ["c1", "c2", "c3"] and "c4" not in scales
+    assert any(n.startswith("Cell 4 (Fx, drag): none of these loads acts along it") for n in notes)
 
 
 def test_quick_calibration_with_pulls_gives_every_cell():

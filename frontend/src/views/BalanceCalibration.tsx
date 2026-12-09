@@ -186,6 +186,14 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   const plan = method === 'scales' ? info.plan_quick : info.plan;
   const [standing, setStanding] = useState<'up' | 'down'>(info.setup.mount === 'inverted' ? 'down' : 'up');
   const [zero, setZero] = useState<Record<string, number> | null>(null);
+  // Turned over, the platform's own weight acts the other way: a tare taken before is no longer
+  // the zero, so it is dropped and taken again.
+  const changeStanding = (s: 'up' | 'down') => {
+    if (s === standing) return;
+    setStanding(s);
+    setZero(null);
+    setSensors(null);
+  };
   const [points, setPoints] = useState<Captured[]>([]);
   // the cells the tare was read from: the Pi refuses a fit when they were changed since
   const [sensors, setSensors] = useState<string | null>(null);
@@ -420,10 +428,10 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
             <div className="field">
               <span className="cs-lab">How does the balance stand now?</span>
               <div className="seg" role="radiogroup" aria-label="How the balance stands">
-                <button role="radio" aria-checked={standing === 'up'} className={standing === 'up' ? 'on' : ''} onClick={() => setStanding('up')} disabled={!!points.length}>
+                <button role="radio" aria-checked={standing === 'up'} className={standing === 'up' ? 'on' : ''} onClick={() => changeStanding('up')} disabled={!!points.length}>
                   Platform up (on a table)
                 </button>
-                <button role="radio" aria-checked={standing === 'down'} className={standing === 'down' ? 'on' : ''} onClick={() => setStanding('down')} disabled={!!points.length}>
+                <button role="radio" aria-checked={standing === 'down'} className={standing === 'down' ? 'on' : ''} onClick={() => changeStanding('down')} disabled={!!points.length}>
                   Platform down (mounted on the ceiling)
                 </button>
               </div>
