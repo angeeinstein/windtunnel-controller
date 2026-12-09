@@ -194,4 +194,4 @@ class Plant:
         return {"inputs": [c.id for c in setup.cells], "loads": loads, "matrix": matrix,
                 "zero": {c.id: self.offset(c.channel) for c in setup.cells if c.channel},
                 "made_with": setup.channels(), "standing": setup.standing(), "frame": "balance",
-                "method": "Demo: the exact calibration of the simulated balance", "calibrated": "Demo"}
+                "method": "matrix", "note": "Demo: the exact calibration of the simulated balance", "calibrated": "Demo"}

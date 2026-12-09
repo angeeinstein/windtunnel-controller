@@ -179,64 +179,115 @@ def _join(words: list[str]) -> str:
     return words[0] if len(words) == 1 else ", the ".join(words[:-1]) + " and the " + words[-1]
 
 
+AXIS = "xyz"
+SMALL_ARM = 0.02  # a moment whose largest arm is below this share of the balance's largest arm is not measured
+CLOSE = 1e-3      # a load's row that the others explain this closely cannot be parted from them
+
+
+def _arms(setup: Setup, row: int) -> list[tuple[Cell, str, float]]:
+    """The cells that feel moment row (3, 4, 5 = Mx, My, Mz), with the coordinate (x, y or z)
+    that is their arm and its value in mm."""
+    m = row - 3
+    out = []
+    for c in setup.cells:
+        a = AXIS.index(c.dir[1])
+        if a != m:
+            arm = 3 - a - m  # the third axis
+            if abs(c.point[arm]) > 0:
+                out.append((c, AXIS[arm], c.point[arm]))
+    return out
+
+
 def measured_loads(setup: Setup) -> list[str]:
-    """The loads the balance measures, in the order of LOADS: those its cells feel at all. Refused
+    """The loads the balance measures, in the order of LOADS: the forces its cells feel, and the
+    moments whose arms are not negligible against the balance's largest arm (an arm of half a
+    millimetre is a measuring error of the geometry, not a moment the balance can part). Refused
     (BalanceError) when some of them can only be felt together, so no calibration could part them."""
     a = nominal_matrix(setup)
+    largest = max((abs(v) for row in a[3:] for v in row), default=0.0)
     basis: list[list[float]] = []
     names: list[str] = []
-    for k, row in zip(LOADS, a, strict=True):
-        if max(abs(v) for v in row) < 1e-9:
+    for i, (k, row) in enumerate(zip(LOADS, a, strict=True)):
+        size = max(abs(v) for v in row)
+        if size < 1e-12 or i >= 3 and size < SMALL_ARM * largest:
             continue
         if basis:
             gram = [[sum(x * y for x, y in zip(b1, b2, strict=True)) for b2 in basis] for b1 in basis]
             coef = _solve(gram, [sum(x * y for x, y in zip(b, row, strict=True)) for b in basis])
-            rest = [v - sum(c * b[i] for c, b in zip(coef, basis, strict=True)) for i, v in enumerate(row)]
-            if math.sqrt(sum(v * v for v in rest)) <= 1e-6 * math.sqrt(sum(v * v for v in row)):
+            rest = [v - sum(c * b[j] for c, b in zip(coef, basis, strict=True)) for j, v in enumerate(row)]
+            if math.sqrt(sum(v * v for v in rest)) <= CLOSE * math.sqrt(sum(v * v for v in row)):
                 others = [WORDS[n] for n, c in zip(names, coef, strict=True) if abs(c) > 1e-9]
-                raise BalanceError(f"These cells cannot tell the {WORDS[k]} from the {_join(others)}: they only "
-                                   "feel them together. Add a cell, or change a cell's direction or place so "
-                                   "that the balance can part them.")
+                text = f"These cells cannot tell the {WORDS[k]} from the {_join(others)}: they only feel them together. "
+                if i >= 3 and size < 0.2 * largest:
+                    arms = ", ".join(f"{c.label or c.id}: {ax} {v:g} mm" for c, ax, v in _arms(setup, i))
+                    text += (f"The {WORDS[k]} comes only from small offsets ({arms}): if they are really 0, enter 0. "
+                             "Otherwise add a cell, or move one so that the balance can part them.")
+                else:
+                    text += "Add a cell, or change a cell's direction or place so that the balance can part them."
+                raise BalanceError(text)
         basis.append(row)
         names.append(k)
     return names
 
 
+def measured_matrix(setup: Setup) -> list[list[float]]:
+    """The rows of the nominal matrix for the loads the balance measures (A_m)."""
+    a = nominal_matrix(setup)
+    return [a[LOADS.index(k)] for k in measured_loads(setup)]
+
+
 # --- calibration --------------------------------------------------------------------------------
+METHODS = ("matrix", "scales")
+
+
 @dataclass
 class BalanceCalibration:
-    """A weight calibration (D50, D65): loads about O, in the balance frame, = matrix · (raw − zero).
-    One row per measured load (`loads`), one column per cell (`inputs`, its id). The matrix comes
-    from known loads, so it holds every way one load shows on several cells without relying on
-    the geometry. `made_with`: the cells' channels when it was made (D60)."""
+    """A weight calibration (D50, D65), of one of two kinds:
+
+    * `matrix`: loads about O, in the balance frame, = matrix · (raw − zero), one row per measured
+      load (`loads`), one column per cell (`inputs`, its id). The matrix comes from known loads,
+      so it holds every way one load shows on several cells without relying on the geometry.
+    * `scales` (the quick one): the geometry is kept and each cell's scale (N per count, signed)
+      is measured; loads = A_m · diag(scale) · (raw − zero). Only the cells in `fitted` moved with
+      the known loads; the others keep their rated (nominal) scale.
+
+    `made_with`: the cells' channels when it was made (D60)."""
 
     inputs: list[str]
     loads: list[str]
     zero: dict[str, float]
-    matrix: list[list[float]]
     made_with: dict[str, str | None]
+    method: str = "matrix"
+    matrix: list[list[float]] = field(default_factory=list)
+    scales: dict[str, float] = field(default_factory=dict)
+    fitted: list[str] = field(default_factory=list)
     standing: str = "up"
     points: list[dict] = field(default_factory=list)
     residuals: list[list[float]] = field(default_factory=list)
     frame: str = "balance"
-    method: str = ""
+    note: str = ""
     calibrated: str = ""
 
     @classmethod
     def from_dict(cls, d: dict) -> BalanceCalibration:
         """A calibration as stored; ValueError when it is not of this form (D65)."""
         try:
-            cal = cls(inputs=list(d["inputs"]), loads=list(d["loads"]),
-                      zero={k: float(v) for k, v in d["zero"].items()},
-                      matrix=[[float(x) for x in row] for row in d["matrix"]], made_with=dict(d["made_with"]),
-                      standing=str(d.get("standing", "up")), points=list(d.get("points", [])),
-                      residuals=[list(r) for r in d.get("residuals", [])], frame=str(d.get("frame", "balance")),
-                      method=str(d.get("method", "")), calibrated=str(d.get("calibrated", "")))
-        except (KeyError, TypeError, AttributeError) as e:
+            cal = cls(inputs=[str(x) for x in d["inputs"]], loads=[str(x) for x in d["loads"]],
+                      zero={str(k): float(v) for k, v in d["zero"].items()}, made_with=dict(d["made_with"]),
+                      method=str(d.get("method", "matrix")), matrix=[[float(x) for x in row] for row in d.get("matrix", [])],
+                      scales={str(k): float(v) for k, v in d.get("scales", {}).items()},
+                      fitted=[str(x) for x in d.get("fitted", [])], standing=str(d.get("standing", "up")),
+                      points=list(d.get("points", [])), residuals=[list(r) for r in d.get("residuals", [])],
+                      frame=str(d.get("frame", "balance")), note=str(d.get("note", "")),
+                      calibrated=str(d.get("calibrated", "")))
+        except (KeyError, TypeError, AttributeError, ValueError) as e:
             raise ValueError(f"not a balance calibration: {e}") from e
         n = len(cal.inputs)
-        if (not n or not cal.loads or not set(cal.loads) <= set(LOADS) or len(cal.matrix) != len(cal.loads)
-                or any(len(r) != n for r in cal.matrix) or cal.frame != "balance"):
+        if not n or not cal.loads or not set(cal.loads) <= set(LOADS) or cal.frame != "balance" or cal.method not in METHODS:
+            raise ValueError("balance calibration has the wrong shape")
+        if cal.method == "matrix" and (len(cal.matrix) != len(cal.loads) or any(len(r) != n for r in cal.matrix)):
+            raise ValueError("balance calibration has the wrong shape")
+        if cal.method == "scales" and (set(cal.scales) != set(cal.fitted) or not set(cal.fitted) <= set(cal.inputs)):
             raise ValueError("balance calibration has the wrong shape")
         return cal
 
@@ -287,16 +338,24 @@ def _apart(gram: list[list[float]], j: int) -> float:
     return max(m[n - 1][n - 1], 0.0)
 
 
+def _known(loads: list[str], points: list[dict], standing: str) -> list[list[float]]:
+    return [[known_load(p["dir"], float(p["grams"]), p["point"], standing)[k] for k in loads] for p in points]
+
+
 def fit(inputs: list[str], loads: list[str], zero: dict[str, float], points: list[dict],
         standing: str) -> tuple[list[list[float]], list[list[float]]]:
     """The calibration matrix (loads × inputs) by least squares from load cases
     {raw: {input: counts}, grams, dir, point}. Returns (matrix, residuals): residuals are reading −
-    known load per case and load. BalanceError in words when the cases cannot give a matrix."""
+    known load per case and load. BalanceError in words when the cases cannot give a matrix.
+
+    Each cell's readings are fitted to the known loads (r ≈ B · w: the known loads are exact, the
+    readings carry the noise), then C = (BᵀB)⁻¹ Bᵀ: so a balance with more cells than loads (four
+    lift cells, say) is calibrated as well as one with as many."""
     if len(points) < len(inputs) + EXTRA_CASES:
         # With as many cases as cells the fit passes through every case and cannot show a mistake.
         raise BalanceError(f"Capture at least {len(inputs) + EXTRA_CASES} load cases in all (now {len(points)}): with "
                            "fewer, the check cannot show a load that was misplaced.")
-    ws = [[known_load(p["dir"], float(p["grams"]), p["point"], standing)[k] for k in loads] for p in points]
+    ws = _known(loads, points, standing)
     m = len(loads)
     norms = [math.sqrt(sum(w[j] ** 2 for w in ws)) for j in range(m)]
     for j, k in enumerate(loads):
@@ -313,34 +372,102 @@ def fit(inputs: list[str], loads: list[str], zero: dict[str, float], points: lis
         if change < MIN_CHANGE:
             raise BalanceError(f"Load cell '{name}' hardly changed with the loads ({change:.0f} counts). Check that it "
                                "is connected and carries the platform.")
-    n = len(inputs)
-    ata = [[sum(x[a] * x[b] for x in xs) for b in range(n)] for a in range(n)]
-    if _conditioning(ata) < 1e-6:
-        raise BalanceError("These load cases cannot tell the cells apart: their readings change too much alike. Follow "
-                           "the suggested plan: weights at several places and pulls along each direction.")
+    wtw = [[sum(w[a] * w[b] for w in ws) for b in range(m)] for a in range(m)]
+    sens = [_solve(wtw, [sum(w[a] * x[i] for w, x in zip(ws, xs, strict=True)) for a in range(m)])
+            for i in range(len(inputs))]  # B: counts per unit load, one row per cell
+    btb = [[sum(row[a] * row[b] for row in sens) for b in range(m)] for a in range(m)]
+    if _conditioning(btb) < 1e-6:
+        raise BalanceError("These cells cannot tell the loads apart: they change too much alike with them. Check the "
+                           "cells' channels and that each one carries the platform.")
     try:
-        matrix = [_solve(ata, [sum(x[a] * w[o] for x, w in zip(xs, ws, strict=True)) for a in range(n)]) for o in range(m)]
+        cols = [_solve(btb, row) for row in sens]  # columns of C = (BᵀB)⁻¹ Bᵀ
     except ValueError as e:
-        raise BalanceError("These load cases cannot tell the cells apart. Follow the suggested plan.") from e
-    residuals = [[sum(c * v for c, v in zip(row, x, strict=True)) - w[o] for o, row in enumerate(matrix)]
-                 for x, w in zip(xs, ws, strict=True)]
-    return matrix, residuals
+        raise BalanceError("These cells cannot tell the loads apart. Check the cells' channels.") from e
+    matrix = [[col[o] for col in cols] for o in range(m)]
+    return matrix, _residuals(matrix, xs, ws)
+
+
+def _residuals(matrix: list[list[float]], xs: list[list[float]], ws: list[list[float]]) -> list[list[float]]:
+    return [[sum(c * v for c, v in zip(row, x, strict=True)) - w[o] for o, row in enumerate(matrix)]
+            for x, w in zip(xs, ws, strict=True)]
+
+
+def _arm_scale(a_m: list[list[float]], loads: list[str]) -> list[float]:
+    """Per measured load, what its equations are divided by in a fit: 1 for forces, the
+    balance's largest arm (m) for moments, so N and N·m weigh alike."""
+    largest = max((abs(v) for row, k in zip(a_m, loads, strict=True) if k[0] == "M" for v in row), default=1.0) or 1.0
+    return [largest if k[0] == "M" else 1.0 for k in loads]
+
+
+def fit_scales(setup: Setup, zero: dict[str, float], points: list[dict],
+               standing: str) -> tuple[dict[str, float], list[str], list[list[float]], list[str]]:
+    """The quick calibration: the geometry is kept and each cell's scale (N per count) is fitted,
+    known w ≈ A_m · diag(r) · s, for the cells whose reading changed with the loads; the others
+    keep their rated scale. Returns (scales of the fitted cells, the fitted cell ids, residuals per
+    case and load, notes in words). BalanceError when the moved cells cannot be solved for."""
+    loads = measured_loads(setup)
+    a_m = measured_matrix(setup)
+    ids = [c.id for c in setup.cells]
+    ws = _known(loads, points, standing)
+    xs = [[float(p["raw"][n]) - zero[n] for n in ids] for p in points]
+    moved = [i for i in range(len(ids)) if max(abs(x[i]) for x in xs) >= MIN_CHANGE]
+    notes = [f"{setup.cells[i].label or ids[i]} did not move with these loads: it keeps its rated value."
+             for i in range(len(ids)) if i not in moved]
+    if not moved:
+        raise BalanceError("No cell moved with these loads. Check that the cells are connected and that the weights "
+                           "are on the platform.")
+    unit = _arm_scale(a_m, loads)
+    nominal = [c.scale() for c in setup.cells]
+    rows, rhs = [], []  # one equation per case and measured load that a moved cell feels
+    for x, w in zip(xs, ws, strict=True):
+        for j in range(len(loads)):
+            coef = [a_m[j][i] * x[i] / unit[j] for i in moved]
+            if any(abs(v) > 0 for v in coef):
+                rows.append(coef)
+                rhs.append((w[j] - sum(a_m[j][i] * x[i] * nominal[i] for i in range(len(ids)) if i not in moved)) / unit[j])
+    q = len(moved)
+    ata = [[sum(r[a] * r[b] for r in rows) for b in range(q)] for a in range(q)]
+    if _conditioning(ata) < 1e-6:
+        names = ", ".join(setup.cells[i].label or ids[i] for i in moved)
+        raise BalanceError(f"These loads cannot tell the scales of the cells that moved apart ({names}). Add a weight "
+                           "at another place on the platform.")
+    sol = _solve(ata, [sum(r[a] * y for r, y in zip(rows, rhs, strict=True)) for a in range(q)])
+    if len(rows) <= q:
+        notes.append("With this few loads a misplaced weight cannot be seen: add one or two more to check.")
+    scale = list(nominal)
+    for i, v in zip(moved, sol, strict=True):
+        scale[i] = v
+    matrix = [[row[i] * scale[i] for i in range(len(ids))] for row in a_m]
+    return {ids[i]: scale[i] for i in moved}, [ids[i] for i in moved], _residuals(matrix, xs, ws), notes
 
 
 # --- from readings to loads ---------------------------------------------------------------------
+MAIN_SHARE = 0.4  # the cells that carry a load: each with at least this share of its largest cell's
+
+
 class Converter:
     """Readings (counts minus zero, per cell) → loads about O in the balance frame: with the
-    calibration's matrix when it fits the setup, else nominal (A_m · diag(scale))."""
+    calibration when it fits the setup (its matrix, or the geometry with its cell scales), else
+    nominal (A_m · diag(rated scale)). `load_states`: per measured load, how it is known:
+    "matrix", "scales" (the cells that carry it have measured scales: the platform balance's
+    pitch and roll come mainly from its vertical cells, the struts' height adds a little of the
+    horizontal ones) or "nominal"."""
 
     def __init__(self, setup: Setup, cal: BalanceCalibration | None) -> None:
         self.loads = measured_loads(setup)
-        self.calibrated = cal is not None and cal.fits(setup, self.loads)
-        if cal is not None and self.calibrated:
-            self.matrix = cal.matrix
-        else:
-            a = nominal_matrix(setup)
-            rows = [a[LOADS.index(k)] for k in self.loads]
-            self.matrix = [[row[i] * c.scale() for i, c in enumerate(setup.cells)] for row in rows]
+        self.cal = cal if cal is not None and cal.fits(setup, self.loads) else None
+        self.method = self.cal.method if self.cal else "nominal"
+        a_m = measured_matrix(setup)
+        if self.cal is not None and self.cal.method == "matrix":
+            self.matrix = self.cal.matrix
+            self.load_states = dict.fromkeys(self.loads, "matrix")
+            return
+        fitted = self.cal.scales if self.cal is not None else {}
+        scale = [fitted.get(c.id, c.scale()) for c in setup.cells]
+        self.matrix = [[row[i] * scale[i] for i in range(len(scale))] for row in a_m]
+        self.load_states = {k: "scales" if fitted and all(c.id in fitted for c, v in zip(setup.cells, row, strict=True)
+                                                          if abs(v) >= MAIN_SHARE * max(abs(x) for x in row))
+                            else "nominal" for k, row in zip(self.loads, a_m, strict=True)}
 
     def about_o(self, r: list[float]) -> dict[str, float]:
         return {k: sum(c * v for c, v in zip(row, r, strict=True)) for k, row in zip(self.loads, self.matrix, strict=True)}
@@ -465,4 +592,25 @@ def plan(setup: Setup) -> list[dict[str, Any]]:
                 out.append(_item(f"Weight of {g} g on the model, {where} (model at 0°)", "down", [mp[0] + d, mp[1], mp[2]], g))
         for g in (500, 700):
             out.append(_item(f"Pull of {g} g downstream over the pulley, the string tied at the rod", "+x", list(mp), g))
+    return out
+
+
+def plan_quick(setup: Setup) -> list[dict[str, Any]]:
+    """The suggested load cases of the quick calibration (cell scales): weights on the platform,
+    which need no sting, and optional pulls over a table edge for the horizontal cells."""
+    out: list[dict[str, Any]] = []
+    if setup.preset == "platform6":
+        out.append(_item("Weight of 1000 g at the centre of the platform", "down", [0, 0, 0], 1000))
+        for x, y, where in ((80, 0, "80 mm downstream of the centre (x +80)"), (-80, 0, "80 mm upstream of the centre (x −80)"),
+                            (0, 80, "80 mm to the +y side of the centre"), (0, -80, "80 mm to the −y side of the centre")):
+            out.append(_item(f"Weight of 1000 g {where}", "down", [x, y, 0], 1000))
+        out.append(_item("Optional, for cell 4: pull of 300 g downstream (+x) on a string over a pulley at the table "
+                         "edge, tied at the centre, 40 mm out from O", "+x", [0, 0, 40], 300))
+        out.append(_item("Optional, for cells 5 and 6: pull of 300 g to the +y side on a string over a pulley at the "
+                         "table edge, tied at the centre, 40 mm out from O", "+y", [0, 0, 40], 300))
+    elif setup.preset == "floor3":
+        mp = setup.model_point
+        for d, where in ((-20, "20 mm in front of the rod"), (50, "50 mm behind the rod")):
+            out.append(_item(f"Weight of 500 g on the model, {where} (model at 0°)", "down", [mp[0] + d, mp[1], mp[2]], 500))
+        out.append(_item("Pull of 500 g downstream over the pulley, the string tied at the rod", "+x", list(mp), 500))
     return out

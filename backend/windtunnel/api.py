@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import sequence_lang as seq_lang
-from .balance import BalanceError
+from .balance import MAX_MM, BalanceCalibration, BalanceError, Converter, fit_scales
 from .balance import fit as fit_balance
 from .channels import stats_of
 from .clock import US, now_us
@@ -760,7 +760,9 @@ async def tare_balance(c: Core = Depends(core)) -> dict:
     return {"zero": zero}
 
 
-Point = tuple[float, float, float]  # mm, balance frame
+Mm = Annotated[float, Field(ge=-MAX_MM, le=MAX_MM)]
+Point = tuple[Mm, Mm, Mm]  # mm, balance frame
+Counts = Annotated[float, Field(ge=-1e9, le=1e9)]  # an HX711 reads ±2²³
 
 
 class TestLoad(Body):
@@ -820,14 +822,17 @@ def _same_sensors(c: Core, kind: str, sensors: str) -> None:
 
 class BalancePoint(Body):
     """A load case: the cells' readings (by cell id) under a known load."""
-    raw: dict[str, float]
+    raw: dict[str, Counts]
     grams: float = Field(gt=0, le=20000)
     dir: Literal["+x", "-x", "+y", "-y", "down"]
     point: Point
 
 
 class BalanceCalibrationBody(Body):
-    zero: dict[str, float]  # by cell id, nothing on the balance
+    # matrix: the full calibration (every load, from enough cases to part them); scales: the quick
+    # one (the geometry kept, each cell's scale measured, e.g. with weights only)
+    method: Literal["matrix", "scales"] = "matrix"
+    zero: dict[str, Counts]  # by cell id, nothing on the balance
     standing: Literal["up", "down"]  # the platform during the calibration (sets which way a weight pulls)
     points: list[BalancePoint] = Field(min_length=1, max_length=100)
     note: str = Field("", max_length=500)
@@ -837,30 +842,41 @@ class BalanceCalibrationBody(Body):
 
 @router.post("/calibrations/balance", dependencies=ADMIN)
 async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depends(core)) -> dict:
-    """Fits the balance's matrix to the load cases (D65); save: true stores it."""
+    """Fits the balance's calibration to the load cases (D65): its matrix, or (method scales) the
+    cells' scales with the geometry kept; save: true stores it."""
     _same_sensors(c, "balance", body.sensors)
-    inputs = [cell.id for cell in c.deriver.balance.cells]
+    setup = c.deriver.balance
+    inputs = [cell.id for cell in setup.cells]
     loads = list(c.deriver.bal.loads)
     points = [p.model_dump() for p in body.points]
     for p in points:
         p["point"] = list(p["point"])
     if set(body.zero) != set(inputs) or any(set(p["raw"]) != set(inputs) for p in points):
         raise fail(400, "bad_points", "The points do not match the balance's load cells. Start the calibration again.")
+    data: dict[str, Any] = {"inputs": inputs, "loads": loads, "zero": body.zero, "method": body.method, "points": points,
+                            "standing": body.standing, "frame": "balance", "made_with": setup.channels()}
+    notes: list[str] = []
     try:
-        matrix, residuals = fit_balance(inputs, loads, body.zero, points, body.standing)
+        if body.method == "matrix":
+            data["matrix"], residuals = fit_balance(inputs, loads, body.zero, points, body.standing)
+        else:
+            data["scales"], data["fitted"], residuals, notes = fit_scales(setup, body.zero, points, body.standing)
     except BalanceError as e:
         raise fail(400, "bad_points", str(e)) from e
+    except (OverflowError, ZeroDivisionError) as e:
+        raise fail(400, "bad_points", "These readings are out of range. Capture the load cases again.") from e
+    data["residuals"] = residuals
     worst = {k: max(abs(r[i]) for r in residuals) for i, k in enumerate(loads)}
+    load_states = Converter(setup, BalanceCalibration.from_dict(data)).load_states
     if body.save:
         c.deriver.save_calibration("balance", {
-            "inputs": inputs, "loads": loads, "zero": body.zero, "matrix": matrix, "points": points,
-            "residuals": residuals, "standing": body.standing, "frame": "balance",
-            "method": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()},
+            **data, "note": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()},
             fitted=True)
         _setup_changed(c)  # the screens' warning to calibrate again goes
         _balance_changed(c)
         c.ui.event("constants.changed", c.deriver.constants_dict())
-    return {"ok": True, "inputs": inputs, "loads": loads, "matrix": matrix, "residuals": residuals, "worst": worst}
+    out = {k: data[k] for k in ("method", "inputs", "loads", *(("matrix",) if body.method == "matrix" else ("scales", "fitted")))}
+    return {"ok": True, **out, "residuals": residuals, "worst": worst, "load_states": load_states, "notes": notes}
 
 
 # ---------------------------------------------------------------- force balance setup (D65)

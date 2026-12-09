@@ -542,7 +542,8 @@ export interface paths {
         put?: never;
         /**
          * Save Balance Calibration
-         * @description Fits the balance's matrix to the load cases (D65); save: true stores it.
+         * @description Fits the balance's calibration to the load cases (D65): its matrix, or (method scales) the
+         *     cells' scales with the geometry kept; save: true stores it.
          */
         post: operations["save_balance_calibration_api_calibrations_balance_post"];
         delete?: never;
@@ -1789,6 +1790,12 @@ export interface components {
         };
         /** BalanceCalibrationBody */
         BalanceCalibrationBody: {
+            /**
+             * Method
+             * @default matrix
+             * @enum {string}
+             */
+            method?: "matrix" | "scales";
             /** Zero */
             zero: {
                 [key: string]: number;

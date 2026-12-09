@@ -114,7 +114,7 @@ def test_nominal_loads_from_the_cells():
     """5 kg on cell 1 alone (its rated load): Fz = 49 N, and the pitch it gives about O."""
     s = b.preset("platform6")
     conv = b.Converter(s, None)
-    assert not conv.calibrated
+    assert conv.method == "nominal" and set(conv.load_states.values()) == {"nominal"}
     w = conv.about_o([s.cells[0].counts_at_capacity(), 0, 0, 0, 0, 0])
     assert w["Fz"] == pytest.approx(5 * G) and w["My"] == pytest.approx(0.0808 * 5 * G)
     assert w["Fx"] == w["Fy"] == w["Mx"] == w["Mz"] == 0
@@ -165,7 +165,7 @@ def test_the_fit_recovers_the_balance_from_the_suggested_plan(key):
             assert row == pytest.approx(w, rel=1e-3, abs=1e-9)
         assert max(abs(r) for res in residuals for r in res) < 1e-3  # the ±3 counts of noise
     cal = b.BalanceCalibration(inputs=ids, loads=loads, zero={}, matrix=matrix, made_with=s.channels())
-    assert b.Converter(s, cal).calibrated
+    assert b.Converter(s, cal).method == "matrix"
 
 
 def test_the_fit_says_what_is_missing():
@@ -200,9 +200,9 @@ def test_a_calibration_is_used_only_with_the_cells_it_was_made_with():
     s = b.preset("floor3")
     loads, ids = b.measured_loads(s), [c.id for c in s.cells]
     cal = b.BalanceCalibration(inputs=ids, loads=loads, zero={}, matrix=true_matrix(s), made_with=s.channels())
-    assert b.Converter(s, cal).calibrated
+    assert b.Converter(s, cal).method == "matrix"
     s.cells[2].channel = "other.drag.raw"
-    assert not b.Converter(s, cal).calibrated
+    assert b.Converter(s, cal).method == "nominal"
     with pytest.raises(ValueError):  # the 3 × 3 form from before D65
         b.BalanceCalibration.from_dict({"inputs": ids, "zero": {}, "matrix": [[1, 2, 3]] * 3})
 
@@ -234,7 +234,7 @@ def test_balance_api(client):
     client.post("/api/auth/unlock", json={"pin": "1234"})
     r = client.put("/api/balance", json={"setup": six})
     assert r.status_code == 400 and r.json()["error"] == {
-        "code": "invalid_balance", "message": "Cell 1 (Fz, upstream): balance6.c1.raw is not a sensor channel (of a node, or scaled)."}
+        "code": "invalid_balance", "message": "Cell 1 (Fz, upstream): balance6.c1.raw is not a load cell's channel (the raw reading of a node)."}
     define_cells(core, six)
     bad = copy.deepcopy(six)
     bad["cells"][5]["point"] = [-91.5, 0, -21.5]  # both y cells at one x: no yaw
@@ -242,12 +242,28 @@ def test_balance_api(client):
     assert r.status_code == 400 and "cannot tell the yawing moment from the side force" in r.json()["error"]["message"]
     bad["cells"][5]["dir"] = "y"
     assert client.put("/api/balance", json={"setup": bad}).status_code == 422
-    # Six loads: side, roll and yaw appear; the demo calibration was for the floor balance: nominal.
+    # Six loads: side, roll and yaw appear; the demo has a calibration for each preset.
     st = client.put("/api/balance", json={"setup": six}).json()
-    assert st["loads"] == list(b.LOADS) and st["state"] == "nominal" and len(st["plan"]) == 20
+    assert st["loads"] == list(b.LOADS) and st["state"] == "calibrated" and len(st["plan"]) == 20
+    assert st["load_states"] == dict.fromkeys(b.LOADS, "matrix") and len(st["plan_quick"]) == 7
     assert {"side", "roll", "yaw", "lift", "drag", "moment"} <= set(core.store.channels)
+    assert "calibration matrix" in core.store.channels["yaw"].description
+    # Another channel for a cell: nominal, said so in the channels.
+    core.store.define(Channel("spare.cell.raw", "spare", "counts", kind="node", max_age_ms=5000))
+    other = copy.deepcopy(six)
+    other["cells"][0]["channel"] = "spare.cell.raw"
+    st = client.put("/api/balance", json={"setup": other}).json()
+    assert st["state"] == "nominal" and st["calibration_mismatch"] and set(st["load_states"].values()) == {"nominal"}
     assert "nominal" in core.store.channels["lift"].description
     assert client.get("/api/calibrations").json()["balance_state"] == "nominal"
+    # A cell must be a node's raw reading (a scaled sensor's scaling could change under the calibration).
+    core.store.define(Channel("scaled_cell", "scaled", "N", kind="scaled", max_age_ms=5000))
+    other["cells"][0]["channel"] = "scaled_cell"
+    r = client.put("/api/balance", json={"setup": other})
+    assert r.status_code == 400 and "not a load cell's channel" in r.json()["error"]["message"]
+    other["cells"][0]["channel"] = "balance6.c1.raw"
+    other["model_point"] = [0, 0, 6000]  # more than 5 m away
+    assert client.put("/api/balance", json={"setup": other}).status_code == 422
     # A cell without a channel: no loads at all.
     none = copy.deepcopy(six)
     none["cells"][0]["channel"] = None
@@ -305,10 +321,11 @@ def test_tare_capture_and_calibration_through_the_api(client):
     r2 = client.post("/api/calibrations/balance", json=body)
     assert r2.status_code == 200 and r2.json()["ok"] and r2.json()["loads"] == list(b.LOADS)
     assert max(r2.json()["worst"].values()) < 0.01
-    assert client.get("/api/balance").json()["state"] == "nominal"  # a dry run saves nothing
+    assert client.get("/api/calibrations").json()["balance"]["note"].startswith("Demo")  # a dry run saves nothing
     r2 = client.post("/api/calibrations/balance", json={**body, "save": True, "note": "test"})
     saved = client.get("/api/calibrations").json()
-    assert saved["balance_state"] == "calibrated" and saved["balance"]["method"] == "20 known loads, test"
+    assert saved["balance_state"] == "calibrated" and saved["balance"]["note"] == "20 known loads, test"
+    assert saved["balance"]["method"] == "matrix"
     assert saved["balance"]["loads"] == list(b.LOADS) and saved["balance"]["made_with"]["c1"] == "balance6.c1.raw"
     r = client.post("/api/calibrations/balance", json={**body, "points": pts[:7]})
     assert r.status_code == 400 and "at least 8 load cases" in r.json()["error"]["message"]
@@ -325,7 +342,10 @@ def test_tare_capture_and_calibration_through_the_api(client):
     assert client.put("/api/balance", json={"setup": setup_dict()}).json()["state"] == "calibrated"
     six["cells"][3]["channel"] = "balance6.c4.raw"
     st = client.put("/api/balance", json={"setup": six}).json()
-    assert st["state"] == "calibrated" and client.get("/api/calibrations").json()["balance"]["method"] == "20 known loads, test"
+    assert st["state"] == "calibrated" and client.get("/api/calibrations").json()["balance"]["note"] == "20 known loads, test"
+    # Out-of-range readings are refused before the fit.
+    r = client.post("/api/calibrations/balance", json={**body, "zero": {**zero, "c1": 1e300}})
+    assert r.status_code == 422
 
 
 def test_the_force_channels_from_the_cells(client):
@@ -341,8 +361,10 @@ def test_the_force_channels_from_the_cells(client):
     assert [core.store.value(k) for k in ("lift", "drag", "moment")] == pytest.approx([2.0, 0.3, -0.01], abs=1e-6)
     six = setup_dict("platform6")
     define_cells(core, six)
+    core.deriver.demo_cals = []  # without the demo's calibration: nominal
     client.put("/api/balance", json={"setup": six})
     s = core.deriver.balance
+    assert core.deriver.balance_state() == "nominal"
     t = {"Fx": 0.4, "Fy": -0.2, "Fz": 3.0, "Mx": 0.01, "My": -0.02, "Mz": 0.005}
     feed(core, s, b.from_tunnel(t, s.mount, s.model_point, 0.0, 0.0), 0.2)
     core.deriver.frame()
@@ -374,3 +396,188 @@ def test_old_calibrations_are_removed_once_and_old_cells_kept(tmp_path):
     assert not db.query("SELECT 1 FROM calibrations WHERE kind='balance'")
     assert db.query("SELECT data FROM events WHERE kind='calibration.removed'")
     assert "cells" not in db.get_setting("sources")
+
+
+# --- review findings ----------------------------------------------------------------------------
+def test_a_small_offset_is_not_a_moment():
+    """Half a millimetre off the centreline is a measuring error, not a rolling moment the floor
+    balance could part; an offset that matters but cannot be parted is named, with its value."""
+    d = setup_dict()
+    d["cells"][0]["point"] = [-29.0, 0.5, 0]
+    d["cells"][2]["point"] = [0, 0.3, 20]
+    assert b.measured_loads(b.parse(d)) == ["Fx", "Fz", "My"]
+    d["cells"][2]["point"] = [0, 5, 20]
+    with pytest.raises(b.BalanceError, match=r"comes only from small offsets \(Drag: y 5 mm\): if they are really 0, "
+                                             "enter 0"):
+        b.parse(d)
+
+
+def four_lift_cells() -> b.Setup:
+    cells = [{"id": f"z{i}", "label": "", "channel": f"n.z{i}.raw", "dir": "+z", "point": [x, y, 0], "capacity_kg": 5}
+             for i, (x, y) in enumerate(((-60, -60), (-60, 60), (60, -60), (60, 60)), 1)]
+    return b.parse({"preset": "custom", "name": "Four lift cells", "mount": "upright", "cells": cells,
+                    "model_point": [0, 0, 50]})
+
+
+def test_a_balance_with_more_cells_than_loads_is_calibrated():
+    s = four_lift_cells()
+    loads, ids = b.measured_loads(s), [c.id for c in s.cells]
+    assert loads == ["Fz", "Mx", "My"]
+    want = true_matrix(s)
+    plan = [{"dir": "down", "grams": g, "point": [x, y, 0]} for g in (500, 1000)
+            for x, y in ((0, 0), (50, 0), (-50, 0), (0, 50), (0, -50))]
+    matrix, residuals = b.fit(ids, loads, dict.fromkeys(ids, 0.0), cases(s, want, plan, zero=0.0), "up")
+    # Any matrix that reads the loads right is right (the readings have a direction it ignores): check the loads.
+    for p in cases(s, want, plan[:3], zero=0.0):
+        r = [p["raw"][i] for i in ids]
+        w = b.known_load(p["dir"], p["grams"], p["point"], "up")
+        assert [sum(c * v for c, v in zip(row, r, strict=True)) for row in matrix] == pytest.approx(
+            [w[k] for k in loads], abs=1e-3)
+    assert max(abs(x) for res in residuals for x in res) < 1e-3
+
+
+def test_a_calibration_standing_otherwise_than_mounted_asks_for_a_tare(client):
+    """Its zero was taken with the platform's weight pulling the other way: not the balance's zero."""
+    core = client.app.state.core
+    floor = core.deriver.balance
+    define_cells(core, floor.to_dict())
+    core.deriver.set_balance_zero({c.id: 100.0 for c in floor.cells})
+    _, matrix = core.plant.true_matrix(floor)
+    pts = cases(floor, matrix, b.plan(floor), zero=0.0, standing="down")
+    body = {"zero": {c.id: 5000.0 for c in floor.cells}, "standing": "down", "points": pts, "save": True,
+            "sensors": core.deriver.sensors("balance")}
+    assert client.post("/api/calibrations/balance", json=body).status_code == 200
+    assert core.deriver.zero_of("balance.drag.raw") == 100.0 and core.deriver.tare_needed
+    core.deriver.set_tare_needed(False)
+    assert client.post("/api/calibrations/balance", json={**body, "standing": "up",
+                                                           "points": cases(floor, matrix, b.plan(floor), zero=0.0)}).status_code == 200
+    assert core.deriver.zero_of("balance.drag.raw") == 5000.0 and not core.deriver.tare_needed
+    # Mounted the other way round: tare again.
+    d = setup_dict()
+    d["mount"] = "inverted"
+    assert client.put("/api/balance", json={"setup": d}).status_code == 200 and core.deriver.tare_needed
+
+
+def test_a_channel_people_made_under_a_force_key_is_left_alone(tmp_path):
+    """A formula made before D65 may have the key yaw: the balance neither overwrites nor removes
+    it, says so, and setting up a balance that would need it is refused in words."""
+    from windtunnel.db import Database
+
+    db = Database(tmp_path / "windtunnel.db")
+    db.execute("INSERT INTO formulas(key,unit,expression) VALUES('yaw','Pa','q * 2')")
+    db.set_setting("formulas_seeded", True)
+    db.set_setting("balance", setup_dict("platform6"))
+    with TestClient(create_app(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)) as c:
+        c.post("/api/auth/unlock", json={"pin": "1234"})
+        core = c.app.state.core
+        assert core.store.channels["yaw"].kind == "formula" and "yaw" not in core.deriver.force_keys.values()
+        st = c.get("/api/balance").json()
+        assert any("A channel you made has the key “yaw”" in p for p in st["problems"])
+        define_cells(core, setup_dict())
+        assert c.put("/api/balance", json={"setup": setup_dict()}).status_code == 200
+        assert core.store.channels["yaw"].kind == "formula"  # not removed with the floor balance
+        define_cells(core, setup_dict("platform6"))
+        r = c.put("/api/balance", json={"setup": setup_dict("platform6")})
+        assert r.status_code == 400 and "Delete it on the Channels screen first" in r.json()["error"]["message"]
+
+
+def test_a_damaged_calibration_or_zero_does_not_stop_the_backend(tmp_path):
+    from windtunnel.db import Database
+
+    db = Database(tmp_path / "windtunnel.db")
+    db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES('balance',1,1,'{not json')")
+    db.execute("INSERT INTO calibrations(kind,created,active,data) VALUES('balance',2,1,?)",
+               ('{"inputs": ["a"], "loads": ["Fz"], "zero": {"a": "x"}, "made_with": {}}',))
+    db.set_setting("balance_zero", {"balance.drag.raw": "abc", "balance.lift_rear.raw": 12.0})
+    with TestClient(create_app(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)) as c:
+        core = c.app.state.core
+        assert core.deriver.zero == {"balance.lift_rear.raw": 12.0}
+        assert c.get("/api/balance").json()["state"] == "calibrated"  # the demo's
+
+
+# --- the quick calibration: cell scales ----------------------------------------------------------
+def plant_cases(setup: b.Setup, plan: list[dict]) -> tuple[list[dict], list[float]]:
+    """Load cases on the simulated balance, and its cells' true scales (N per count)."""
+    from windtunnel.sim.plant import Plant
+
+    plant = Plant()
+    _, matrix = plant.true_matrix(setup)
+    true = [abs(c.scale()) * plant.TRUE_GAIN[i] for i, c in enumerate(setup.cells)]
+    return cases(setup, matrix, plan, zero=0.0), true
+
+
+def test_quick_calibration_with_weights_only():
+    """On the desk, weights only: cells 1–3 get their scales, 4–6 keep the rated ones; lift, roll
+    and pitch are calibrated that way, drag, side force and yaw stay nominal."""
+    s = b.preset("platform6")
+    weights = [p for p in b.plan_quick(s) if p["dir"] == "down"]
+    assert len(weights) == 5
+    pts, true = plant_cases(s, weights)
+    scales, fitted, residuals, notes = b.fit_scales(s, dict.fromkeys([c.id for c in s.cells], 0.0), pts, "down")
+    assert fitted == ["c1", "c2", "c3"]
+    assert [scales[k] for k in fitted] == pytest.approx(true[:3], rel=1e-3)
+    assert any("Cell 4 (Fx, drag) did not move with these loads: it keeps its rated value." in n for n in notes)
+    assert max(abs(x) for res in residuals for x in res) < 1e-3
+    cal = b.BalanceCalibration(inputs=[c.id for c in s.cells], loads=list(b.LOADS), zero={}, made_with=s.channels(),
+                               method="scales", scales=scales, fitted=fitted)
+    conv = b.Converter(s, cal)
+    assert conv.method == "scales"
+    assert conv.load_states == {"Fx": "nominal", "Fy": "nominal", "Fz": "scales", "Mx": "scales", "My": "scales",
+                                "Mz": "nominal"}
+    # One weight at the centre is enough, said to be unchecked.
+    scales, fitted, _, notes = b.fit_scales(s, dict.fromkeys([c.id for c in s.cells], 0.0), pts[:1], "down")
+    assert [scales[k] for k in fitted] == pytest.approx(true[:3], rel=1e-3)
+    assert any("a misplaced weight cannot be seen" in n for n in notes)
+
+
+def test_quick_calibration_with_pulls_gives_every_cell():
+    s = b.preset("platform6")
+    pts, true = plant_cases(s, b.plan_quick(s))
+    scales, fitted, _, notes = b.fit_scales(s, dict.fromkeys([c.id for c in s.cells], 0.0), pts, "down")
+    assert fitted == [c.id for c in s.cells] and not notes
+    assert [scales[k] for k in fitted] == pytest.approx(true, rel=1e-3)
+    floor = b.preset("floor3")
+    pts, true = plant_cases(floor, b.plan_quick(floor))
+    scales, fitted, _, _ = b.fit_scales(floor, dict.fromkeys([c.id for c in floor.cells], 0.0), pts, "up")
+    assert [scales[k] for k in fitted] == pytest.approx(true, rel=1e-3)
+
+
+def test_quick_calibration_refuses_cells_it_cannot_part():
+    s = four_lift_cells()
+    pts, _ = plant_cases(s, [{"dir": "down", "grams": 1000, "point": [0, 0, 0]}])
+    with pytest.raises(b.BalanceError, match="cannot tell the scales of the cells that moved apart"):
+        b.fit_scales(s, dict.fromkeys([c.id for c in s.cells], 0.0), pts, "up")
+
+
+def test_quick_calibration_through_the_api_and_a_full_one_after_it(client):
+    core = client.app.state.core
+    six = setup_dict("platform6")
+    define_cells(core, six)
+    core.deriver.demo_cals = []
+    client.put("/api/balance", json={"setup": six})
+    s = core.deriver.balance
+    st = client.get("/api/balance").json()
+    assert st["state"] == "nominal" and [p["dir"] for p in st["plan_quick"]] == ["down"] * 5 + ["+x", "+y"]
+    weights = [p for p in st["plan_quick"] if p["dir"] == "down"]
+    pts, true = plant_cases(s, weights)
+    zero = {c.id: 0.0 for c in s.cells}
+    body = {"method": "scales", "zero": zero, "standing": "down", "points": pts, "sensors": core.deriver.sensors("balance")}
+    r = client.post("/api/calibrations/balance", json=body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["method"] == "scales" and out["fitted"] == ["c1", "c2", "c3"] and "matrix" not in out
+    assert out["load_states"]["Fz"] == "scales" and out["load_states"]["Fx"] == "nominal" and out["notes"]
+    assert client.get("/api/balance").json()["state"] == "nominal"  # not saved
+    client.post("/api/calibrations/balance", json={**body, "save": True})
+    st = client.get("/api/balance").json()
+    assert st["state"] == "scales" and st["load_states"]["Mx"] == "scales" and st["load_states"]["Mz"] == "nominal"
+    assert "quick calibration" in core.store.channels["lift"].description
+    assert "nominal" in core.store.channels["drag"].description
+    saved = client.get("/api/calibrations").json()["balance"]
+    assert saved["method"] == "scales" and saved["scales"]["c1"] == pytest.approx(true[0], rel=1e-3)
+    # A full calibration later takes over.
+    _, matrix = core.plant.true_matrix(s)
+    full = {**body, "method": "matrix", "points": cases(s, matrix, b.plan(s), zero=0.0), "save": True}
+    assert client.post("/api/calibrations/balance", json=full).status_code == 200
+    st = client.get("/api/balance").json()
+    assert st["state"] == "calibrated" and set(st["load_states"].values()) == {"matrix"}

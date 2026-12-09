@@ -22,7 +22,7 @@ these axes, in millimetres.
 
 | Field | Meaning |
 |---|---|
-| Channel | The node channel its HX711 reports (raw counts), e.g. `balance6.c1.raw` |
+| Channel | The node channel its HX711 reports (raw counts), e.g. `balance6.c1.raw`. Only a node's raw reading: a calibration is made with the readings themselves |
 | Direction | The way the platform pushes the cell for a positive reading: +x, −x, +y, −y, +z or −z |
 | x, y, z | Any point on the cell's line of action, mm from O. The coordinate along the direction does not matter (the screen shows it as "any") |
 | Capacity, rated output, gain | For the nominal values only: the cell's rated load (kg), its output at that load (mV/V, usually 1.0) and the HX711's gain (128 on channel A) |
@@ -55,9 +55,12 @@ exist only while the balance in use measures them; formulas using them (the defa
 
 **What a balance measures** follows from its cells: each cell's line of action gives one column of
 the nominal matrix A (6 × cells), [e ; p × e] with e its direction and p its point (in m). The rows
-that are not all zero are the loads the balance feels. If some of them can only be felt together
-(two lift cells at one place: lift and pitching moment), the setup is refused with words saying
-which loads cannot be told apart.
+that are not all zero are the loads the balance feels; a moment whose arms are all below 2 % of the
+balance's largest arm (a cell half a millimetre off the centreline) counts as not felt: that is a
+measuring error of the geometry, not a moment the balance can part. If some loads can only be felt
+together (two lift cells at one place: lift and pitching moment), the setup is refused with words
+saying which loads cannot be told apart, and, when it comes from small offsets, which ones (if they
+are really 0, enter 0). A balance may have more cells than loads (four lift cells, say).
 
 ## From readings to loads
 
@@ -66,6 +69,8 @@ model, kept per channel). Then the loads about O in the balance's axes are
 
 * **calibrated**, when a weight calibration was made with these cells (the same names and
   channels): w = C · r, with C measured by the calibration (one row per measured load), or
+* **from cell scales**, after a quick calibration: w = A · diag(s) · r, the geometry with each
+  cell's scale s measured (cells that did not move keep their rated scale), or
 * **nominal** before that: each cell's force from its rated output, F = ±capacity · g · r /
   (rated · 10⁻³ · 2 · gain · 2²³) (the HX711's input range is ±0.5 · supply / gain over ±2²³
   counts; the bridge is fed from the same supply, so the supply cancels), then w = A · F. Nominal
@@ -216,6 +221,32 @@ sets which way a weight pulls (−z or +z in the balance's axes).
    moment can be calibrated."), or when a cell hardly changed. The screen shows, per load, how far
    off each case reads. One case far off the others usually means the load was not where it was
    entered, or the platform was still moving: remove it or capture it again.
-4. **Save.** The tare taken at the start becomes the balance's zero.
+4. **Save.** The tare taken at the start becomes the balance's zero, when the balance stood as it
+   is mounted. Calibrated the other way round (on the table, for a balance mounted platform down),
+   the platform's own weight pulled the other way: the screens then ask for a tare where it is
+   mounted. A new mounting in the setup asks for one too.
+
+## Quick calibration: cell scales (on the desk)
+
+Before the balance can be loaded in every direction (no sting yet, the platform on a desk), the
+quick calibration measures what weights alone can: each cell's scale (newtons per count). The
+geometry of the setup is kept.
+
+1. **Tare** with nothing on the platform.
+2. **Weights** on the platform, following the suggested plan: for the platform balance 1000 g at
+   the centre and 80 mm from it towards each edge; one weight at the centre is already enough,
+   more show a misplaced one. For the floor balance two weights on the model and one pull.
+3. **Optional pulls** over a pulley at the table edge (a string tied at the platform's centre,
+   300 g, along +x, then along +y) give the horizontal cells 4 to 6 their scales too. Pushes by hand
+   do not count: their force is not known.
+4. **Fit and save** (*Quick calibration*). Cells that did not move keep their rated value (the
+   screen says so). The fit is refused only when the cells that moved cannot be told apart (four
+   lift cells and one weight at the centre, say).
+
+A load counts as calibrated this way when the cells that carry it have measured scales (each at
+least 40 % of its largest cell's share): with weights only, the platform balance's lift, rolling
+and pitching moment; its drag, side force and yawing moment stay nominal until the pulls or the full
+calibration. The screens mark each load. A full calibration made later takes over (the newest
+calibration made with the cells in use is used).
 
 Tare again after changing the angle of attack: the model's own weight shifts when it turns.

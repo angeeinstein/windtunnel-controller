@@ -78,7 +78,8 @@ def test_demo_end_to_end(tmp_path):
         six = next(p["setup"] for p in admin.get("/api/balance").json()["presets"] if p["key"] == "platform6")
         r = admin.put("/api/balance", json={"setup": six})
         assert r.status_code == 200, r.text
-        assert r.json()["state"] == "nominal" and r.json()["loads"] == ["Fx", "Fy", "Fz", "Mx", "My", "Mz"]
+        # the demo's own calibration of each preset, until one is saved
+        assert r.json()["state"] == "calibrated" and r.json()["loads"] == ["Fx", "Fy", "Fz", "Mx", "My", "Mz"]
         deadline = time.time() + 10
         while time.time() < deadline and not httpx.get(base + "/api/state").json()["values"].get("yaw", {}).get("fresh"):
             time.sleep(0.5)
