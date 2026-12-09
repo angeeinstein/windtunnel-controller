@@ -13,11 +13,13 @@ import { builtinOf } from './channelSetup';
 export function openChannel(key: string): void {
   const c = useLive.getState().channels[key];
   const b = builtinOf(key);
-  if (b === 'airspeed') openOverlay((close) => createElement(AirspeedSetup, { close }));
+  // A channel people made keeps its editor, also under a key a built-in value uses now (a formula
+  // called "yaw" from before D65 must stay editable and deletable).
+  if (c?.kind === 'scaled') openScaled(key);
+  else if (c?.kind === 'formula') openFormula(key);
+  else if (b === 'airspeed') openOverlay((close) => createElement(AirspeedSetup, { close }));
   else if (b === 'air') openOverlay((close) => createElement(AirDensitySetup, { close }));
   else if (b === 'balance') openOverlay((close) => createElement(BalanceChannels, { close }));
-  else if (c?.kind === 'scaled') openScaled(key);
-  else if (c?.kind === 'formula') openFormula(key);
   else if (c) openOverlay((close) => createElement(PlainChannel, { close, k: key }));
 }
 
