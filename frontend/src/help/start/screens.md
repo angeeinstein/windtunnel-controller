@@ -33,7 +33,8 @@ show the airspeed and the forces live; the cards on the right show every main va
 
 The model in the tunnel: choose it from the library (**Change model**) or enter its
 dimensions (**Edit**), and set its angle of attack. The drawing shows where lift, drag and
-the moment act. The reference values (area, length) are used for the coefficients.
+the moment act. The reference values (area, length) are used for the coefficients. See
+[The model and the model library](help:balance/models).
 
 ## Data {#data}
 
@@ -76,12 +77,16 @@ and [The clock, restarting and switching off](help:system/clock-and-power).
 
 ## Calibration {#calibration}
 
-Opened from System → *Calibration*. **Airspeed**: the pressure sensor's calibration curve.
-**Airspeed controller**: its settings and the automatic **tuning** that measures the tunnel
-and proposes settings (with the test section empty). **Fan**: measure the output voltage
-with a multimeter. **Force balance**: tare, its setup and the weight calibration; see
-[Quick calibration of the force balance](help:balance/quick-calibration). New calibrations
-and the tuning need the admin PIN; zero and tare do not.
+Opened from System → *Calibration*. **Airspeed**: the pressure sensor's calibration curve
+(see [Airspeed](help:calibration/airspeed)). **Airspeed controller**: its settings and the
+automatic **tuning** that measures the tunnel and proposes settings, with the test section
+empty (see [Tuning the airspeed controller](help:calibration/controller-tuning)). **Fan**:
+measure the output voltage with a multimeter (see
+[The fan output and the drive](help:calibration/fan-output)). **Force balance**: tare, its
+setup and the weight calibration; see [Setting up the force balance](help:balance/balance-setup)
+and [Quick calibration of the force balance](help:balance/quick-calibration). Each panel's
+**?** opens its page. New calibrations and the tuning need the admin PIN; zero and tare do
+not.
 
 ## Help {#help}
 

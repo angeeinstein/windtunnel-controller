@@ -16,6 +16,7 @@ import { Modal } from '../ui/Modal';
 import { ModelDrawing, type Mark } from '../ui/ModelDrawing';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { openBalanceSetup } from './channelOpen';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const WHY = 'Calibrating the balance needs the admin PIN.';
@@ -59,6 +60,7 @@ export function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSa
     <section className="panel">
       <div className="ph">
         <h2>Force balance</h2>
+        <HelpButton topic="balance/nominal-and-accuracy" about="the force balance's calibration" />
         {state === 'nominal' ? (
           <span className="pill warn" title={NOMINAL_TEXT}>
             nominal
@@ -345,7 +347,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   return (
     <Modal
       title="Calibrate force balance"
-      help="balance/quick-calibration"
+      help={method === 'matrix' ? 'balance/full-calibration' : 'balance/quick-calibration'}
       close={close}
       wide
       unsaved={zero || points.length ? 'Discard this calibration? The captured loads are lost.' : null}

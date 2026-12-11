@@ -14,11 +14,11 @@ export const GROUPS = [
   { id: 'start', title: 'Getting started', articles: ['screens'] },
   { id: 'tunnel', title: 'Running the tunnel', articles: ['stop-and-safety'] },
   { id: 'measuring', title: 'Measuring', articles: ['data-export'] },
-  { id: 'balance', title: 'Model and force balance', articles: ['quick-calibration'] },
+  { id: 'balance', title: 'Model and force balance', articles: ['models', 'balance-setup', 'sign-check', 'quick-calibration', 'full-calibration', 'nominal-and-accuracy'] },
   { id: 'sequences', title: 'Sequences', articles: ['first-sequence', 'examples', 'language', 'results'] },
   { id: 'nodes', title: 'Nodes', articles: ['adding-a-node', 'configuring', 'drivers', 'pins', 'outputs', 'firmware-updates'] },
   { id: 'channels', title: 'Channels and formulas', articles: ['channels', 'scaled-sensors', 'formulas'] },
-  { id: 'calibration', title: 'Calibration', articles: [] },
+  { id: 'calibration', title: 'Calibration', articles: ['airspeed', 'fan-output', 'controller-tuning'] },
   { id: 'system', title: 'System', articles: ['updates', 'network', 'pin-and-access', 'clock-and-power', 'storage'] },
   { id: 'troubleshooting', title: 'Troubleshooting', articles: ['common-problems', 'logs-and-info'] },
 ] as const satisfies readonly HelpGroup[];

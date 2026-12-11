@@ -166,7 +166,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
           <small className="cs-sub">The load cells, where each one sits and which way it measures. Lengths in mm from O, the centre of the platform’s underside.</small>
         </>
       }
-      help="balance/quick-calibration#before-you-start"
+      help="balance/balance-setup"
       close={close}
       wide
       unsaved={changed ? 'Discard your changes to the force balance?' : null}

@@ -22,6 +22,7 @@ import { Icon } from '../lib/icons';
 import { newestJob, onEvent, serverNow, setLive, useLive } from '../store/live';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { LogBox } from '../ui/LogBox';
+import { HelpButton } from '../ui/HelpButton';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 
@@ -180,7 +181,7 @@ function TuningStart({ close }: { close: Close }) {
   return (
     <Modal
       title="Tune the airspeed controller automatically"
-      help="start/screens#calibration"
+      help="calibration/controller-tuning#start"
       close={close}
       form
       footer={
@@ -285,7 +286,7 @@ function TuningRun({ close, jobId }: { close: Close; jobId: string }) {
   return (
     <Modal
       title="Controller tuning"
-      help="start/screens#calibration"
+      help="calibration/controller-tuning#running"
       close={close}
       wide
       footer={
@@ -383,6 +384,7 @@ export function TuningPanel({ ctl }: { ctl: ControllerSettings | null }) {
     <section className="panel">
       <div className="ph">
         <h2>Automatic tuning</h2>
+        <HelpButton topic="calibration/controller-tuning" about="the automatic tuning" />
         <span className="sp" />
         <button className="btn sm pri" disabled={running} onClick={() => requireAdmin(openTuningStart, PIN_WHY)}>
           <Icon name="lock" />
@@ -524,7 +526,7 @@ function ReportDialog({ close, id }: { close: Close; id: number }) {
   return (
     <Modal
       title="Tuning report"
-      help="start/screens#calibration"
+      help="calibration/controller-tuning#report"
       close={close}
       wide
       footer={

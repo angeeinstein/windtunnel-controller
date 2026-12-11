@@ -104,6 +104,7 @@ export function CalibrationView() {
         <section className="panel">
           <div className="ph">
             <h2>Airspeed (pitot + SDP811)</h2>
+            <HelpButton topic="calibration/airspeed" about="the airspeed calibration" />
             <span className="sp" />
             <button
               className="btn sm"
@@ -162,6 +163,7 @@ function ControllerPanel({ ctl, reloadCtl }: { ctl: ControllerSettings | null; r
     <section className="panel">
       <div className="ph">
         <h2>Airspeed controller</h2>
+        <HelpButton topic="calibration/controller-tuning#by-hand" about="the controller settings" />
         <span className="sp" />
         <button className="btn sm" onClick={() => requireAdmin(() => openOverlay((close) => <TuneDialog close={close} initial={ctl} onChanged={reloadCtl} />), PIN_TUNE)}>
           <Icon name="lock" />
@@ -217,6 +219,7 @@ function FanPanel() {
     <section className="panel">
       <div className="ph">
         <h2>Fan</h2>
+        <HelpButton topic="calibration/fan-output" about="the fan output" />
       </div>
       <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {fan ? (
@@ -308,6 +311,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
   return (
     <Modal
       title="Measure the output voltage"
+      help="calibration/fan-output#measure"
       close={close}
       unsaved={discardPoints(pts.length)}
       footer={
@@ -589,6 +593,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
   return (
     <Modal
       title="New airspeed calibration"
+      help="calibration/airspeed#calibrate"
       close={close}
       unsaved={discardPoints(pts.length) ?? (edited ? 'Discard the reference and tubing you entered?' : null)}
       footer={
@@ -733,6 +738,7 @@ function TuneDialog({ close, initial, onChanged }: { close: Close; initial: Cont
   return (
     <Modal
       title="Tune airspeed controller"
+      help="calibration/controller-tuning#by-hand"
       close={close}
       footer={
         <button className="btn pri" onClick={close}>

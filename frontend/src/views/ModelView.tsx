@@ -109,7 +109,7 @@ function ModelPanel({ M }: { M: Constants }) {
       <section className="panel">
         <div className="ph">
           <h2>Model in the tunnel</h2>
-          <HelpButton topic="start/screens#model" about="the Model screen" />
+          <HelpButton topic="balance/models" about="the Model screen" />
           <span className="sp" />
           <button className="btn sm pri" onClick={() => openLibrary()}>
             Change model

@@ -12,9 +12,10 @@ from its setup is kept. A full calibration made later in the tunnel replaces it.
 * The balance is set up: [System](app:system) → *Calibration* → *Force balance* →
   **Setup** (admin PIN). There you choose the preset (*6-component platform* or
   *3-component floor*), each load cell's channel, how the balance is mounted, and where the
-  model is held.
-* The **sign check** in Setup is done: push the platform along +x, +y and up; the cells of
-  that direction must rise. A cell that falls instead gets *Invert*.
+  model is held. See [Setting up the force balance](help:balance/balance-setup).
+* The **sign check** in Setup is done: push the platform along each axis; the cells of that
+  axis must move the way the screen says. A cell that moves the wrong way gets *Invert*. See
+  [The sign check](help:balance/sign-check).
 * The balance's node is online on [Nodes](app:nodes), and every cell's value moves when you
   press on it.
 * Known weights, their mass known to the gram: for the platform balance 1000 g (and 300 g,
@@ -42,7 +43,7 @@ from its setup is kept. A full calibration made later in the tunnel replaces it.
       and 80 mm from it towards each edge; on the floor balance on the model, a distance in
       front of or behind its rod.
    2. Wait until the values in the table below are calm.
-   3. Tap **Capture**, type the mass you really used in grams, **OK**. The Pi averages 5
+   3. Tap **Capture**, type the mass you really used in grams, then **Set**. The Pi averages 5
       seconds.
    4. Take the weight off.
 
@@ -82,13 +83,13 @@ The differences in the check table should be a few grams' worth: 1 g of weight i
   the tare from step 3 becomes the balance's zero. If not (calibrated platform up on the
   desk, mounted platform down on the ceiling), the platform's own weight now pulls the other
   way: once it is mounted, **tare** it there. The [Model](app:model) screen asks for it.
-* **Tare again** whenever the model is changed or its angle of attack is turned: its own
-  weight shifts.
+* **Tare again** whenever the model is changed: it weighs differently. A change of the angle
+  of attack needs no tare.
 * **In the tunnel:** make the **full calibration** (*Full: measured matrix* in the first
   step) when the balance can be loaded in every direction. It measures how every load shows
   on every cell, so it also catches what the geometry gets wrong (such as drag tilting the
   lift cells). It replaces the quick calibration: the newest calibration made with the cells
-  in use is the one used.
+  in use is the one used. See [Full calibration](help:balance/full-calibration).
 
 ## If something goes wrong {#problems}
 

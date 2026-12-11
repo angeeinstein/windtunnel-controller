@@ -10,9 +10,9 @@
 //
 // Options: --url http://localhost:8861 (the backend), --pin 1234 (the demo's admin PIN).
 // Each shot below has a name (the file img/<name>.webp that articles show), the screen (route),
-// the window size, steps (click, wait for, fill, select, wait), optionally a part of the page to cut out
-// (crop: a CSS selector; maxHeight: only its top), CSS selectors to hide (hide), and steps to run
-// after the picture (after).
+// the window size, steps (click, wait for, fill, select, wait, scroll into view), optionally a part of
+// the page to cut out (crop: a CSS selector; maxHeight: only its top), CSS selectors to hide (hide),
+// and steps to run after the picture (after).
 // Pictures are taken in the light theme at 1 pixel per pixel and saved as lossless WebP (by the
 // browser), to keep them small. The demo's own marks (the "Simulated data" chip, "Demo" under
 // the name) are hidden, so the pictures look as on the tunnel. Uses Playwright
@@ -177,6 +177,72 @@ const SHOTS = [
     size: [1280, 1400],
     crop: 'section.panel:has(h2:text-is("Tunnel network"))',
   },
+  // group: balance, calibration
+  {
+    name: 'model-editor',
+    route: 'model',
+    size: [960, 1150],
+    steps: [
+      { click: '.ph button:has-text("Change model")' },
+      { waitFor: '.modal:has-text("Which model is in the tunnel?")' },
+      { click: '.modal button:has-text("New airfoil")' },
+      { waitFor: '.modal:has(#md-tag)' },
+      { click: '.modal:has(#md-tag) .chipbtn:has-text("NACA 2412")' },
+    ],
+    crop: '.modal:has(#md-tag)',
+  },
+  {
+    name: 'balance-setup',
+    route: 'calibration',
+    admin: true,
+    size: [1280, 900],
+    steps: [
+      { click: 'section.panel:has(h2:text-is("Force balance")) button:has-text("Setup")' },
+      { waitFor: '.modal .bpresets' },
+      { click: '.modal .bpresets .cs-type:has-text("6-component")' },
+    ],
+    crop: '.modal',
+  },
+  {
+    name: 'balance-sign-check',
+    route: 'calibration',
+    admin: true,
+    size: [1280, 1000],
+    steps: [
+      { click: 'section.panel:has(h2:text-is("Force balance")) button:has-text("Setup")' },
+      { waitFor: '.modal .bsign' },
+      { click: '.modal .bsign button[role=radio]:has-text("(−z)")' },
+      { scroll: '.modal .bsign' },
+    ],
+    crop: '.modal .bsign',
+  },
+  {
+    name: 'balance-plan',
+    route: 'calibration',
+    admin: true,
+    size: [1280, 1100],
+    steps: [
+      { click: 'section.panel:has(h2:text-is("Force balance")) button:has-text("Calibrate")' },
+      { click: '.cs-type:has-text("Full")' },
+      { click: '.modal button:has-text("Next")' },
+      { click: '.modal button:has-text("Tare (average 5 s)")' },
+      { waitFor: '.modal .note:has-text("Tared")', timeout: 30000 },
+      { click: '.modal button:has-text("Next")' },
+      { waitFor: '.modal .bplan' },
+      { click: '.modal .bplan-l li >> nth=0 >> button:has-text("Capture")' },
+      { click: '#kp-set' },
+      { waitFor: '.modal .bplan-l li.done', timeout: 30000 },
+    ],
+    crop: '.modal',
+  },
+  {
+    name: 'tuning-report',
+    route: 'calibration',
+    admin: true,
+    size: [1100, 900],
+    steps: [{ click: '.treports button' }, { waitFor: '.modal .treport' }, { wait: 1000 }],
+    crop: '.modal',
+  },
 ];
 
 const HIDE_DEMO = `.chip.demo{display:none!important} .brand small{font-size:0!important} .brand small::after{content:"Control console";font-size:12px}`;
@@ -204,6 +270,7 @@ async function step(page, s) {
   else if (s.fill) await page.locator(s.fill[0]).first().fill(s.fill[1]);
   else if (s.select) await page.locator(s.select[0]).first().selectOption(s.select[1]);
   else if (s.wait) await page.waitForTimeout(s.wait);
+  else if (s.scroll) await page.locator(s.scroll).first().scrollIntoViewIfNeeded();
 }
 
 /** PNG → lossless WebP, by the browser (quality 1 is lossless in Chromium). */
