@@ -86,7 +86,9 @@ on and off buttons, a current limit, and a switch for where its speed setpoint c
 
 The Pi makes that voltage: a signal on one of its pins (GPIO12) goes through a small module
 that turns it into **0 to 10 V**, and a BNC cable carries it to the cabinet. **0 V means
-stopped, 10 V full power.** "Fan power 50 %" on the screens means 5 V at the cabinet.
+stopped, 10 V full power.** "Fan power 50 %" on the screens means 5 V at the cabinet once the output voltage has been
+measured (see [The fan output and the drive](help:calibration/fan-output)); before that it is
+about 5 V.
 
 Whenever the control software is not running the fan (it stopped, crashed, or the Pi
 restarts), the output falls to 0 V by itself. The cabinet's NOT-AUS is still the

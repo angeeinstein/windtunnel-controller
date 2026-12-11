@@ -14,7 +14,7 @@ in brackets, and a yellow box under the component says what it means.
 
 | Kind of pin | What it means | In the list |
 |---|---|---|
-| **Flash and PSRAM pins** | Wired to the memory inside the module. Using them stops the node. | Refused. Pins that only some module variants use (octal PSRAM, WROVER) are refused on all, so one configuration works on every board with that chip. |
+| **Flash and PSRAM pins** | Wired to the memory inside the module. Using them stops the node. | Refused. Pins that only some variants use (octal PSRAM on the S3, PSRAM on the S2) are refused on all, so one configuration works on every board with that chip. On the classic ESP32, GPIO 16 and 17 (used by WROVER and PICO modules) are allowed, with a remark. |
 | **Boot-mode pin** (ESP32 GPIO 0) | Held low while the node starts, it puts the chip into its download mode, so the node does not start. | Refused as an input; for outputs and I²C allowed, with the remark *strapping pin*. |
 | **Flash-voltage pin** (ESP32 GPIO 12, S3 GPIO 45) | Held high while the node starts (by a device or a pull-up), it selects 1.8 V for the flash, and the node does not start. | Refused as an input and for I²C; as an output allowed, with the remark. |
 | **Strapping pins** | Read by the chip when it starts. A pull-up or pull-down wired to them can stop the node from booting. | Allowed, remark *strapping pin*. |

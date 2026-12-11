@@ -31,8 +31,8 @@ systemctl status windtunnel       # is it running?
 ./windtunnel apply                # repairs whatever is broken (safe to repeat)
 ```
 
-If the tunnel software does not report itself ready within 60 s, the system restarts it by
-itself. After a rollback, see [Updating the software](help:system/updates#rollback).
+If the tunnel software stops or hangs, the system restarts it within a few seconds. The first
+start after an update can take several minutes while the database is copied. After a rollback, see [Updating the software](help:system/updates#rollback).
 
 ## A node does not appear or goes offline {#node-offline}
 
@@ -62,8 +62,8 @@ See also [Adding a node](help:nodes/adding-a-node#troubleshooting).
 
 1. *No ESP32 found:* try another USB cable (charge-only cables are common), then
    **Search again**; try another port.
-2. *Cannot connect to the chip:* hold the board's **BOOT** button, tap **EN** (reset), let go
-   of BOOT, and flash again. Flashing already retries at a lower speed by itself.
+2. *The ESP32 does not answer* or *Flashing failed:* try another cable, then hold the board's
+   **BOOT** button while it connects (or hold BOOT, tap **EN**, let go of BOOT), and flash again. Flashing already retries at a lower speed by itself.
 3. *The node restarts again and again:* its power drops. Another port or cable, or a
    powered hub.
 4. From a laptop: only Chrome or Edge on a computer, and only over `https://`.
@@ -178,8 +178,8 @@ See [Exporting data](help:measuring/data-export).
 5. *"…" is still running*, or in a terminal *an update, repair or setup is already running*:
    another job runs (maybe started elsewhere). Wait for it.
 
-In a terminal, the logs of past updates: `/var/lib/windtunnel-agent/jobs/`, or
-`journalctl -u 'windtunnel-job-*'`. See [Updating the software](help:system/updates).
+In a terminal, the logs of past updates: `sudo ls /var/lib/windtunnel-agent/jobs/`, or
+`sudo journalctl -u 'windtunnel-job-*'`. See [Updating the software](help:system/updates).
 
 ## The access point is gone {#access-point}
 
@@ -191,4 +191,6 @@ In a terminal, the logs of past updates: `/var/lib/windtunnel-agent/jobs/`, or
 5. Still missing: check the Wi-Fi country (`wt_wifi_country` in `config/local.yml`) and
    `journalctl -u NetworkManager`.
 
-The access point never gives internet to laptops and phones: that is intended.
+By default the access point gives no internet to laptops and phones: that is intended
+(`wt_ap_share_internet: true` in `config/local.yml` changes it, see
+[The tunnel's Wi-Fi and internet](help:system/network#uplink)).

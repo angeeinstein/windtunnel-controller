@@ -21,14 +21,17 @@ A new run is named after the time and the angle of attack, for example
 Good to know:
 
 * Only one run is open at a time. Starting a new one ends the open one.
-* A run also stores the **model and the constants** at its start: the model, the angle of
-  attack, the reference values, the typed-in pressure and temperature. The Data screen
-  shows its AoA and model.
+* A run started on the Tunnel screen stores the **model and the constants** at its start: the
+  model, the angle of attack, the reference values, the typed-in pressure and temperature.
+  The Data screen shows its AoA and model. A run made afterwards from a selection stores
+  them as they are when you save it: if the angle or model changed since, note the right one
+  in its notes.
 * The fan does not end a run: stop the fan, change the angle, start it again, all in one
   run if you like. Or one run per angle: then each run is one point of a polar.
 * **Sequences** start a run of their own, named *Sequence · …*, which ends with the
   sequence. The Tunnel screen then says *Ends with the sequence* instead of **End run**.
-  The controller tuning does the same (*Controller tuning …*).
+  The controller tuning also starts a run of its own (*Controller tuning …*), which ends with
+  the tuning.
 * If the Pi was switched off with a run open and stays off for more than 10 minutes, the
   run ends where the recording stopped.
 

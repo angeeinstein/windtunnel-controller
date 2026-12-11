@@ -83,7 +83,7 @@ The dialog checks what it can while you edit and marks it in red:
 | Mark | Meaning |
 |---|---|
 | *Choose the GPIO it is wired to.* | A pin is still empty. |
-| *GPIO 5 cannot be an output on the ESP32-C3: choose one from the list.* | A pin from a template or from another chip that this chip does not allow for this job. |
+| *GPIO 12 cannot be an output on the ESP32-C3: choose one from the list.* | A pin from a template or from another chip that this chip does not allow for this job. |
 | *GPIO 16 is also used by lift_front DOUT.* | Two pins on one GPIO. Every GPIO can be used once. |
 | *Must be from 1 to 64.* | A number outside what the driver accepts. |
 

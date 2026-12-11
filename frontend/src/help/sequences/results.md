@@ -126,6 +126,6 @@ for v, g in df.groupby("v"):
 | *This run captured nothing* | The sequence ended before a capture finished (STOP, a problem), or it has no `capture` line. |
 | *No rows with both values yet* | The two columns chosen for the plot are never filled in the same row. Choose others. |
 | A column is empty in some rows | That channel had no good samples during those captures (node offline, sensor error). |
-| No preset buttons | The table has neither the angle of attack nor the coefficients. Choose the axes under **Across** and **Up**. |
+| No preset buttons | A preset needs both of its columns: the angle of attack with C_L, C_D or the lift, or C_D with C_L. Choose the axes under **Across** and **Up**. |
 | *Export CSV* explains instead of downloading | You are on the touchscreen: export on a laptop or phone, or the whole run to a USB stick under Data. |
 | A table has *… 10000 rows, as many as one run can have* | One run holds at most 10 000 rows per table: split the sequence. |

@@ -42,7 +42,7 @@ the pill goes through *Ramping* and *Settling* again.
 2. Set the power, for example 30 %.
 3. Tap **Start**. The pill shows *Manual power*.
 
-The fan power goes straight to the cabinet's input (30 % = 3 V), without the airspeed
+The fan power goes straight to the cabinet's input (30 % ≈ 3 V), without the airspeed
 controller. It rises by at most 20 % per second; going down is at once (the cabinet slows
 the fan by itself). This mode works without the pitot node, so use it to try out the fan,
 or when the airspeed reading is not trusted.

@@ -1,8 +1,9 @@
 # The screens at a glance
 
 The wind tunnel is run from one web page: on the touchscreen at the tunnel, or on a laptop or
-phone on the tunnel's Wi-Fi. Every screen is one tap away in the navigation (on the left; at
-the bottom on phones and on the small touchscreen). This page says what each screen is for
+phone on the tunnel's Wi-Fi. Every screen is in the navigation (on the left; at the bottom on
+phones and on the small touchscreen, where on a phone Nodes, System and Help are under
+**More**). This page says what each screen is for
 and where to find things.
 
 ![The Tunnel screen: navigation on the left, the status at the top, STOP at the top right](img/screen-tunnel.webp "The Tunnel screen")

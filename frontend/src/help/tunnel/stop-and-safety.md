@@ -23,7 +23,7 @@ What STOP does, at once:
 * Airspeed control and fan power mode end: the fan is *stopped* until someone starts it
   again on the [Tunnel](app:tunnel) screen.
 * A running **sequence** ends as *stopped*. Its `at end` lines still run, except those for
-  the airspeed and the fan.
+  the airspeed, the fan and the motors (motors are set to 0 %).
 * The **controller tuning**, if it runs, ends.
 * Every **motor** driven through an ESC is set to **0 %**.
 
@@ -93,7 +93,8 @@ few seconds, and the software starts again by itself.
 * **Pi off:** a press starts it.
 * **Pi on:** a short press asks on every screen *Shut down the wind tunnel computer?* A
   second press, or **Shut down**, confirms; **Cancel** or 30 s without an answer keeps it
-  running. If the fan runs, it is stopped first.
+  running. If the fan runs, it is stopped first. If no screen has the page open, or the
+  control software does not answer, a short press shuts down at once.
 * While an update runs, it does not shut down and says why. Press again when it is done.
 * **Holding the button down** cuts the power without shutting down. Use it only when the Pi
   no longer responds, and stop the drive at the cabinet first.

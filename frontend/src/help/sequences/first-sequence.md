@@ -140,8 +140,8 @@ What the outputs do then:
 
 The **at end** block (*At the end* in Blocks, below the program) holds `set` lines that run
 whenever the sequence ends: when it finishes, after its Stop, after STOP and after a
-problem. After STOP they run too, except for the airspeed and the fan, which STOP has
-already turned off. A `set` at the end of the program itself runs only when the program
+problem. After STOP they run too. They cannot set the airspeed, the fan or a motor: the fan
+turns off and motors go to 0 % at every end. A `set` at the end of the program itself runs only when the program
 gets there, not after STOP: the Blocks view warns *… only runs when the sequence gets
 there, not after STOP* and offers **Also do it after STOP**.
 

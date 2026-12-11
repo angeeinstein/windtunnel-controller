@@ -171,6 +171,6 @@ end
 * `mark "new angle"` writes a marker with that text and the time into the recording, so
   you can find the moments later.
 * Without the `at end` block the light would stay on and the model at 15° after STOP. The
-  fan needs no line: it always turns off at the end.
+  fan needs no line: it turns off at the end (unless you took it over by hand).
 * `at end` cannot set the airspeed, the fan or a motor (they stop by themselves) and has
   only `set` lines, which run at once (a ramp there is left out).

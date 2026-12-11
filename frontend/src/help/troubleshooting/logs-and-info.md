@@ -64,11 +64,12 @@ To save the text instead of watching it:
 
 ```bash
 ./windtunnel logs | tail -100
-journalctl -b -u windtunnel --no-pager > ~/backend.log      # everything since the last start
+sudo journalctl -b -u windtunnel --no-pager > ~/backend.log   # everything since the last start
 ```
 
 The logs of past updates, repairs and flashes are in `/var/lib/windtunnel-agent/jobs/` (the
-newest 30), and all of them together with `journalctl -u 'windtunnel-job-*'`.
+newest 30; readable with `sudo`), and all of them together with
+`sudo journalctl -u 'windtunnel-job-*'`.
 
 ## What to send when asking for help {#asking}
 

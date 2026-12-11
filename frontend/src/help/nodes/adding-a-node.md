@@ -68,7 +68,7 @@ do.
 ## Adopt the node {#adopt}
 
 Step **4. Adopt** appears as soon as the node is online. You can unplug it from the USB
-port now: from here on it works over Wi-Fi, also for later firmware updates and changes.
+port once it has its own power supply: from here on it works over Wi-Fi, also for later firmware updates and changes.
 
 1. **Name**: what the node is called on every screen, for example *Pitot* or *AoA servo*.
 2. **Start from template**: what the node starts with.
@@ -133,7 +133,7 @@ the colour too). Espressif's own ESP32 DevKitC has none: look at the Nodes scree
 | What you see | What to do |
 |---|---|
 | *No ESP32 found* | Try another cable: charge-only cables are common. Then **Search again**. Try another USB port. |
-| Flashing fails, *cannot connect to the chip* | Hold the board's **BOOT** button, tap **EN** (reset), let go of BOOT, and flash again. |
+| *The ESP32 does not answer* or *Flashing failed* | Try another cable. Hold the board's **BOOT** button while it connects (or hold BOOT, tap **EN**, let go of BOOT), and flash again. |
 | *The node waits in its download mode* | Press its **EN** (RESET) button once. If it comes back, the BOOT button may be stuck. |
 | *The node restarts again and again* (brownout) | Its power drops: use another USB port or cable, or a powered hub. |
 | *The node cannot find "windtunnel"* | Bring it closer to the Pi. Check that the network is on: System → *Tunnel network*. |

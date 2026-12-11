@@ -62,8 +62,9 @@ another change is refused: *An earlier change of the network waits for confirmat
 
 ## Internet for the Pi {#uplink}
 
-The Pi needs internet only for updates and to set its clock. It never shares it with the
-access point, and the access point is never its way out. Any one of these works; the
+The Pi needs internet only for updates and to set its clock. By default it does not share it
+with the access point (`wt_ap_share_internet: true` in `config/local.yml` lets laptops on it
+use the uplink), and the access point is never its way out. Any one of these works; the
 *Internet* line under **Software update** says whether it has internet (*connected*, *no
 internet*, *offline*).
 

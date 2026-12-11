@@ -41,7 +41,7 @@ editor's output picker, and the check suggests the nearest one for a misspelt na
 |---|---|---|
 | `airspeed` | m/s | The airspeed controller's target. Starts airspeed control if the fan is stopped or in fan power mode. At most the maximum airspeed. Always in m/s, also when the screens show km/h. |
 | `fan` | % | Fan power by hand (fan power mode), 0 to 100. A sequence may switch between `airspeed` and `fan`; the change is smooth, as on the Tunnel screen. |
-| `aoa` | ° | The servo chosen to move the model's angle of attack (on the Nodes screen), if one is chosen. |
+| `aoa` | ° | The servo chosen to move the model's angle of attack (Tunnel screen → **Now** → **AoA moved by**), if one is chosen. |
 | A servo | ° | Within the angles set for it on the node. |
 | A motor | % | A propeller or motor through an ESC: 0 up to its maximum throttle. Values above 0 are refused unless the node's failsafe brings it to 0 % within 1 s (*Nodes → Configure → If no command arrives*). |
 | A switch | – | `on` or `off` (or 1 and 0). It cannot ramp. |
@@ -137,8 +137,8 @@ end
   (warning: *At the end, outputs are set at once*).
 * They run when the sequence finishes, at a `stop` line, after its **STOP sequence**, after
   **STOP**, and after a problem.
-* They cannot set the airspeed, the fan or a motor: the fan always turns off and motors
-  always go to 0 % when a sequence ends, before the `at end` lines.
+* They cannot set the airspeed, the fan or a motor: when a sequence ends, the fan turns off
+  (unless you took it over by hand) and motors always go to 0 %, before the `at end` lines.
 * If an `at end` line fails (its node does not answer), a finished sequence counts as failed,
   with the line named.
 
