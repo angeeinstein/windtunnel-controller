@@ -184,6 +184,8 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
     output does not tell what holds the airspeed. (A preload there held
     the fan far too low: after a STOP at 10 m/s and a start 6 s later it took about a minute to get
     back, instead of about 10 s.)
+  * without feedforward the integrator is the whole output: a running fan always goes on from its
+    output (starting at 0 would drop it to 0 %).
 * Switching mode while running is **bumpless**:
   * manual → airspeed: the target is set to the current airspeed and the integrator is preloaded
     (once the air has settled at the fan power, see above).

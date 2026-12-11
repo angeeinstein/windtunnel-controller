@@ -292,10 +292,12 @@ class AirspeedController:
         the air still follows a change of the fan power. A preload would then hold the output far
         off (after a stop at 10 m/s: 35 % too low), and the integral separation lets it recover
         only slowly (a minute and more). So it starts at 0, as from still air: the output starts
-        from the feedforward."""
+        from the feedforward. Without feedforward the integrator is the whole output: a running
+        fan goes on from u_now, settled or not (it starts from nothing else)."""
         self.sp = max(0.0, v_now)
         ff = feedforward(self.sp, self.cfg.ff_table) if self.cfg.feedforward else 0.0
-        self.integ = max(-60.0, min(60.0, u_now - ff)) if settled and u_now > 0 else 0.0
+        keep = u_now > 0 and (settled or not self.cfg.feedforward)
+        self.integ = max(-60.0, min(60.0, u_now - ff)) if keep else 0.0
         self.steady_for = self.limit_for = 0.0
         self.v_prev, self.dv = None, 0.0
         self._model_start(v_now)

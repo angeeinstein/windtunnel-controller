@@ -494,6 +494,25 @@ def test_switching_from_fan_power_is_bumpless_only_once_the_air_has_settled(tmp_
     c.start("airspeed")
     assert c.ctl.integ == 0.0
     assert seconds_to_target() < 20.0  # 11 s; with the preload as before: 58 s
+    # Without feedforward the integrator is the whole output: from fan power it goes on from
+    # the running output, also right after a change (else the fan would drop to about 0 %).
+    c.ctl.cfg.feedforward = False
+    c.manual = 45.0
+    c.start("manual")
+    for _ in range(int(40 / 0.05)):
+        tick()
+    c.manual = 50.0
+    c.start("manual")
+    for _ in range(int(1 / 0.05)):
+        tick()
+    u0, v0 = c.output, plant.v
+    c.target = v0
+    c.start("airspeed")
+    tick()
+    assert abs(c.output - u0) < 1.0
+    for _ in range(int(10 / 0.05)):
+        tick()
+        assert plant.v > v0 - 0.5
 
 
 async def test_an_error_in_the_control_loop_stops_the_fan_with_an_alarm(tmp_path, caplog):
