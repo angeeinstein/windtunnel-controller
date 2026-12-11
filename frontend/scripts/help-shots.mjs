@@ -10,7 +10,7 @@
 //
 // Options: --url http://localhost:8861 (the backend), --pin 1234 (the demo's admin PIN).
 // Each shot below has a name (the file img/<name>.webp that articles show), the screen (route),
-// the window size, steps (click, wait for, fill, wait), optionally a part of the page to cut out
+// the window size, steps (click, wait for, fill, select, wait), optionally a part of the page to cut out
 // (crop: a CSS selector; maxHeight: only its top), and steps to run after the picture (after).
 // Pictures are taken in the light theme at 1 pixel per pixel and saved as lossless WebP (by the
 // browser), to keep them small. The demo's own marks (the "Simulated data" chip, "Demo" under
@@ -72,6 +72,59 @@ const SHOTS = [
     crop: '.modal',
     after: [{ click: '.modal button:has-text("Cancel")' }],
   },
+  // group: nodes, channels
+  {
+    name: 'nodes-card',
+    route: 'nodes',
+    size: [1280, 900],
+    steps: [{ waitFor: 'section.panel:has(h2:text-is("Pitot")) .pill:text-is("online")' }],
+    crop: 'section.panel:has(h2:text-is("Pitot"))',
+  },
+  {
+    name: 'nodes-configure',
+    route: 'nodes',
+    admin: true,
+    size: [1280, 1000],
+    steps: [{ click: 'section.panel:has(h2:text-is("Pitot")) button:has-text("Configure")' }, { waitFor: '.modal .compcard' }],
+    crop: '.modal',
+  },
+  {
+    name: 'nodes-add-component',
+    route: 'nodes',
+    admin: true,
+    size: [1280, 1200],
+    steps: [
+      { click: 'section.panel:has(h2:text-is("Pitot")) button:has-text("Configure")' },
+      { waitFor: '.modal .compcard' },
+      { click: '.modal button:has-text("Add component")' },
+      { click: '.addcomp-list button:has-text("Servo")' },
+    ],
+    crop: '.modal:has(h2:text-is("Add a component"))',
+  },
+  {
+    name: 'nodes-servo-motor',
+    route: 'nodes',
+    admin: true,
+    size: [1280, 1900],
+    steps: [
+      { click: 'section.panel:has(h2:text-is("Pitot")) button:has-text("Configure")' },
+      { waitFor: '.modal .compcard' },
+      { click: '.modal button:has-text("Add component")' },
+      { click: '.addcomp-list button:has-text("Servo")' },
+      { click: '.modal:has(h2:text-is("Add a component")) .mf button:has-text("Add")' },
+      { select: ['#comp-servo .compedit select', '25'] },
+      { click: '#comp-servo label:has-text("Use as motor") input' },
+    ],
+    crop: '#comp-servo',
+  },
+  {
+    name: 'channels-formula',
+    route: 'channels',
+    admin: true,
+    size: [1280, 1000],
+    steps: [{ click: 'tr.cs-click:has(.cs-key:text-is("cl"))' }, { waitFor: '.modal .cs-check .pill' }],
+    crop: '.modal',
+  },
 ];
 
 const HIDE_DEMO = `.chip.demo{display:none!important} .brand small{font-size:0!important} .brand small::after{content:"Control console";font-size:12px}`;
@@ -97,6 +150,7 @@ async function step(page, s) {
   if (s.click) await page.locator(s.click).first().click();
   else if (s.waitFor) await page.locator(s.waitFor).first().waitFor({ timeout: s.timeout ?? 15000 });
   else if (s.fill) await page.locator(s.fill[0]).first().fill(s.fill[1]);
+  else if (s.select) await page.locator(s.select[0]).first().selectOption(s.select[1]);
   else if (s.wait) await page.waitForTimeout(s.wait);
 }
 

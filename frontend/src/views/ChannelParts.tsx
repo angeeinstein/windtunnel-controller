@@ -2,6 +2,7 @@
    the live values, the source dropdowns, the appearance section and the lock note. */
 import type { ReactNode } from 'react';
 import type { ChannelMeta } from '../api/models';
+import type { HelpTopic } from '../help/contents';
 import { chanUnit, vunit } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -97,12 +98,14 @@ export function ChannelSelect({ id, value, options, none, disabled, onChange, la
 }
 
 /** The dialog every channel opens: its title, what it outputs, and the footer. */
-export function SetupModal({ title, sub, close, unsaved, footer, children }: {
+export function SetupModal({ title, sub, close, unsaved, footer, help, children }: {
   title: string;
   sub: ReactNode;
   close: Close;
   unsaved: string | null;
   footer: ReactNode;
+  /** The help article about this dialog (the ? beside its title). */
+  help: HelpTopic;
   children: ReactNode;
 }) {
   return (
@@ -117,6 +120,7 @@ export function SetupModal({ title, sub, close, unsaved, footer, children }: {
       unsaved={unsaved}
       className="cs-dlg"
       footer={footer}
+      help={help}
     >
       {children}
     </Modal>

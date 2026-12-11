@@ -48,7 +48,7 @@ export function ChannelsView() {
         <div>
           <div className="ttl">
             <h1>Channels</h1>
-            <HelpButton topic="start/screens#channels" about="the Channels screen" />
+            <HelpButton topic="channels/channels" about="the Channels screen" />
           </div>
           <p>Every value: what the nodes measure, how it is turned into a physical value, and what the tunnel uses. Tap a channel to see and change how it is built.</p>
         </div>

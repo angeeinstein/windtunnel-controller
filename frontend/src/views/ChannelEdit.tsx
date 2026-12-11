@@ -120,6 +120,7 @@ export function ScaledSetup({ close, k, input: preset }: { close: Close; k: stri
   return (
     <SetupModal
       title={title}
+      help="channels/scaled-sensors"
       sub={
         <>
           {isNew ? 'A node channel in a physical unit' : <><span className="mono">{meta?.name ?? k}</span> · a scaled sensor</>}
@@ -257,7 +258,7 @@ export function FormulaSetup({ close, k }: { close: Close; k: string | null }) {
   const [data] = useLoad(() => api.get('/api/formulas'));
   if (!data) {
     return (
-      <SetupModal title={k ? (useLive.getState().channels[k]?.label ?? k) : 'New formula'} sub="" close={close} unsaved={null} footer={<button className="btn" onClick={close}>Close</button>}>
+      <SetupModal title={k ? (useLive.getState().channels[k]?.label ?? k) : 'New formula'} sub="" close={close} unsaved={null} help="channels/formulas" footer={<button className="btn" onClick={close}>Close</button>}>
         <span className="muted">Loading…</span>
       </SetupModal>
     );
@@ -348,6 +349,7 @@ function FormulaForm({ close, k, row, names }: { close: Close; k: string | null;
   return (
     <SetupModal
       title={title}
+      help="channels/formulas"
       sub={isNew ? 'Made from other channels and the model constants' : <><span className="mono">{meta?.name ?? k}</span> · a formula</>}
       close={close}
       unsaved={changed ? (isNew ? 'Discard the new formula?' : `Discard your changes to ${title}?`) : null}

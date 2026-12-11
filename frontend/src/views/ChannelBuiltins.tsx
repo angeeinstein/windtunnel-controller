@@ -71,6 +71,7 @@ export function AirspeedSetup({ close }: { close: Close }) {
   return (
     <SetupModal
       title="Airspeed from a pitot tube"
+      help="channels/channels#airspeed"
       sub={
         <>
           Makes <span className="mono">{channels.airspeed?.name ?? 'airspeed'}</span> and <span className="mono">{channels.q?.name ?? 'q'}</span>
@@ -204,6 +205,7 @@ export function AirDensitySetup({ close }: { close: Close }) {
   return (
     <SetupModal
       title="Air density"
+      help="channels/channels#air-density"
       sub={
         <>
           Makes <span className="mono">{channels.rho?.name ?? 'rho'}</span> and <span className="mono">{channels.tair?.name ?? 'tair'}</span>
@@ -307,6 +309,7 @@ export function BalanceChannels({ close }: { close: Close }) {
   return (
     <SetupModal
       title="Force balance"
+      help="channels/channels#forces"
       sub={
         <>
           Makes{' '}
@@ -489,7 +492,7 @@ export function PlainChannel({ close, k }: { close: Close; k: string }) {
     }, WHY);
   if (!c) {
     return (
-      <SetupModal title={k} sub="" close={close} unsaved={null} footer={<button className="btn" onClick={close}>Close</button>}>
+      <SetupModal title={k} sub="" close={close} unsaved={null} help="channels/channels#names" footer={<button className="btn" onClick={close}>Close</button>}>
         <p style={{ margin: 0 }}>This channel is not there any more.</p>
       </SetupModal>
     );
@@ -498,6 +501,7 @@ export function PlainChannel({ close, k }: { close: Close; k: string }) {
   return (
     <SetupModal
       title={c.label}
+      help="channels/channels#names"
       sub={
         <>
           <span className="mono">{c.name}</span> · {node ? 'from a node, as the sensor sends it' : 'set by the fan controller'}
@@ -548,7 +552,7 @@ const KINDS: [title: string, text: string, open: () => void][] = [
 
 export function NewChannel({ close }: { close: Close }) {
   return (
-    <SetupModal title="New channel" sub="What kind of channel?" close={close} unsaved={null} footer={<button className="btn" onClick={close}>Cancel</button>}>
+    <SetupModal title="New channel" sub="What kind of channel?" close={close} unsaved={null} help="channels/channels#kinds" footer={<button className="btn" onClick={close}>Cancel</button>}>
       <div className="cs-types">
         {KINDS.map(([t, s, open]) => (
           <button

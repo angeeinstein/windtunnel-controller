@@ -100,7 +100,7 @@ node's Δp is near 0 Pa in still air, and each load cell changes when you press 
 
 * **Identify** blinks the node's LED for 10 seconds, to find the board.
 * **Configure** (admin PIN) changes its parts, pins and settings, and saves a configuration
-  as a template for further nodes.
+  as a template for further nodes: see [Configuring a node](help:nodes/configuring).
 * **Restart** restarts it; it is back within about 10 seconds.
 
 ## The tunnel's Wi-Fi {#network}

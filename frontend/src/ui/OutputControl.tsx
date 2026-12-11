@@ -294,7 +294,7 @@ function LightDialog({ initial, close }: { initial: LightInfo; close: () => void
   // as the card showed it until the dialog has loaded the outputs itself
   const l = outputs ? controlsOf(outputs).find((c): c is LightInfo => c.kind === 'light' && c.key === initial.key) : initial;
   return (
-    <Modal title={l ? `${l.component} on ${l.node_name}` : 'Light'} close={close} bodyStyle={{ display: 'grid', gap: 18, justifyItems: 'center' }}>
+    <Modal title={l ? `${l.component} on ${l.node_name}` : 'Light'} close={close} help="nodes/outputs#light" bodyStyle={{ display: 'grid', gap: 18, justifyItems: 'center' }}>
       {l ? <LightBody l={l} /> : <p className="muted">This light is no longer configured.</p>}
     </Modal>
   );

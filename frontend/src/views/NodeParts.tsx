@@ -331,6 +331,7 @@ function AddComponent({ close, drivers, taken, onAdd }: { close: Close; drivers:
   return (
     <Modal
       title="Add a component"
+      help="nodes/drivers"
       close={close}
       footer={
         <>

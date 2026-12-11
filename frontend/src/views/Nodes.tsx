@@ -140,7 +140,7 @@ export function NodesView() {
         <div>
           <div className="ttl">
             <h1>Nodes</h1>
-            <HelpButton topic="nodes/adding-a-node" about="the Nodes screen" />
+            <HelpButton topic="nodes/configuring#card" about="the Nodes screen" />
           </div>
           <p>
             ESP32 sensor and actuator nodes on {info?.network.bench ? 'the Wi-Fi' : 'the tunnel network'}{' '}
@@ -401,6 +401,7 @@ function OtaDialog({ close, ids, info }: { close: Close; ids: string[]; info: No
   return (
     <Modal
       title="Update node firmware"
+      help="nodes/firmware-updates"
       close={close}
       footer={
         <>
@@ -702,7 +703,7 @@ function ConfigDialog({
   return (
     <Modal
       title={`Configure ${n.name}`}
-      help="nodes/adding-a-node#after-adopting"
+      help="nodes/configuring"
       className="nodecfg"
       close={close}
       unsaved={changed ? unsaved : null}

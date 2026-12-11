@@ -54,13 +54,13 @@ Every value the tunnel knows: what the nodes measure, how it is turned into a ph
 (scaled sensors, formulas), and which channel the tunnel uses for the airspeed, the air
 temperature and the forces. **Constants** such as the ambient pressure and the air
 temperature are typed in here. **New channel** adds a scaled sensor or a formula (admin
-PIN).
+PIN). See [Channels](help:channels/channels) and [Formulas](help:channels/formulas).
 
 ## Nodes {#nodes}
 
 The ESP32 boards that measure and switch: each one's state, parts, pins and channels, and
 the controls of its outputs. **Add node** flashes and adopts a new board (admin PIN); see
-[Adding a node](help:nodes/adding-a-node).
+[Adding a node](help:nodes/adding-a-node) and [Configuring a node](help:nodes/configuring).
 
 ## System {#system}
 

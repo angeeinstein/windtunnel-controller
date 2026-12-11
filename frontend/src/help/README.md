@@ -107,8 +107,8 @@ commands in fenced blocks with three backticks; names of columns, files and keys
 
 Screenshots are made by `scripts/help-shots.mjs`, never by hand, so they can be made again
 when a screen changes. Each one is an entry in its `SHOTS` list: the name (the file
-`img/<name>.webp`), the screen, the window size, steps (click, wait for, fill), and the part of
-the page to cut out (a CSS selector). They are taken from the demo, in the light theme, at one
+`img/<name>.webp`), the screen, the window size, steps (click, wait for, fill, select), and
+the part of the page to cut out (a CSS selector). They are taken from the demo, in the light theme, at one
 pixel per pixel, and saved as lossless WebP (about 20 to 110 kB each).
 
 To make them:
