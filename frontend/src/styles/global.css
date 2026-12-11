@@ -272,6 +272,10 @@ body.conn-lost .live-badge{visibility:hidden}
 .modal .mb{padding:18px 20px;overflow:auto;display:flex;flex-direction:column;gap:14px}
 .modal .mf{display:flex;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid var(--line-2);flex-wrap:wrap}
 .modal.wide{width:min(1500px,100%);height:min(900px,100%)}
+/* the plot dialog: the whole screen under the top bar (STOP stays reachable) */
+.modal.plotdlg{width:100%;height:100%;max-height:100%}
+.modal.plotdlg [hidden]{display:none}
+.modal.plotdlg .plot .cv{min-height:140px}
 .modal.small{width:min(440px,100%)}
 /* the node setup dialog: room for its components, and its four buttons in one row */
 .modal.nodecfg{width:min(760px,100%)}
@@ -393,8 +397,8 @@ a{color:var(--accent)}
 .nodemain{display:flex;flex-direction:column;gap:12px;min-width:0}
 @media (max-width:700px){.nodegrid{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:900px){
-  .modal.wide .series-pick{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;flex:none}
-  .modal.wide .series-pick label{flex:none}
+  .modal.wide .series-pick,.modal.plotdlg .series-pick{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;flex:none}
+  .modal.wide .series-pick label,.modal.plotdlg .series-pick label{flex:none}
 }
 .steplist .st.ed{grid-template-columns:28px auto minmax(0,1fr) auto}
 /* sub-pages (App.tsx PARENT): back link above the page, as settings apps do */

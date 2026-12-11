@@ -30,6 +30,8 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
   const channels = useLive((s) => s.channels);
   const order = useLive((s) => s.channelOrder);
   const [sel, setSel] = useState<string[]>(keys);
+  // "Plot only": the channel list, the statistics and the hint are hidden, the chart gets all of it
+  const [focus, setFocus] = useState(false);
   const chart = useRef<TimeChart | null>(null);
   const [, setTick] = useState(0);
 
@@ -110,8 +112,8 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
     <Modal
       title="Plot"
       close={close}
-      wide
-      bodyStyle={{ flex: 1 }}
+      className="plotdlg"
+      bodyStyle={{ flex: 1, minHeight: 0 }}
       footer={
         <>
           <button
@@ -130,8 +132,8 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
         </>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: '1 0 auto' }}>
-        <div className="series-pick">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: focus ? '1 1 0' : '1 0 auto', minHeight: 0 }}>
+        <div className="series-pick" hidden={focus}>
           {groups.map(([, ks]) =>
             ks.map((k) => {
               const ch = channels[k];
@@ -149,10 +151,23 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
             }),
           )}
         </div>
-        <div style={{ flex: 1, display: 'flex' }}>
-          <ChartPanel title="Live data" keys={sel} span={span} range={range} noExpand onView={onView} style={{ flex: 1, boxShadow: 'none' }} />
+        <div style={{ flex: 1, display: 'flex', minHeight: focus ? 0 : 'max(340px, 55vh)' }}>
+          <ChartPanel
+            title="Live data"
+            keys={sel}
+            span={span}
+            range={range}
+            noExpand
+            onView={onView}
+            extra={
+              <button className={`btn sm ${focus ? 'pri' : ''}`} aria-pressed={focus} onClick={() => setFocus((f) => !f)}>
+                <Icon name="expand" /> {focus ? 'Channels and statistics' : 'Plot only'}
+              </button>
+            }
+            style={{ flex: 1, boxShadow: 'none' }}
+          />
         </div>
-        <div className="tw">
+        <div className="tw" hidden={focus}>
           <table className="t">
             <thead>
               <tr>
@@ -192,7 +207,7 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
             </tbody>
           </table>
         </div>
-        <div className="muted" style={{ fontSize: 14 }}>
+        <div className="muted" style={{ fontSize: 14 }} hidden={focus}>
           Drag to move through time · pinch or mouse wheel to zoom · tap for values · double-tap to return to live. Statistics are for every sample in the
           visible time range.
         </div>
