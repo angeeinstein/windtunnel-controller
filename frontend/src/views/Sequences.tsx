@@ -101,7 +101,7 @@ function SeqList() {
         <div>
           <div className="ttl">
             <h1>Sequences</h1>
-            <HelpButton topic="start/screens#sequences" about="the Sequences screen" />
+            <HelpButton topic="sequences/first-sequence" about="the Sequences screen" />
           </div>
           <p>
             Programs that set the airspeed, the model's angle and node outputs, wait for the tunnel to settle and capture results. Build one from blocks or write it as code:

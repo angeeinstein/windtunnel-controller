@@ -339,7 +339,7 @@ export function SeqEditor({ id }: { id: number }) {
               <Icon name="edit" />
             </button>
           </h1>
-          <HelpButton topic="start/screens#sequences" about="the sequence editor" />
+          <HelpButton topic="sequences/first-sequence#editor" about="the sequence editor" />
           <span className="sp" />
           {!res ? null : errs.length ? (
             <button className="pill crit sq-stat" title={plural(errs.length, 'problem')} onClick={() => setTab('check')}>

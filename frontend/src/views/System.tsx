@@ -525,6 +525,7 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
   return (
     <Modal
       title="Tunnel network"
+      help="system/network#change"
       close={close}
       unsaved={changed ? 'Discard the network settings you entered?' : null}
       footer={
@@ -605,6 +606,7 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
   return (
     <Modal
       title="Internet uplink"
+      help="system/network#uplink"
       close={close}
       unsaved={ssid.trim() || psk ? 'Discard the network you typed? It has not been added.' : null}
       footer={
@@ -777,6 +779,7 @@ function TimeDialog({ close }: { close: Close }) {
   return (
     <Modal
       title="Set time by hand"
+      help="system/clock-and-power#set-time"
       close={close}
       form
       footer={

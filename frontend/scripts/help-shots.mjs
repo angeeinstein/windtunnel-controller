@@ -11,7 +11,8 @@
 // Options: --url http://localhost:8861 (the backend), --pin 1234 (the demo's admin PIN).
 // Each shot below has a name (the file img/<name>.webp that articles show), the screen (route),
 // the window size, steps (click, wait for, fill, select, wait), optionally a part of the page to cut out
-// (crop: a CSS selector; maxHeight: only its top), and steps to run after the picture (after).
+// (crop: a CSS selector; maxHeight: only its top), CSS selectors to hide (hide), and steps to run
+// after the picture (after).
 // Pictures are taken in the light theme at 1 pixel per pixel and saved as lossless WebP (by the
 // browser), to keep them small. The demo's own marks (the "Simulated data" chip, "Demo" under
 // the name) are hidden, so the pictures look as on the tunnel. Uses Playwright
@@ -125,6 +126,57 @@ const SHOTS = [
     steps: [{ click: 'tr.cs-click:has(.cs-key:text-is("cl"))' }, { waitFor: '.modal .cs-check .pill' }],
     crop: '.modal',
   },
+  // group: sequences, system, troubleshooting
+  {
+    name: 'seq-editor-blocks',
+    route: 'sequences',
+    admin: true,
+    size: [1280, 820],
+    steps: [{ click: '.sq-seq:has-text("Speed sweep")' }, { waitFor: '.sq-prog .sq-b' }, { waitFor: '.sq-stat:has-text("Ready to run")' }],
+  },
+  {
+    name: 'seq-editor-code',
+    route: 'sequences',
+    admin: true,
+    size: [1280, 820],
+    steps: [
+      { click: '.sq-seq:has-text("Speed sweep")' },
+      { waitFor: '.sq-prog .sq-b' },
+      { click: '.sq-edbar button[role=tab]:has-text("Code")' },
+      { waitFor: '.sq-cols textarea' },
+    ],
+    crop: '.sq-cols > section.panel',
+  },
+  {
+    // runs the demo's speed sweep until four rows are in (about 2 min), then stops it
+    name: 'seq-results',
+    route: 'sequences',
+    size: [1280, 900],
+    steps: [
+      { click: '.sq-seq:has-text("Speed sweep") button:has-text("Run")' },
+      { waitFor: '.sq-runhead' },
+      { waitFor: '.sq-restable tbody tr:nth-child(4)', timeout: 300000 },
+      { click: 'button:has-text("STOP sequence")' },
+      { click: '.sq-runhead button:has-text("Open results")' },
+      { waitFor: '.sq-rescols' },
+      { select: ['.sq-axes label:has-text("Across") select', 'v'] },
+      { select: ['.sq-axes label:has-text("Up") select', 'airspeed'] },
+    ],
+    hide: '.toasts',
+  },
+  {
+    name: 'system-update',
+    route: 'system',
+    size: [1280, 900],
+    hide: 'dd > .mono.muted + .pill.warn', // the demo's "dev mode" mark
+    crop: 'section.panel:has(h2:text-is("Software update"))',
+  },
+  {
+    name: 'system-network',
+    route: 'system',
+    size: [1280, 1400],
+    crop: 'section.panel:has(h2:text-is("Tunnel network"))',
+  },
 ];
 
 const HIDE_DEMO = `.chip.demo{display:none!important} .brand small{font-size:0!important} .brand small::after{content:"Control console";font-size:12px}`;
@@ -182,7 +234,7 @@ try {
       }
       const page = await context.newPage();
       await page.goto(`${base}/#${shot.route}`);
-      await page.addStyleTag({ content: HIDE_DEMO });
+      await page.addStyleTag({ content: HIDE_DEMO + (shot.hide ? `${shot.hide}{display:none!important}` : '') });
       await page.locator('main#view .panel').first().waitFor({ timeout: 15000 });
       await page.waitForTimeout(1500); // live values and plots fill in
       for (const s of shot.steps ?? []) await step(page, s);

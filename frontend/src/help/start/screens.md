@@ -39,7 +39,8 @@ the moment act. The reference values (area, length) are used for the coefficient
 
 Everything is recorded all the time. Here you see the history, select a range by dragging
 across it, save a range as a **run**, open runs in a plot, and **export** them as CSV to a
-USB stick or as a download. See [Exporting data](help:measuring/data-export).
+USB stick or as a download. See [Exporting data](help:measuring/data-export) and
+[Storage](help:system/storage).
 
 ## Sequences {#sequences}
 
@@ -47,6 +48,8 @@ Programs that run measurements by themselves: set the airspeed, the model's angl
 outputs on the nodes, wait until the air is steady, and capture results into a table. A
 sequence is built from blocks (on the touchscreen) or written as code; both are the same
 program. **STOP** ends a running sequence at once.
+See [Your first sequence](help:sequences/first-sequence) and
+[Results tables](help:sequences/results).
 
 ## Channels {#channels}
 
@@ -67,6 +70,9 @@ the controls of its outputs. **Add node** flashes and adopts a new board (admin 
 **Calibration** (the next section), software updates, the tunnel's Wi-Fi and the internet
 uplink, the addresses to open the page on other devices, the display (theme, airspeed unit,
 decimal separator: anyone can change these), the time, and the admin PIN and power.
+See [Updating the software](help:system/updates),
+[The tunnel's Wi-Fi and internet](help:system/network), [The admin PIN](help:system/pin-and-access)
+and [The clock, restarting and switching off](help:system/clock-and-power).
 
 ## Calibration {#calibration}
 
