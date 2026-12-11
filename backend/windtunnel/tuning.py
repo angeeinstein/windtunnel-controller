@@ -497,7 +497,7 @@ def simulate(cfg: ControllerSettings, model: TunnelModel, seq: list[tuple[float,
     u = model.fan_for(v0)
     model.reset(v0, u)
     ctl = AirspeedController(cfg)
-    ctl.reset(v0, u)
+    ctl.reset(v0, u, settled=True)
     out: dict[str, list[float]] = {"t": [], "target": [], "v": [], "fan": []}
     for k in range(int(round(end / dt))):
         t = k * dt

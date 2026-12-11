@@ -173,8 +173,22 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 | `manual` | The operator's fan % | Start in fan-power mode |
 | `airspeed` | The airspeed controller | Start in airspeed mode, or a sequence (which may also use fan power) |
 
+* **Starting airspeed control:** the setpoint starts at the measured airspeed and ramps from there
+  to the target. The integrator holds what the feedforward gets wrong:
+  * with the fan running and the air settled at its power (the output within 1 % for 3 s and the
+    airspeed no longer moving, |dv/dt| < 0.1 m/s²) it is preloaded so that the output goes on from
+    where it was;
+  * otherwise, and always from a stopped fan, it starts at 0 and the output starts from the
+    feedforward: an output of 0 says nothing about the fan (still air, or the air still coasting
+    after a STOP), and right after a change of the fan power the air still follows it, so the
+    output does not tell what holds the airspeed. (A preload there held
+    the fan far too low: after a STOP at 10 m/s and a start 6 s later it took about a minute to get
+    back, instead of about 10 s.)
+  * without feedforward the integrator is the whole output: a running fan always goes on from its
+    output (starting at 0 would drop it to 0 %).
 * Switching mode while running is **bumpless**:
-  * manual → airspeed: the target is set to the current airspeed and the integrator is preloaded.
+  * manual → airspeed: the target is set to the current airspeed and the integrator is preloaded
+    (once the air has settled at the fan power, see above).
   * airspeed → manual: the manual % is set to the current output.
   * A change of the settings while the airspeed is held (Kp, Ki, gain table, structure, model,
     feedforward on/off …): the integrator is preloaded again so that the output goes on from where
@@ -185,7 +199,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 * **Setpoint ramp:** the target is limited to 0…`max_airspeed` (default 30 m/s, D40), and the effective setpoint follows the target at `ramp` m/s per second (default 2).
 * **Control law:** `u = FF(sp) + Kp·e + I`.
   * Kp and Ki come from the **gain table** `[[v, kp, ki], …]` when it has rows: interpolated linearly at the setpoint and held flat beyond its ends (D62); otherwise `kp` and `ki` at all speeds.
-  * With `structure: "smith"` a **Smith predictor** works on the `model` (`{"points": [[v, gain, dead time s, time constant s], …]}`): the model airspeed `vm` follows the fan curve's airspeed for the output with the model's time constant at `vm`, `vmd` is `vm` delayed by the model's dead time (a buffer of the last 10 s), and the PI works on `v − vmd + vm` instead of `v`. A bumpless start starts the model at the measured airspeed. While the airspeed signal is briefly lost (the fan holding its power) the model goes on with the held output.
+  * With `structure: "smith"` a **Smith predictor** works on the `model` (`{"points": [[v, gain, dead time s, time constant s], …]}`): the model airspeed `vm` follows the fan curve's airspeed for the output with the model's time constant at `vm`, `vmd` is `vm` delayed by the model's dead time (a buffer of the last 10 s), and the PI works on `v − vmd + vm` instead of `v`. A start starts the model at the measured airspeed. While the airspeed signal is briefly lost (the fan holding its power) the model goes on with the held output.
   * FF is the static fan map (feedforward, optional). It starts from the legacy table and is **measured on site** by the controller tuning (D19, D62): applying a tuning report is the only way to set it.
   * Anti-windup is conditional integration plus an integrator clamp.
   * Integral separation: within ±`integ_band` (1 m/s) of the setpoint the integral always works. Farther away it waits until the setpoint has stopped ramping and the airspeed has stopped moving (|dv/dt| < 0.1 m/s²), and then adds up the error limited to the band. So it does not wind up while the airspeed catches up with a step, and it still removes the error a feedforward table that does not match the fan leaves. Without feedforward it works everywhere.
@@ -208,6 +222,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 | Fan output above 40 % with the airspeed below 1 m/s for 10 s (a pitot tube off, or the cabinet not on external setpoint) | `airspeed` mode: stop, alarm *no airflow*. `manual` mode: alarm only. |
 | A chosen air temperature sensor gives no fresh, plausible value (the density uses the typed-in `t_air` instead) | Warning only (alarm code `air_temp_typed_in`, never replacing another alarm); it goes when the sensor is back or the source is set to typed in. |
 | The fan output (PWM) is missing or a write fails | Start is refused while it is missing; a failed write while running stops the fan with an alarm. If the pin may still hold a duty that cannot be overwritten, the backend exits, so systemd's `ExecStopPost` (pwm-off) switches it off. |
+| An error in the controller's loop (a bug) | Mode → `stopped`, alarm `controller_error` *"The controller stopped the fan after an internal error: … See the log."*, the traceback in the log. |
 | Controller loop stalls | systemd watchdog → restart → `ExecStopPost` sets 0 |
 | Node actuator without fresh setpoints | Node-side failsafe (node protocol) |
 

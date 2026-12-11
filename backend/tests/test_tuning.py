@@ -178,7 +178,7 @@ def test_the_gain_table_is_interpolated_at_the_setpoint_and_flat_beyond():
     assert gains_at(cfg, 0.0) == (4.0, 1.0) and gains_at(cfg, 30.0) == (2.0, 0.5)
     # the controller uses them: the P part at a held setpoint of 10 m/s with 1 m/s of error
     ctl = AirspeedController(ControllerSettings(feedforward=False, gain_table=[[5.0, 4.0, 0.0], [15.0, 2.0, 0.0]]))
-    ctl.reset(10.0, 0.0)
+    ctl.reset(10.0, 0.0, settled=True)
     assert ctl.step(10.0, 9.0, 0.05, 50.0) == pytest.approx(3.0)
 
 

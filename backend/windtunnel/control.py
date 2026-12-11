@@ -283,11 +283,21 @@ class AirspeedController:
         self.t = 0.0
         self.vm_past: deque[tuple[float, float]] = deque()
 
-    def reset(self, v_now: float, u_now: float) -> None:
-        """Bumpless start: setpoint from the measured airspeed, integrator preloaded to the current output."""
+    def reset(self, v_now: float, u_now: float, settled: bool) -> None:
+        """Start holding the airspeed: the setpoint starts at the measured airspeed and ramps from
+        there to the target. The integrator holds what the feedforward gets wrong. When the fan
+        runs at u_now and the air has settled at that power (`settled`), u_now is what holds this
+        airspeed: the integrator is preloaded so that the output goes on from u_now (bumpless).
+        Otherwise u_now says nothing about it: the fan was stopped while the air still coasts, or
+        the air still follows a change of the fan power. A preload would then hold the output far
+        off (after a stop at 10 m/s: 35 % too low), and the integral separation lets it recover
+        only slowly (a minute and more). So it starts at 0, as from still air: the output starts
+        from the feedforward. Without feedforward the integrator is the whole output: a running
+        fan goes on from u_now, settled or not (it starts from nothing else)."""
         self.sp = max(0.0, v_now)
         ff = feedforward(self.sp, self.cfg.ff_table) if self.cfg.feedforward else 0.0
-        self.integ = max(-60.0, min(60.0, u_now - ff))
+        keep = u_now > 0 and (settled or not self.cfg.feedforward)
+        self.integ = max(-60.0, min(60.0, u_now - ff)) if keep else 0.0
         self.steady_for = self.limit_for = 0.0
         self.v_prev, self.dv = None, 0.0
         self._model_start(v_now)
@@ -421,6 +431,8 @@ OVERSPEED_MS = 3.0  # above max_airspeed by this much ...
 OVERSPEED_S = 3.0  # ... for this long: stop
 LOW_RATIO = 0.6  # with a measured fan curve: the airspeed below this share of what the fan gives ...
 LOW_S = 20.0  # ... for this long (settled): a warning, never a stop
+OUTPUT_HELD_S = 3.0  # the output within OUTPUT_HELD_BAND for this long (longer than the dead time) ...
+OUTPUT_HELD_BAND = 1.0  # % ... and the airspeed no longer moving: the air has settled at that power
 
 
 class ControlService:
@@ -460,6 +472,8 @@ class ControlService:
         self.low_for = 0.0  # how long the airspeed has been far below what the measured fan curve gives
         self.v_prev: float | None = None
         self.dv = 0.0  # filtered rate of change of the airspeed, m/s²
+        self.held_output = 0.0  # the output, while it stays within OUTPUT_HELD_BAND of this ...
+        self.output_held_for = 0.0  # ... for this long, s
         self.hold: str | None = None  # e.g. "Zeroing": the fan must not start while still air is measured
         self.on_stop: list[Any] = []
         self.motors_running: Callable[[], bool] = lambda: False  # a motor above 0 % (Outputs sets it, D64)
@@ -641,7 +655,8 @@ class ControlService:
         self.mode = mode
         self.alarm = None
         if mode == "airspeed":
-            self.ctl.reset(self.airspeed_now() or 0.0, self.output)
+            settled = self.output_held_for >= OUTPUT_HELD_S and abs(self.dv) < SETTLED_DV
+            self.ctl.reset(self.airspeed_now() or 0.0, self.output, settled)
         if prev == "stopped":
             self.started_at = now_us()
         self.db.event("control.mode", {"mode": mode, "from": prev})
@@ -771,6 +786,10 @@ class ControlService:
             self.raise_alarm("operator_lost", "No screen connected: the fan was stopped." if self.mode != "stopped"
                              else "No screen connected: the motors were stopped.")
             self.stop("operator_lost")
+        if abs(self.output - self.held_output) > OUTPUT_HELD_BAND:
+            self.held_output, self.output_held_for = self.output, 0.0
+        else:
+            self.output_held_for += dt
         self.fan.set(self.output)
         if not self.fan.ok and self.mode != "stopped":
             self.raise_alarm("fan_output", "The fan output could not be written: the fan was stopped. See the log.")
@@ -840,6 +859,19 @@ class ControlService:
                              "near 0. Check that the drive cabinet is on external setpoint and that the pitot tubes "
                              "are connected.")
 
+    def tick_failed(self, error: Exception) -> None:
+        """A control tick raised: the fan stops, with an alarm that says so (raised first, so a
+        sequence that ends with the stop gives its message) and the traceback in the log. The stop
+        runs even if the alarm cannot be raised."""
+        log.exception("control tick failed; stopping the fan", exc_info=error)
+        if self.mode != "stopped":
+            try:
+                self.raise_alarm("controller_error", "The controller stopped the fan after an internal error: "
+                                 f"{str(error) or type(error).__name__}. See the log.")
+            except Exception:  # noqa: BLE001 - the fan stops in any case
+                log.exception("could not raise the controller_error alarm")
+        self.stop("error")
+
     async def run(self) -> None:
         self.sd.notify("READY=1")
         last = monotonic()
@@ -850,9 +882,8 @@ class ControlService:
             dt, last = min(0.5, now - last), now
             try:
                 self.tick(dt)
-            except Exception:  # noqa: BLE001 - never leave the fan uncontrolled
-                log.exception("control tick failed; stopping fan")
-                self.stop("error")
+            except Exception as e:  # noqa: BLE001 - never leave the fan uncontrolled
+                self.tick_failed(e)
             n += 1
             if n % 2 == 0:
                 t = now_us()

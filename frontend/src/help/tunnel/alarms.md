@@ -93,6 +93,16 @@ The Pi could not set its fan output (the 0–10 V signal). The fan was stopped.
 **What to do:** ask the person in charge: the backend log says why. After the first
 install, the Pi needs one restart before the output works.
 
+### Controller error {#controller-error}
+
+> *The controller stopped the fan after an internal error: … See the log.*
+
+Something went wrong inside the Pi's airspeed controller (a fault in its program, not in the
+tunnel). It stopped the fan.
+
+**What to do:** you can start again. If it comes back, ask the person in charge and give them
+the time: the backend log at that time says what went wrong.
+
 ## Warnings: the fan keeps running {#warnings}
 
 ### No airflow in fan power mode {#no-airflow-warning}
