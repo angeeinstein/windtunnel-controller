@@ -43,7 +43,9 @@ export function ensureMarks(t0: number, t1: number): void {
     .get('/api/marks', { query: { t0: Math.floor(a * 1e6), t1: Math.ceil(b * 1e6) } })
     .then((r) => {
       add(r.marks as { t: number; text: string; sequence: string | null }[]);
-      loaded = [a, b >= now - 1 ? Infinity : b];
+      // only where the list is complete: with too many marks the older ones were left out, and a
+      // plot zoomed in there loads them then
+      loaded = [Math.max(a, (r as { from: number }).from / 1e6), b >= now - 1 ? Infinity : b];
     })
     .catch(() => undefined)
     .finally(() => {

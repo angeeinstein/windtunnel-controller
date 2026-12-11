@@ -1979,4 +1979,12 @@ def test_marks_of_sequences_are_listed_for_the_plots(client):
     c.db.event("sequence.mark", {"text": "later", "sequence": "Polar", "line": 5, "run_id": 1}, t=9_000_000)
     c.db.event("sequence.capture", {"table": "polar"}, t=2_500_000)
     r = client.get("/api/marks", params={"t0": 1_000_000, "t1": 5_000_000}).json()
-    assert r == {"marks": [{"t": 2_000_000, "text": "smoke on", "sequence": "Polar"}]}
+    assert r == {"marks": [{"t": 2_000_000, "text": "smoke on", "sequence": "Polar"}], "from": 1_000_000}
+    # More than fit in one answer: the newest are returned, and `from` says where the list is complete.
+    from windtunnel.api import MAX_MARKS
+
+    for i in range(MAX_MARKS + 5):
+        c.db.event("sequence.mark", {"text": f"m{i}", "sequence": "S"}, t=10_000_000 + i * 1000)
+    r = client.get("/api/marks", params={"t0": 9_500_000, "t1": 20_000_000}).json()
+    assert len(r["marks"]) == MAX_MARKS and r["marks"][-1]["text"] == f"m{MAX_MARKS + 4}"
+    assert r["from"] == r["marks"][0]["t"] == 10_000_000 + 5 * 1000

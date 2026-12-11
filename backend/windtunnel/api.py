@@ -333,10 +333,13 @@ MAX_MARKS = 500
 @router.get("/marks")
 def marks(t0: Micros, t1: Micros, c: Core = Depends(core)) -> dict:
     """The sequences' marks (`mark "…"` lines, events sequence.mark) in [t0, t1], for the plots:
-    [{t, text, sequence}], the last MAX_MARKS of them."""
-    evs = c.db.events(t0, t1, ["sequence.mark"])[-MAX_MARKS:]
+    [{t, text, sequence}], the last MAX_MARKS of them; `from`: where the list is complete (t0, or
+    the first mark returned when older ones were left out)."""
+    found = c.db.events(t0, t1, ["sequence.mark"])
+    evs = found[-MAX_MARKS:]
     return {"marks": [{"t": e["t"], "text": str(e["data"].get("text", "")), "sequence": e["data"].get("sequence")}
-                      for e in evs]}
+                      for e in evs],
+            "from": evs[0]["t"] if len(found) > MAX_MARKS else t0}
 
 
 @router.get("/stats")
