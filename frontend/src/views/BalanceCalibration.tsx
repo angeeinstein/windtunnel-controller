@@ -179,18 +179,20 @@ const METHOD_WORDS: Record<CalMethod, string> = { matrix: 'full calibration', sc
 type LoadBody = { name: string; plan: number | null; grams: number; dir: LoadDir; point: Point3 };
 const EXPORT_URL = '/api/balance/calibration/export.csv';
 
-/** The calibration session on the Pi, kept current by its event. */
+/** The calibration session on the Pi, kept current by its event, and read again whenever the
+    connection to the Pi opens (events missed while it was down: a capture that ended meanwhile). */
 function useCalView(): [CalView | null, (v: CalView) => void] {
   const [view, setView] = useState<CalView | null>(null);
+  const open = useLive((s) => s.conn === 'open');
+  useEffect(() => onEvent('balance.calibration', (d) => setView(d as unknown as CalView)), []);
   useEffect(() => {
+    if (!open) return;
     let on = true;
     void api.get('/api/balance/calibration').then((v) => on && setView(v), fail);
-    const off = onEvent('balance.calibration', (d) => setView(d as unknown as CalView));
     return () => {
       on = false;
-      off();
     };
-  }, []);
+  }, [open]);
   return [view, setView];
 }
 
