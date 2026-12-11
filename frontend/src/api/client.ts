@@ -53,10 +53,9 @@ interface ResponseMap {
   'get /api/calibrations': M.CalibrationsResponse;
   'post /api/calibrations': { coeffs: number[]; residuals: number[] };
   'get /api/balance/calibration': M.CalView;
-  'post /api/balance/calibration': M.CalView;
+  'post /api/balance/calibration': M.CalView & { warnings: string[] };
   'patch /api/balance/calibration': M.CalView;
   'delete /api/balance/calibration': M.CalView;
-  'put /api/balance/calibration/plan': M.CalView & { warnings: string[] };
   'post /api/balance/calibration/capture': M.CalView;
   'post /api/balance/calibration/cancel': M.CalView;
   'delete /api/balance/calibration/cases/{case_id}': M.CalView;

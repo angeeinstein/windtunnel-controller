@@ -45,6 +45,9 @@ CHAIN_S = 120.0  # a zero older than this before a load: a fresh one is suggeste
 RETURN_SHARE = 0.005  # coming back to zero worse than this share of the known load (in N) is flagged
 RETURN_NOISE = 4.0  # … and worse than this many standard errors of the two zeros' difference
 DRIFT_SDS = 2.0  # a reading moved more than this many sample standard deviations while it was averaged: unsteady
+MIN_MAD = 1.0  # counts: a reading of a quiet or quantized cell (MAD 0) still leaves out a misread
+FEW_SHARE = 0.5  # a reading with fewer samples than this share of the cell's usual count is flagged
+MIN_SAMPLES = 3  # fewer: the reading is refused (the node dropped out)
 STEADY_S = 5.0  # the live steadiness looks at the last 5 s
 SETTLE_S, AVERAGE_S = 10.0, 15.0  # the defaults
 MAX_SETTLE_S, MAX_AVERAGE_S = 120.0, 120.0
@@ -70,8 +73,8 @@ def _median(sorted_vals: list[float]) -> float:
 
 def robust_stats(samples: Iterable[Sample]) -> dict[str, float] | None:
     """A reading from samples: {mean, sd, n, rejected, slope}. Samples farther than ROBUST_K
-    robust standard deviations (1.4826 · MAD) from the median are left out, then the rest are
-    averaged; with a MAD of 0 (the samples barely vary) none is left out. `slope`: counts per
+    robust standard deviations (1.4826 · MAD, the MAD at least MIN_MAD: a quiet cell's misread is
+    still left out) from the median are left out, then the rest are averaged. `slope`: counts per
     second over the kept samples (least squares), for the steadiness. None without valid samples."""
     pts = [(t, float(v)) for t, v, st in samples if v is not None and is_valid(st) and math.isfinite(v)]
     if not pts:
@@ -79,7 +82,8 @@ def robust_stats(samples: Iterable[Sample]) -> dict[str, float] | None:
     vals = sorted(v for _, v in pts)
     med = _median(vals)
     mad = _median(sorted(abs(v - med) for v in vals))
-    kept = pts if mad == 0 else [(t, v) for t, v in pts if abs(v - med) <= ROBUST_K * MAD_SIGMA * mad]
+    limit = ROBUST_K * MAD_SIGMA * max(mad, MIN_MAD)
+    kept = [(t, v) for t, v in pts if abs(v - med) <= limit]
     n = len(kept)
     mean = sum(v for _, v in kept) / n
     sd = math.sqrt(sum((v - mean) ** 2 for _, v in kept) / (n - 1)) if n > 1 else 0.0
@@ -116,12 +120,14 @@ def parse_plan(text: str, offset: list[float]) -> tuple[list[dict[str, Any]], li
     y_mm, z_mm (mm from O, the centre of the platform's top surface, in the balance's axes); other
     columns are ignored. Commas or semicolons (then decimal commas) separate. `offset` (mm) is
     added to every point: where the fixture's own zero is. Returns (items, warnings)."""
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    if not lines:
+    first = next((ln for ln in text.splitlines() if ln.strip()), None)
+    if first is None:
         raise PlanError("The file is empty.")
-    semi = lines[0].count(";") > lines[0].count(",")
-    rows = list(csv.reader(lines, delimiter=";" if semi else ","))
-    head = [h.strip().lower() for h in rows[0]]
+    semi = first.count(";") > first.count(",")
+    # each row with its line in the file; rows of nothing but separators (a spreadsheet's) left out
+    rows = [(n, r) for n, r in enumerate(csv.reader(text.splitlines(), delimiter=";" if semi else ","), start=1)
+            if any(c.strip() for c in r)]
+    head = [h.strip().lower() for h in rows[0][1]]
     need = ("direction", "grams", "x_mm", "y_mm", "z_mm")
     missing = [h for h in need if h not in head]
     if missing:
@@ -129,7 +135,7 @@ def parse_plan(text: str, offset: list[float]) -> tuple[list[dict[str, Any]], li
                         "grams, x_mm, y_mm, z_mm.")
     col = {h: head.index(h) for h in (*need, "name") if h in head}
     items: list[dict[str, Any]] = []
-    for ln, row in enumerate(rows[1:], start=2):
+    for ln, row in rows[1:]:
         if len(items) >= MAX_PLAN:
             raise PlanError(f"At most {MAX_PLAN} load cases.")
 
@@ -160,6 +166,23 @@ def parse_plan(text: str, offset: list[float]) -> tuple[list[dict[str, Any]], li
 
 
 # --------------------------------------------------------------------------- the session
+def _well_formed(d: Any) -> bool:
+    """A stored session of the shape this module writes (a damaged database is set aside)."""
+    try:
+        ok = (isinstance(d, dict) and d["method"] in METHODS and d["standing"] in bal.STANDINGS
+              and all(isinstance(d[k], (int, float)) for k in ("settle_s", "average_s", "next_id", "started"))
+              and isinstance(d["plan"], list) and isinstance(d["setup"], str) and isinstance(d["sensors"], str)
+              and isinstance(d["readings"], list) and len(d["offset"]) == 3 and "saved" in d and "id" in d)
+        for r in d["readings"] if ok else []:
+            ok = ok and r["kind"] in ("zero", "load") and isinstance(r["t0"], int) and isinstance(r["t1"], int) and all(
+                isinstance(st[k], (int, float)) for st in r["cells"].values() for k in ("mean", "sd", "n", "rejected", "slope"))
+            if r["kind"] == "load":
+                ok = ok and r["load"]["dir"] in bal.PULLS and float(r["load"]["grams"]) > 0 and len(r["load"]["point"]) == 3
+        return ok
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return False
+
+
 def _iso(t_us: int | None) -> str:
     return "" if t_us is None else datetime.fromtimestamp(t_us / US).isoformat(timespec="seconds")
 
@@ -185,8 +208,10 @@ class CalibrationSession:
         d = self.db.get_setting(KEY)
         if d is None:
             return None
-        if not isinstance(d, dict) or d.get("method") not in METHODS or not isinstance(d.get("readings"), list):
-            log.error("The stored balance calibration session cannot be read: it was set aside.")
+        if not _well_formed(d):  # a damaged database: kept aside (its readings), not used
+            self.db.set_setting(KEY + "_damaged", d)
+            self.db.set_setting(KEY, None)
+            log.error("The stored balance calibration session cannot be read: it was set aside as setting %s_damaged.", KEY)
             return None
         return d
 
@@ -201,11 +226,14 @@ class CalibrationSession:
         return self.deriver.balance
 
     def _setup_key(self) -> str:
-        return json.dumps(self._setup().to_dict(), sort_keys=True)
+        """What a session's readings depend on: the cells (not their labels, the balance's name, its
+        mounting or the model point, which a session does not use)."""
+        return json.dumps([{k: v for k, v in c.items() if k != "label"} for c in self._setup().to_dict()["cells"]],
+                          sort_keys=True)
 
     def stale(self) -> bool:
-        """The balance was set up again (or its cells' channels changed) since the session started:
-        what was captured belongs to the old cells."""
+        """The balance's cells were set up again (or their channels changed) since the session
+        started: what was captured belongs to the old cells."""
         return self.data is not None and (self.data["setup"] != self._setup_key()
                                            or self.data["sensors"] != self.deriver.sensors("balance"))
 
@@ -214,13 +242,20 @@ class CalibrationSession:
         s = self._setup()
         return bal.plan_quick(s) if method == "scales" else bal.plan(s)
 
-    def start(self, method: str, standing: str, settle_s: float, average_s: float) -> None:
-        """A new session (the one before is dropped)."""
+    def start(self, method: str, standing: str, settle_s: float, average_s: float, replace: bool = False,
+              plan: list[dict[str, Any]] | None = None, offset: list[float] | None = None) -> None:
+        """A new session. One in progress with readings that were not saved is replaced only when
+        asked for (`replace`): its readings are lost."""
         if self.capture:
             raise SessionError("A capture is running. Wait for it, or cancel it.")
+        if self.data is not None and self.data["readings"] and not self.data["saved"] and not replace:
+            n = len(self.cases())
+            raise SessionError(f"A calibration with {n} load case{'' if n == 1 else 's'} is in progress and not saved. "
+                               "Continue it, or say that the new one replaces it.")
         self.data = {"id": uuid.uuid4().hex, "method": method, "standing": standing, "settle_s": settle_s,
-                     "average_s": average_s, "offset": [0.0, 0.0, 0.0], "plan": self.builtin_plan(method),
-                     "plan_source": "builtin", "readings": [], "next_id": 1, "started": now_us(),
+                     "average_s": average_s, "offset": offset or [0.0, 0.0, 0.0],
+                     "plan": plan if plan is not None else self.builtin_plan(method),
+                     "plan_source": "file" if plan is not None else "builtin", "readings": [], "next_id": 1, "started": now_us(),
                      "setup": self._setup_key(), "sensors": self.deriver.sensors("balance"), "saved": None}
         self.error = None
         self._clear_load()
@@ -235,21 +270,12 @@ class CalibrationSession:
     def settings(self, standing: str | None, settle_s: float | None, average_s: float | None) -> None:
         """How the platform stands and the times: the same for every reading, so only before the first."""
         d = self._need()
-        if d["readings"]:
+        if d["readings"] or self.capture:
             raise SessionError("The settings are the same for every reading: they cannot change after the first capture. "
                                "Start a new calibration to change them.")
         for k, v in (("standing", standing), ("settle_s", settle_s), ("average_s", average_s)):
             if v is not None:
                 d[k] = v
-        self._save()
-        self.emit()
-
-    def set_plan(self, items: list[dict[str, Any]] | None, offset: list[float], source: str) -> None:
-        """The load plan: imported items, or (None) the built-in one. Captured cases keep their loads."""
-        d = self._need()
-        d["plan"] = items if items is not None else self.builtin_plan(d["method"])
-        d["plan_source"] = source if items is not None else "builtin"
-        d["offset"] = offset
         self._save()
         self.emit()
 
@@ -270,6 +296,8 @@ class CalibrationSession:
         if self.stale():
             raise SessionError("The balance was set up again since this calibration started: its captures belong to the "
                                "cells before. Start a new calibration.")
+        if d["saved"]:
+            raise SessionError("This calibration is saved. Start a new one to capture more.")
         if len(d["readings"]) >= MAX_READINGS:
             raise SessionError(f"This calibration has {MAX_READINGS} readings, the most it can hold. Fit it, or start a new one.")
         if kind == "load":
@@ -282,6 +310,18 @@ class CalibrationSession:
         self.error = None
         self.capture = {"kind": kind, "phase": "settling", "until": now_us() + int(d["settle_s"] * US), "load": load}
         self._task = asyncio.get_running_loop().create_task(self._run(kind, load))
+        # Cleared when the task is done, also when it was cancelled before it ever ran (its own
+        # try/finally would not run then, and the fan would stay held).
+        self._task.add_done_callback(self._finished)
+        self.emit()
+
+    def _finished(self, task: asyncio.Task) -> None:
+        if task is not self._task:
+            return
+        if self.control.hold == HOLD:
+            self.control.hold = None
+        self.capture = None
+        self._task = None
         self.emit()
 
     async def _run(self, kind: str, load: dict[str, Any] | None) -> None:
@@ -303,9 +343,9 @@ class CalibrationSession:
             cells: dict[str, dict[str, float]] = {}
             for c in self._setup().cells:
                 st = robust_stats(self.store.range(c.channel, t0, t1))
-                if st is None:
-                    raise SessionError(f"No data from the load cell {c.label or c.id}. Check the force-balance node, then "
-                                       "capture again.")
+                if st is None or st["n"] < MIN_SAMPLES:
+                    raise SessionError(f"Too few readings from the load cell {c.label or c.id} ({0 if st is None else st['n']}). "
+                                       "Check the force-balance node, then capture again.")
                 cells[c.id] = st
             rid = d["next_id"]
             d["next_id"] = rid + 1
@@ -318,12 +358,6 @@ class CalibrationSession:
         except Exception:  # noqa: BLE001 - a fault must not leave the capture running forever
             log.exception("balance calibration capture failed")
             self.error = "The capture failed (see the log). Capture again."
-        finally:
-            if self.control.hold == HOLD:
-                self.control.hold = None
-            self.capture = None
-            self._task = None
-            self.emit()
 
     def cancel(self) -> None:
         if self._task is not None:
@@ -358,15 +392,17 @@ class CalibrationSession:
     def mark_saved(self, when: str) -> None:
         d = self._need()
         d["saved"] = when
+        self._clear_load()
         self._save()
         self.emit()
 
     # --- the cases
-    def _flags(self, d: dict, zb: dict, ld: dict, za: dict | None, scales: dict[str, float]) -> list[dict[str, str]]:
+    def _flags(self, d: dict, zb: dict, ld: dict, za: dict | None, scales: dict[str, float],
+               usual: dict[str, float]) -> list[dict[str, str]]:
         setup = self._setup()
         label = {c.id: c.label or c.id for c in setup.cells}
         out: list[dict[str, str]] = []
-        age = (ld["t0"] - zb["t1"]) / US
+        age = (ld["t0"] - zb["t1"]) / US - d["settle_s"]  # from the zero to pressing Capture (as the prompt)
         if age > CHAIN_S:
             out.append({"code": "old_zero", "text": f"The zero before was taken {age / 60:.1f} min before the load."})
         unsteady = sorted({label[c] for r in (zb, ld, za) if r for c, st in r["cells"].items()
@@ -377,6 +413,10 @@ class CalibrationSession:
                        if c in label and st["rejected"] > REJECT_WARN * (st["n"] + st["rejected"])})
         if many:
             out.append({"code": "rejected", "text": f"Many samples left out as outliers: {', '.join(many)}."})
+        few = sorted({label[c] for r in (zb, ld, za) if r for c, st in r["cells"].items()
+                      if c in label and c in usual and st["n"] < FEW_SHARE * usual[c]})
+        if few:
+            out.append({"code": "few", "text": f"Fewer readings than usual (the node dropped out?): {', '.join(few)}."})
         if za is not None:
             load_n = ld["load"]["grams"] / 1000 * G
             worst = None
@@ -401,6 +441,12 @@ class CalibrationSession:
         d = self._need()
         rs = d["readings"]
         scales = {c.id: abs(c.scale()) for c in self._setup().cells}
+        # each cell's usual sample count in a reading: the median over the session
+        counts: dict[str, list[int]] = {}
+        for r in rs:
+            for c, st in r["cells"].items():
+                counts.setdefault(c, []).append(st["n"])
+        usual = {c: _median(sorted(float(x) for x in v)) for c, v in counts.items()}
         out = []
         for i, ld in enumerate(rs):
             if ld["kind"] != "load":
@@ -422,7 +468,7 @@ class CalibrationSession:
                         "times": [zb["t0"], ld["t0"], za["t0"] if za else None],
                         "reading": reading, "return": ret,
                         "return_n": {c: v * scales.get(c, 0.0) for c, v in ret.items()} if ret else None,
-                        "flags": self._flags(d, zb, ld, za, scales)})
+                        "flags": self._flags(d, zb, ld, za, scales, usual)})
         return out
 
     def complete(self) -> list[dict[str, Any]]:
@@ -466,7 +512,8 @@ class CalibrationSession:
         """Every load case: its load, per cell the zero before, the loaded reading, the zero after,
         the case's reading, its spread and samples, the flags, the times and (when a fit could be
         made) how far off each load it reads."""
-        cells = [c.id for c in self._setup().cells]
+        rs = self._need()["readings"]
+        cells = list(rs[0]["cells"]) if rs else [c.id for c in self._setup().cells]  # the cells it was read from
         buf = io.StringIO()
         w = csv.writer(buf, lineterminator="\n")
         head = ["case", "name", "direction", "grams", "x_mm", "y_mm", "z_mm"]

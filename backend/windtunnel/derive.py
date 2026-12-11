@@ -223,8 +223,8 @@ class Deriver:
         """Stores a new active calibration. `fitted`: a new curve or matrix, made with the sensors
         chosen now (D60: another sensor needs a calibration of its own); a zero keeps the sensors
         its curve was made with. A balance calibration is always fitted, with the cells in use;
-        its zero becomes the balance's zero when it was taken standing as the balance is mounted
-        (else the platform's own weight pulls the other way: a tare is asked for)."""
+        a tare is asked for after it (D67: its zeros were taken with the fixture on, and the
+        platform may stand otherwise than mounted), so its zero is kept for the record only."""
         if kind == "balance":
             data = {**data, "made_with": self.balance.channels()}
         elif fitted:
@@ -235,10 +235,7 @@ class Deriver:
         self.db.event("calibration.changed", {"kind": kind})
         self._load_calibrations()
         if kind == "balance":
-            if data["standing"] == self.balance.standing():
-                self.set_balance_zero(data["zero"])  # its zero is taken with this model (a tare)
-            else:
-                self.set_tare_needed(True)
+            self.set_tare_needed(True)
             self._define_forces()
 
     # --- the force balance (D65) -------------------------------------------------------------------

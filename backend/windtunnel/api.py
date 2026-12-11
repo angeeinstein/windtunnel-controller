@@ -827,17 +827,18 @@ class CalStart(Body):
     standing: Literal["up", "down"]  # the platform during the calibration (sets which way a weight pulls)
     settle_s: float = Field(SETTLE_S, ge=0, le=MAX_SETTLE_S)
     average_s: float = Field(AVERAGE_S, ge=1, le=MAX_AVERAGE_S)
+    # a load plan from a CSV file (name, direction, grams, x_mm, y_mm, z_mm) instead of the
+    # preset's, `offset` (mm) added to every point; checked before anything changes
+    csv: str | None = Field(None, max_length=200_000)
+    offset: Point = (0.0, 0.0, 0.0)
+    # a calibration in progress with readings not saved is replaced only when this says so
+    replace: bool = False
 
 
 class CalSettings(Body):
     standing: Literal["up", "down"] | None = None
     settle_s: float | None = Field(None, ge=0, le=MAX_SETTLE_S)
     average_s: float | None = Field(None, ge=1, le=MAX_AVERAGE_S)
-
-
-class CalPlan(Body):
-    csv: str | None = Field(None, max_length=200_000)  # None: the preset's own plan
-    offset: Point = (0.0, 0.0, 0.0)  # mm, added to every point of the file
 
 
 class CalLoad(Body):
@@ -874,14 +875,22 @@ async def get_balance_calibration(c: Core = Depends(core)) -> dict:
 
 @router.post("/balance/calibration", dependencies=ADMIN)
 async def start_balance_calibration(body: CalStart, c: Core = Depends(core)) -> dict:
-    """Starts a new weight calibration (the one before is dropped)."""
+    """Starts a new weight calibration. One in progress with readings that were not saved is
+    replaced only with `replace` (its readings are lost); answers `warnings` about the plan file."""
     if c.deriver.balance_state() == "none":
         raise fail(409, "no_cells", "A cell of the force balance has no channel. Choose one in the balance setup.")
+    plan, warnings = None, []
+    if body.csv is not None:
+        try:
+            plan, warnings = parse_plan(body.csv, list(body.offset))
+        except PlanError as e:
+            raise fail(400, "bad_plan", f"The plan file cannot be used: {e}") from e
     try:
-        c.balcal.start(body.method, body.standing, body.settle_s, body.average_s)
+        c.balcal.start(body.method, body.standing, body.settle_s, body.average_s, body.replace, plan,
+                       list(body.offset) if plan is not None else None)
     except SessionError as e:
         raise _session_error(e) from e
-    return c.balcal.view()
+    return {**c.balcal.view(), "warnings": warnings}
 
 
 @router.patch("/balance/calibration", dependencies=ADMIN)
@@ -891,22 +900,6 @@ async def balance_calibration_settings(body: CalSettings, c: Core = Depends(core
     except SessionError as e:
         raise _session_error(e) from e
     return c.balcal.view()
-
-
-@router.put("/balance/calibration/plan", dependencies=ADMIN)
-async def balance_calibration_plan(body: CalPlan, c: Core = Depends(core)) -> dict:
-    """The load plan: from a CSV file (name, direction, grams, x_mm, y_mm, z_mm), or the preset's."""
-    try:
-        if body.csv is None:
-            c.balcal.set_plan(None, [0.0, 0.0, 0.0], "builtin")
-            return {**c.balcal.view(), "warnings": []}
-        items, warnings = parse_plan(body.csv, list(body.offset))
-        c.balcal.set_plan(items, list(body.offset), "file")
-    except PlanError as e:
-        raise fail(400, "bad_plan", str(e)) from e
-    except SessionError as e:
-        raise _session_error(e) from e
-    return {**c.balcal.view(), "warnings": warnings}
 
 
 @router.post("/balance/calibration/capture", dependencies=ADMIN)
@@ -919,11 +912,15 @@ async def balance_calibration_capture(body: CalCapture, c: Core = Depends(core))
     if c.control.mode != "stopped" or c.control.motors_running():
         raise fail(409, "fan_running", "Stop the fan and the motors first.")
     c.control.hold = CAL_HOLD
+    started = False
     try:
         c.balcal.begin(body.kind, body.load.model_dump() if body.load else None)
+        started = True
     except SessionError as e:
-        c.control.hold = None
         raise _session_error(e) from e
+    finally:
+        if not started and c.control.hold == CAL_HOLD:  # whatever went wrong, the fan is not left held
+            c.control.hold = None
     return c.balcal.view()
 
 
@@ -1017,6 +1014,8 @@ async def balance_calibration_fit(body: CalFit, c: Core = Depends(core)) -> dict
         s = c.balcal
         if data["method"] == "check":
             raise fail(400, "bad_points", "A check is not saved: it only shows how the calibration in use reads the loads.")
+        if s.data and s.data["saved"]:
+            raise fail(409, "calibration", f"This calibration was saved already ({s.data['saved']}).")
         zero = s.last_zero()
         if zero is None:
             raise fail(400, "bad_points", "No zero was captured.")

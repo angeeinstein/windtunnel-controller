@@ -3,7 +3,7 @@
    calibration is a session kept on the Pi: a zero, then each known load (weights and pulls over a
    pulley at points in 3D, from the plan or not) followed by a zero, each reading settled and
    averaged on the Pi; then a least-squares fit and how far off each load it reads. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
 import type { BalanceFit, BalanceInfo, CalCase, CalibrationsResponse, CalMethod, CalView, LoadDir, LoadName, PlanItem, Point3, Steadiness } from '../api/models';
 import { LOAD_DIRS, LOAD_WORDS, loadDirText, loadUnit, NOMINAL_TEXT, pointText, STATE_WORDS, statesText, useBalance } from '../lib/balance';
@@ -178,6 +178,8 @@ const optional = (it: PlanItem) => it.text.startsWith('Optional');
 const METHOD_WORDS: Record<CalMethod, string> = { matrix: 'full calibration', scales: 'quick calibration', check: 'check' };
 type LoadBody = { name: string; plan: number | null; grams: number; dir: LoadDir; point: Point3 };
 const EXPORT_URL = '/api/balance/calibration/export.csv';
+/** The touchscreen at the tunnel opens the UI on the Pi itself: a download or a file picked would be the Pi's. */
+const onTouchscreen = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
 /** The calibration session on the Pi, kept current by its event, and read again whenever the
     connection to the Pi opens (events missed while it was down: a capture that ended meanwhile). */
@@ -259,47 +261,70 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
 
   const capturing = view?.capture ?? null;
   const steadiness = useSteadiness(step === 2);
-  useTicker(!!capturing);
   const running = !!S && !S.saved && !view?.stale; // a calibration that can go on
-  const m: CalMethod = S?.method ?? method ?? 'matrix';
+  // the kind shown: the one being set up (steps 1–2), else the session's
+  const m: CalMethod = (step <= 1 ? method : null) ?? S?.method ?? method ?? 'matrix';
   const plan = S?.plan ?? [];
   const pending = cases.find((c) => c.reading === null) ?? null;
   const complete = cases.filter((c) => c.reading !== null);
-  const canLoad = (view?.readings ?? 0) > 0 && !pending && !capturing;
-  const zeroOld = !!view && view.next === 'zero' && canLoad;
+  const [sending, setSending] = useState(false);
+  const askable = running && !sending && !capturing; // captures can be asked for
+  const canZero = askable;
+  const canLoad = askable && (view?.readings ?? 0) > 0 && !pending;
+  useTicker(!!capturing || (step === 2 && canLoad));
+  // the last zero's age now (the view is sent only when something changes)
+  const zeroAge = view?.zero_age_s == null || view.server_time == null ? null : view.zero_age_s + (serverNow() - view.server_time / 1e6);
+  const zeroOld = canLoad && zeroAge !== null && zeroAge > (view?.chain_s ?? 120);
   const needed = m === 'matrix' ? cells.length + 2 : 1;
-  const allSteady = !!steadiness && cells.every((c) => steadiness[c.id]?.steady);
+  // steady: every cell with data stays put (a cell without data shows — and does not count)
+  const allSteady = !!steadiness && cells.every((c) => !steadiness[c.id] || steadiness[c.id]!.steady);
+  const planOf = (k: CalMethod | null) => (k === 'scales' ? info.plan_quick : info.plan);
+  const planCount = planFile ? planFile.text.split(/\r?\n/).filter((l) => l.replace(/[,;\s]/g, '')).length - 1 : planOf(method).length;
+  // the session gone (discarded here or elsewhere): back to the start
+  if (view && !S && step >= 2) setStep(0);
   const point: Point3 | null = where === 'model' ? (dist === null ? null : [mp[0] + (front ? -dist : dist), mp[1], mp[2]]) : xyz;
 
   const capture = (kind: 'zero' | 'load', load: LoadBody | null = null) =>
-    adminAction(async () => setView(await api.post('/api/balance/calibration/capture', { body: { kind, load } })), WHY);
+    adminAction(async () => {
+      setSending(true);
+      try {
+        setView(await api.post('/api/balance/calibration/capture', { body: { kind, load } }));
+      } finally {
+        setSending(false);
+      }
+    }, WHY);
   const askGrams = (g: number, then: (g: number) => void) =>
     keypad({ title: 'Mass on it', unit: 'g', value: g, min: 0.1, max: 20000, dig: 1, hint: 'The mass you put on (weighed, if you can): it is used as it is entered.', onOk: then });
 
-  const start = () =>
+  // A new calibration (the plan file is checked first: a bad one changes nothing). One in
+  // progress with captured cases is replaced only after saying how many are lost.
+  const doStart = (replace: boolean) =>
     adminAction(async () => {
       setStartErr('');
       setStarting(true);
       try {
-        let v = await api.post('/api/balance/calibration', { body: { method: method!, standing, settle_s: settle, average_s: average } });
-        if (planFile) {
-          try {
-            const r = await api.put('/api/balance/calibration/plan', { body: { csv: planFile.text, offset } });
-            v = r;
-            if (r.warnings.length) toast(r.warnings.join(' '), 'info');
-          } catch (e) {
-            if (e instanceof ApiError && e.code === 'admin_required') throw e;
-            setView(v);
-            setStartErr(`The plan file cannot be used: ${errorMessage(e)}`);
-            return;
-          }
-        }
+        const body = { method: method!, standing, settle_s: settle, average_s: average, replace, ...(planFile && method !== 'check' ? { csv: planFile.text, offset } : {}) };
+        const v = await api.post('/api/balance/calibration', { body });
+        if (v.warnings.length) toast(v.warnings.join(' '), 'info');
         setView(v);
         setStep(2);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'admin_required') throw e;
+        setStartErr(errorMessage(e));
       } finally {
         setStarting(false);
       }
     }, WHY);
+  const start = () =>
+    S && !S.saved && cases.length
+      ? confirmDialog(
+          'Replace the calibration in progress?',
+          `The ${METHOD_WORDS[S.method]} in progress has ${cases.length} load case${cases.length === 1 ? '' : 's'} that were not saved. They are lost.`,
+          'Replace it',
+          () => doStart(true),
+          'danger',
+        )
+      : doStart(true);
 
   const refit = () => {
     setFitErr('');
@@ -337,7 +362,10 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   const discard = () =>
     confirmDialog('Discard this calibration?', `The ${cases.length} load cases captured are lost.`, 'Discard', () =>
       adminAction(async () => setView(await api.delete('/api/balance/calibration')), WHY), 'danger');
-  const readFile = (f: File | undefined) => {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const readFile = (input: HTMLInputElement) => {
+    const f = input.files?.[0];
+    input.value = ''; // the same file picked again (after fixing it) is read again
     if (!f) return;
     void f.text().then((text) => setPlanFile({ name: f.name, text }), fail);
   };
@@ -394,13 +422,14 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   );
   // A capture button: marked while a cell still moves (the capture works all the same; the case is flagged)
   const capLabel = (what: string) => (allSteady || !steadiness ? what : `${what} (still moving)`);
+  const secs = capturing ? fmt(Math.max(0, capturing.until / 1e6 - serverNow()), 0) : '';
+  const phase = capturing ? `${capturing.phase === 'settling' ? 'Settling' : 'Averaging'}… ${secs} s` : '';
   const capCls = (pri: boolean) => `btn ${allSteady || !steadiness ? (pri ? 'pri' : '') : 'warn'}`;
 
-  const left = capturing ? Math.max(0, capturing.until / 1e6 - serverNow()) : 0;
   const status = !view ? null : capturing ? (
     <div className="note bcap">
       <b>
-        {capturing.phase === 'settling' ? 'Settling' : 'Averaging'} the {capturing.kind === 'zero' ? 'zero' : 'load'}… {fmt(left, 0)} s
+        {capturing.phase === 'settling' ? 'Settling' : 'Averaging'} the {capturing.kind === 'zero' ? 'zero' : 'load'}… {secs} s
       </b>
       <span className="muted">{capturing.phase === 'settling' ? 'Waiting for the cells to settle; then they are averaged.' : 'Do not touch the balance.'}</span>
       <button className="btn sm" onClick={() => adminAction(async () => setView(await api.post('/api/balance/calibration/cancel')), WHY)}>
@@ -410,37 +439,47 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   ) : pending ? (
     <div className="note bcap">
       <b>Take the load off ({pending.name ? `${pending.name}, ` : ''}{caseText(pending, mp)}), then capture the zero.</b>
-      <button className={capCls(true)} onClick={() => capture('zero')}>
+      <button className={capCls(true)} disabled={!canZero} onClick={() => capture('zero')}>
         {capLabel('Capture the zero')}
       </button>
     </div>
   ) : (view.readings ?? 0) === 0 ? (
     <div className="note bcap">
       <b>Take every load off the balance (the fixture stays on), then capture the first zero.</b>
-      <button className={capCls(true)} onClick={() => capture('zero')}>
+      <button className={capCls(true)} disabled={!canZero} onClick={() => capture('zero')}>
         {capLabel('Capture the zero')}
       </button>
     </div>
   ) : zeroOld ? (
     <div className="note bcap warn">
-      <b>The last zero is {fmt((view.zero_age_s ?? 0) / 60, 0)} min old: with nothing on, capture a fresh one before the next load.</b>
-      <button className={capCls(true)} onClick={() => capture('zero')}>
+      <b>The last zero is {fmt((zeroAge ?? 0) / 60, 0)} min old: with nothing on, capture a fresh one before the next load.</b>
+      <button className={capCls(true)} disabled={!canZero} onClick={() => capture('zero')}>
         {capLabel('Capture a fresh zero')}
       </button>
     </div>
-  ) : (
+  ) : running ? (
     <div className="note bcap ok">
       <b>Put on the next load, wait until the cells are steady, then press its Capture.</b>
     </div>
-  );
+  ) : null;
+  // the same in a few words in the footer, always in sight (the plan is far down on the kiosk)
+  const short = capturing
+    ? `${capturing.kind === 'zero' ? 'Zero' : 'Load'}: ${phase}`
+    : pending
+      ? 'Take the load off, then capture the zero.'
+      : zeroOld
+        ? 'The last zero is old: capture a fresh one.'
+        : '';
 
-  const canNext = step === 0 ? running || !!method : step === 1 ? !!method : step === 2 ? complete.length >= needed && !capturing : false;
+  const canNext = step === 0 ? running || !!method : step === 1 ? !!method : step === 2 ? complete.length >= needed && !capturing && !S?.saved : false;
   const why =
     step === 0 && !canNext
       ? 'Choose one.'
-      : step === 2 && complete.length < needed
-        ? `Next: ${needed - complete.length} more load case${needed - complete.length === 1 ? '' : 's'}${m === 'matrix' ? ` (at least ${needed} for ${cells.length} cells)` : ''}.`
-        : '';
+      : step === 2 && short
+        ? short
+        : step === 2 && complete.length < needed
+          ? `Next: ${needed - complete.length} more load case${needed - complete.length === 1 ? '' : 's'}${m === 'matrix' ? ` (at least ${needed} for ${cells.length} cells)` : ''}.`
+          : '';
   const goNext = () => {
     if (step === 0) setStep(running && !method ? 2 : 1);
     else if (step === 1) start();
@@ -449,7 +488,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
       setStep(3);
     }
   };
-  const exportLink = cases.length ? (
+  const exportLink = cases.length && !onTouchscreen ? (
     <a className="btn" href={EXPORT_URL} download>
       <Icon name="export" />
       Export CSV
@@ -459,13 +498,22 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   return (
     <Modal
       title={m === 'check' ? 'Check the balance calibration' : 'Calibrate force balance'}
-      help={m === 'matrix' ? 'balance/full-calibration' : 'balance/quick-calibration'}
+      help={m === 'matrix' ? 'balance/full-calibration' : m === 'check' ? 'balance/full-calibration#check-mounted' : 'balance/quick-calibration'}
       close={close}
       wide
       footer={
         <>
           {step > 0 ? (
-            <button className="btn" onClick={() => setStep(step === 2 || step === 1 ? 0 : 2)}>
+            <button
+              className="btn"
+              onClick={() => {
+                if (step === 3) setStep(2);
+                else {
+                  setMethod(null); // back to the start: Next continues the calibration in progress
+                  setStep(0);
+                }
+              }}
+            >
               <Icon name="back" />
               Back
             </button>
@@ -488,7 +536,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
               Done
             </button>
           ) : (
-            <button className="btn pri" disabled={!fit || saving} onClick={save}>
+            <button className="btn pri" disabled={!fit || saving || !!S?.saved} onClick={save}>
               {saving ? 'Saving…' : 'Save calibration'}
             </button>
           )}
@@ -579,9 +627,8 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                   Average <b className="num">{fmt(average, 0)} s</b>
                 </button>
                 <span className="muted">
-                  {fmt(settle + average, 0)} s per reading, two per load case: about{' '}
-                  {fmt(((settle + average) * 2 * Math.max(1, (method === 'scales' ? info.plan_quick : info.plan).length) + 60 * (method === 'scales' ? info.plan_quick : info.plan).length) / 60, 0)} min with
-                  the plan and a minute per load to put it on.
+                  {fmt(settle + average, 0)} s per reading, two per load case
+                  {planCount > 0 ? `: about ${fmt(((settle + average) * 2 + 60) * planCount / 60, 0)} min for ${planCount} cases with a minute per load to put it on` : ''}.
                 </span>
               </div>
             </div>
@@ -590,13 +637,15 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                 <span className="cs-lab">Load plan</span>
                 <div className="seg" role="radiogroup" aria-label="Load plan">
                   <button role="radio" aria-checked={!planFile} className={planFile ? '' : 'on'} onClick={() => setPlanFile(null)}>
-                    The suggested plan ({(method === 'scales' ? info.plan_quick : info.plan).length} cases)
+                    {planOf(method).length ? `The suggested plan (${planOf(method).length} cases)` : 'No plan (enter each load)'}
                   </button>
-                  <label role="radio" aria-checked={!!planFile} className={`btn ${planFile ? 'on' : ''}`}>
-                    {planFile ? `From ${planFile.name}` : 'From a CSV file…'}
-                    <input type="file" accept=".csv,text/csv,text/plain" hidden onChange={(e) => readFile(e.target.files?.[0])} />
-                  </label>
+                  {onTouchscreen ? null : (
+                    <button role="radio" aria-checked={!!planFile} className={planFile ? 'on' : ''} onClick={() => fileInput.current?.click()}>
+                      {planFile ? `From ${planFile.name}` : 'From a CSV file…'}
+                    </button>
+                  )}
                 </div>
+                <input ref={fileInput} type="file" accept=".csv,text/csv,text/plain" hidden onChange={(e) => readFile(e.currentTarget)} />
                 {planFile ? (
                   <>
                     <small className="hint faint">
@@ -623,7 +672,8 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
         {step === 2 && S ? (
           <div className="bwiz">
             <div className="bwiz-main">
-              {view?.stale ? <div className="note crit">The balance was set up again since this calibration started: start a new one.</div> : null}
+              {view?.stale ? <div className="note crit">The balance’s cells were set up again since this calibration started: start a new one.</div> : null}
+              {S.saved ? <div className="note ok">This calibration was saved {S.saved}. To capture more, start a new one.</div> : null}
               {view?.error ? <div className="note crit">{view.error}</div> : null}
               {status}
               {live}
@@ -642,6 +692,9 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                     {plan.map((it, i) => {
                       const done = complete.filter((c) => c.plan === i);
                       const flagged = done.some((c) => c.flags.length);
+                      // this line's load on now: its capture running, or waiting for the zero after it
+                      const busyHere = !!capturing && (capturing.load as { plan?: number } | null)?.plan === i;
+                      const offHere = !capturing && pending?.plan === i;
                       return (
                         <li key={i} className={`${done.length ? 'done' : ''} ${optional(it) ? 'opt' : ''}`}>
                           <span className="bplan-ck">{done.length ? <Icon name="check" /> : it.name || i + 1}</span>
@@ -653,13 +706,23 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                               {flagged ? ' · flagged' : ''}
                             </small>
                           </span>
-                          <button
-                            className={done.length || optional(it) ? 'btn sm' : `${capCls(true)} sm`}
-                            disabled={!canLoad}
-                            onClick={() => askGrams(it.grams, (g) => capture('load', { name: it.name, plan: i, grams: g, dir: it.dir, point: it.point }))}
-                          >
-                            {done.length ? 'Again' : capLabel('Capture')}
-                          </button>
+                          {busyHere ? (
+                            <button className="btn sm" disabled>
+                              {phase}
+                            </button>
+                          ) : offHere ? (
+                            <button className={`${capCls(true)} sm`} disabled={!canZero} title="Take the load off first" onClick={() => capture('zero')}>
+                              {capLabel('Off: capture the zero')}
+                            </button>
+                          ) : (
+                            <button
+                              className={done.length || optional(it) ? 'btn sm' : `${capCls(true)} sm`}
+                              disabled={!canLoad}
+                              onClick={() => askGrams(it.grams, (g) => capture('load', { name: it.name, plan: i, grams: g, dir: it.dir, point: it.point }))}
+                            >
+                              {done.length ? 'Again' : capLabel('Capture')}
+                            </button>
+                          )}
                         </li>
                       );
                     })}
@@ -778,7 +841,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                             </td>
                             <td className="r num">{r === null ? '—' : `${fmt(r, 3)} N`}</td>
                             <td className="r">
-                              <button className="iconbtn" aria-label="Remove this load case" disabled={!!capturing} onClick={() => remove(c, false)}>
+                              <button className="iconbtn" aria-label="Remove this load case" disabled={!running || !!capturing} onClick={() => remove(c, false)}>
                                 <Icon name="x" />
                               </button>
                             </td>
@@ -830,6 +893,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                   {fit.loads.some((l) => fit.load_states[l] === 'nominal') ? ' Those stay at the cells’ rated output (about ±15 %).' : ''}
                 </div>
               )}
+              {pending ? <div className="note warn">One load case is still waiting for its zero after it: it is left out. Go back and capture the zero to include it.</div> : null}
               {fit.notes.length ? (
                 <ul className="note bnotes">
                   {fit.notes.map((n) => (
@@ -895,7 +959,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
               </div>
               <div className="note">
                 Largest differences: {fit.loads.map((l) => `${l} ${fmt(fit.worst[l], digOf(l))} ${loadUnit(l)}`).join(', ')} (1 g of weight is 0.0098 N). One load
-                far off the others: it was probably not where you entered, or the balance was still moving (⚑). Remove it, or go back and capture it again.
+                far off the others: it was probably not where you entered, or the balance was still moving (⚑). Remove it with ×, then capture it again.
               </div>
             </>
           )

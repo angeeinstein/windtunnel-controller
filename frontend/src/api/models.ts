@@ -885,7 +885,7 @@ export interface CellStats {
 }
 
 export interface CaseFlag {
-  code: 'unsteady' | 'return' | 'rejected' | 'old_zero';
+  code: 'unsteady' | 'return' | 'rejected' | 'old_zero' | 'few';
   text: string;
 }
 
@@ -945,6 +945,8 @@ export interface CalView {
   stale?: boolean;
   /** s: an older zero before a load is better taken again */
   chain_s?: number;
+  /** POST's answer only: remarks on the plan file */
+  warnings?: string[];
 }
 
 /** GET /api/balance/calibration/steadiness: per cell over the last 5 s (null: no data). */

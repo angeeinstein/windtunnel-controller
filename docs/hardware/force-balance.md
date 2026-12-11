@@ -241,10 +241,10 @@ and a single case can be removed and captured again.
    capture it again.
 5. **Save.** The calibration keeps the settings and every reading of the session (zeros, loaded
    readings, their spread, samples left out, times); **Export CSV** gives the same per case with
-   the fit's residuals. The last zero becomes the balance's zero when the balance stood as it is
-   mounted. Calibrated the other way round (on the table, for a balance mounted platform down),
-   the platform's own weight pulled the other way: the screens then ask for a tare where it is
-   mounted. A new mounting in the setup asks for one too.
+   the fit's residuals. Then a tare is asked for: the session's zeros were taken with the fixture
+   on, and maybe standing otherwise than mounted (the platform's own weight then pulls the other
+   way). The last zero is kept with the calibration for the record only. A new mounting in the
+   setup asks for a tare too.
 
 **A check after mounting** (*Check with known loads*): the same session with a few known loads
 (the repeats, say), read with the calibration in use; nothing is fitted or changed. It shows

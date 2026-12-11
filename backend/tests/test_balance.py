@@ -307,7 +307,7 @@ def synthetic_session(client, method: str, standing: str, pts: list[dict], zero:
 
     core = client.app.state.core
     r = client.post("/api/balance/calibration", json={"method": method, "standing": standing, "settle_s": 0,
-                                                      "average_s": average_s})
+                                                      "average_s": average_s, "replace": True})
     assert r.status_code == 200, r.text
     ids = [c.id for c in core.deriver.balance.cells]
     t = now_us() - (2 * len(pts) + 1) * 20 * US
@@ -356,16 +356,31 @@ def test_the_full_calibration_through_a_session(client):
     saved = client.get("/api/calibrations").json()
     assert saved["balance_state"] == "calibrated" and saved["balance"]["note"] == "35 known loads, test"
     assert saved["balance"]["method"] == "matrix" and saved["balance"]["made_with"]["c1"] == "balance6.c1.raw"
-    assert saved["balance"]["zero"]["c1"] == 5000.0  # the last zero of the session
+    assert saved["balance"]["zero"]["c1"] == 5000.0  # the last zero of the session, for the record
+    assert core.deriver.tare_needed  # it was taken with the fixture on: the balance is tared again
     stored = core.db.query("SELECT data FROM calibrations WHERE kind='balance' AND active=1")[0]["data"]
     import json
     stored = json.loads(stored)
     assert len(stored["session"]["readings"]) == 71 and stored["points"][0]["reading"]["c1"] == pytest.approx(pts[0]["raw"]["c1"])
     assert client.get("/api/balance/calibration").json()["session"]["saved"]  # it stays, marked saved
+    r = client.post("/api/balance/calibration/fit", json={"save": True})
+    assert r.status_code == 409 and "saved already" in r.json()["error"]["message"]
+    r = client.post("/api/balance/calibration/capture", json={"kind": "zero"})
+    assert r.status_code == 409 and "is saved" in r.json()["error"]["message"] and core.control.hold is None
+    # A new one replaces a saved one without asking; one with readings not saved only when asked.
+    synthetic_session(client, "matrix", "down", pts[:2])
+    r = client.post("/api/balance/calibration", json={"method": "matrix", "standing": "down"})
+    assert r.status_code == 409 and "2 load cases is in progress and not saved" in r.json()["error"]["message"]
+    assert len(client.get("/api/balance/calibration").json()["cases"]) == 2
     # Too few cases: said in words.
     synthetic_session(client, "matrix", "down", pts[:7])
     r = client.post("/api/balance/calibration/fit", json={})
     assert r.status_code == 400 and "at least 8 load cases" in r.json()["error"]["message"]
+    # The model point or the name changed meanwhile: not the cells, the session goes on.
+    six["model_point"] = [0, 0, 150]
+    six["name"] = "Platform"
+    assert client.put("/api/balance", json={"setup": six}).status_code == 200
+    assert client.get("/api/balance/calibration").json()["stale"] is False
     # The balance set up again: the session's captures belong to the cells before.
     core.store.define(Channel("spare.cell.raw", "spare", "counts", kind="node", max_age_ms=5000))
     six["cells"][3]["channel"] = "spare.cell.raw"
@@ -407,6 +422,7 @@ def test_a_zero_before_and_after_each_case_takes_out_the_drift(client):
     define_cells(core, floor.to_dict())
     synthetic_session(client, "scales", "up", [{"raw": {c.id: 0.0 for c in floor.cells}, "grams": 500, "dir": "down",
                                                 "point": [0, 0, 335]}])
+    core.balcal.data["settle_s"] = 15.0
     s = core.balcal
     zb, ld, za = s.data["readings"]
     t = zb["t0"]
@@ -425,11 +441,13 @@ def test_a_zero_before_and_after_each_case_takes_out_the_drift(client):
     za["cells"] = {c.id: cell_stats(1000.0) for c in floor.cells}
     ld["cells"]["drag"] = cell_stats(41000.0, sd=5.0, slope=1.0)  # 15 counts over 15 s, noise 5
     ld["cells"]["lift_front"] = cell_stats(41000.0, n=140, rejected=10)
-    ld["t0"] = zb["t1"] + 200 * US
+    ld["t0"] = zb["t1"] + 215 * US  # Capture pressed 200 s after the zero (then 15 s settling)
+    za["cells"]["drag"] = cell_stats(1000.0, n=40)  # the node dropped out for most of it
     flags = {f["code"]: f["text"] for f in s.cases()[0]["flags"]}
     assert flags["unsteady"] == "Still moving while it was averaged: Drag."
     assert flags["rejected"] == "Many samples left out as outliers: Lift, front."
     assert flags["old_zero"].startswith("The zero before was taken 3.3 min before the load")
+    assert flags["few"] == "Fewer readings than usual (the node dropped out?): Drag."
 
 
 def test_robust_averaging_leaves_out_spikes():
@@ -445,6 +463,9 @@ def test_robust_averaging_leaves_out_spikes():
     # samples that barely vary (a MAD of 0): none left out
     st = robust_stats([(t0 + i * 100_000, 5.0 if i else 6.0, 0) for i in range(50)])
     assert st["rejected"] == 0 and st["n"] == 50
+    # … but a misread is left out all the same (the MAD is taken as at least one count)
+    st = robust_stats([(t0 + i * 100_000, 8_388_607.0 if i == 7 else 100.0, 0) for i in range(100)])
+    assert st["rejected"] == 1 and st["mean"] == 100.0
     # a reading that creeps: its slope (counts per second) shows it
     st = robust_stats([(t0 + i * 100_000, 100.0 + 0.5 * i, 0) for i in range(150)])
     assert st["slope"] == pytest.approx(5.0) and not steady(st, 15.0)
@@ -469,6 +490,11 @@ def test_a_load_plan_from_csv():
         parse_plan("direction,grams,x_mm,y_mm,z_mm\ndown,1,0,0,0\ndown,a lot,0,0,0\n", [0, 0, 0])
     with pytest.raises(PlanError, match="grams must be above 0"):
         parse_plan("direction,grams,x_mm,y_mm,z_mm\ndown,0,0,0,0\n", [0, 0, 0])
+    # a spreadsheet's empty rows (only separators) are left out; lines are counted in the file
+    items, _ = parse_plan("direction;grams;x_mm;y_mm;z_mm\n;;;;\n\ndown;1;0;0;0\n;;;;\n", [0, 0, 0])
+    assert len(items) == 1
+    with pytest.raises(PlanError, match="Line 5: direction"):
+        parse_plan("direction,grams,x_mm,y_mm,z_mm\ndown,1,0,0,0\n\n,,,,\nup,1,0,0,0\n", [0, 0, 0])
 
 
 def feed_now(core, setup: b.Setup, loads: dict | None, seconds: float) -> None:
@@ -538,15 +564,15 @@ def test_a_session_captures_live_readings_and_is_kept(client):
     # A case removed: its zeros stay for the cases around it.
     assert client.delete(f"/api/balance/calibration/cases/{case['id']}").json()["cases"] == []
     assert client.delete("/api/balance/calibration/cases/99").status_code == 409
-    # A plan from a file, with the fixture's offset.
-    r = client.put("/api/balance/calibration/plan", json={"csv": "name,direction,grams,x_mm,y_mm,z_mm\nX,down,200,10,0,5\n",
-                                                          "offset": [0, 0, 330]})
-    assert r.status_code == 200 and r.json()["session"]["plan"][0]["point"] == [10, 0, 335]
-    assert r.json()["session"]["plan_source"] == "file"
-    r = client.put("/api/balance/calibration/plan", json={"csv": "x\n"})
+    # A plan from a file, with the fixture's offset: a file that cannot be read changes nothing.
+    body = {"method": "matrix", "standing": "up", "replace": True}
+    r = client.post("/api/balance/calibration", json={**body, "csv": "x\n"})
     assert r.status_code == 400 and r.json()["error"]["code"] == "bad_plan"
-    r = client.put("/api/balance/calibration/plan", json={})
-    assert r.json()["session"]["plan_source"] == "builtin" and len(r.json()["session"]["plan"]) == 3
+    assert client.get("/api/balance/calibration").json()["session"]["method"] == "scales"
+    r = client.post("/api/balance/calibration", json={**body, "csv": "name,direction,grams,x_mm,y_mm,z_mm\nX,down,200,10,0,5\n",
+                                                      "offset": [0, 0, 330]})
+    assert r.status_code == 200 and r.json()["session"]["plan"][0]["point"] == [10, 0, 335]
+    assert r.json()["session"]["plan_source"] == "file" and r.json()["warnings"] == []
     # Not while the fan runs (still air for every reading).
     core.control.mode = "manual"
     try:
@@ -644,20 +670,19 @@ def test_a_balance_with_more_cells_than_loads_is_calibrated():
     assert max(abs(x) for res in residuals for x in res) < 1e-3
 
 
-def test_a_calibration_standing_otherwise_than_mounted_asks_for_a_tare(client):
-    """Its zero was taken with the platform's weight pulling the other way: not the balance's zero."""
+def test_a_saved_calibration_asks_for_a_tare(client):
+    """Its zeros were taken with the fixture on (and maybe standing otherwise than mounted): the
+    balance's zero stays as it was, and a tare is asked for."""
     core = client.app.state.core
     floor = core.deriver.balance
     define_cells(core, floor.to_dict())
     core.deriver.set_balance_zero({c.id: 100.0 for c in floor.cells})
     _, matrix = core.plant.true_matrix(floor)
-    synthetic_session(client, "matrix", "down", cases(floor, matrix, b.plan(floor), zero=0.0, standing="down"))
-    assert client.post("/api/balance/calibration/fit", json={"save": True}).status_code == 200
-    assert core.deriver.zero_of("balance.drag.raw") == 100.0 and core.deriver.tare_needed
-    core.deriver.set_tare_needed(False)
-    synthetic_session(client, "matrix", "up", cases(floor, matrix, b.plan(floor), zero=0.0))
-    assert client.post("/api/balance/calibration/fit", json={"save": True}).status_code == 200
-    assert core.deriver.zero_of("balance.drag.raw") == 5000.0 and not core.deriver.tare_needed
+    for standing in ("down", "up"):
+        core.deriver.set_tare_needed(False)
+        synthetic_session(client, "matrix", standing, cases(floor, matrix, b.plan(floor), zero=0.0, standing=standing))
+        assert client.post("/api/balance/calibration/fit", json={"save": True}).status_code == 200
+        assert core.deriver.zero_of("balance.drag.raw") == 100.0 and core.deriver.tare_needed
     # Mounted the other way round: tare again.
     d = setup_dict()
     d["mount"] = "inverted"
@@ -809,3 +834,34 @@ def test_quick_calibration_through_the_api_and_a_full_one_after_it(client):
     assert client.post("/api/balance/calibration/fit", json={"save": True}).status_code == 200
     st = client.get("/api/balance").json()
     assert st["state"] == "calibrated" and set(st["load_states"].values()) == {"matrix"}
+
+
+def test_a_capture_cancelled_before_it_ran_releases_the_fan(client):
+    """A cancel (or discard) queued before the capture's task first runs: the hold is released all
+    the same (the task's own clean-up would not run)."""
+    import asyncio
+
+    core = client.app.state.core
+    define_cells(core, core.deriver.balance.to_dict())
+    synthetic_session(client, "scales", "up", [])
+    s = core.balcal
+
+    async def go() -> None:
+        core.control.hold = "Calibrating the balance"
+        s.begin("zero", None)
+        s.cancel()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(go())
+    assert core.control.hold is None and s.capture is None and s._task is None
+
+
+def test_a_damaged_stored_session_is_set_aside(tmp_path):
+    from windtunnel.calsession import KEY, CalibrationSession
+    from windtunnel.db import Database
+
+    db = Database(tmp_path / "db.sqlite")
+    db.set_setting(KEY, {"method": "matrix", "readings": [{"kind": "load"}]})
+    s = CalibrationSession(db, None, None, None, None, lambda *a: None)
+    assert s.data is None and db.get_setting(KEY) is None
+    assert db.get_setting(KEY + "_damaged")["readings"] == [{"kind": "load"}]

@@ -44,7 +44,7 @@ from its setup is kept. A full calibration made later in the tunnel replaces it.
       platform balance on the cross, 250 or 500 mm out on an arm; on the floor balance on the
       model, a distance in front of or behind its rod. Wait until the cells say **steady**.
    3. Tap **Capture**, type the mass you really used in grams, then **Set**.
-   4. Take the weight off and tap **Capture the zero**.
+   4. Take the weight off and tap **Off: capture the zero** on the same line.
 
    A tick marks each captured line. One weight is already enough; more weights show up a
    misplaced one. The lines marked *Optional* are pulls over a pulley (a string tied to the
@@ -56,8 +56,8 @@ from its setup is kept. A full calibration made later in the tunnel replaces it.
    * notes such as *Cell 4 did not move with these loads: it keeps its rated value*;
    * for each captured load, how far off the balance now reads it, in N and N·m.
 6. A load far off the others was probably not where you entered it, or the platform was
-   still moving: remove it with its **×** button, or go **Back** and capture it again. Then tap
-   **Save calibration**.
+   still moving: remove it with its **×** button, then go **Back** and capture it again if you
+   want it in. Then tap **Save calibration**.
 
 ## What you should see {#result}
 
@@ -78,10 +78,9 @@ The differences in the check table should be a few grams' worth: 1 g of weight i
 
 ## After the calibration {#after}
 
-* **Standing as mounted:** if the balance stood during the calibration as it is mounted,
-  the last zero of the calibration becomes the balance's zero. If not (calibrated platform up on the
-  desk, mounted platform down on the ceiling), the platform's own weight now pulls the other
-  way: once it is mounted, **tare** it there. The [Model](app:model) screen asks for it.
+* **Tare it** once it is mounted, the fixture off and the model on: the calibration's zeros
+  were taken with the fixture on (and maybe standing otherwise than mounted). The
+  [Model](app:model) screen asks for it.
 * **Tare again** whenever the model is changed: it weighs differently. A change of the angle
   of attack needs no tare.
 * **In the tunnel:** make the **full calibration** (*Full: measured matrix* in the first

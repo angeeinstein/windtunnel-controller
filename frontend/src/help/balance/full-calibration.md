@@ -43,14 +43,15 @@ page or carry on from another screen, and nothing captured is lost.
    1. With nothing on the balance (the fixture stays), tap **Capture the zero**.
    2. Put the next load of the plan on, exactly as its line says. Wait until the cells say
       **steady**, then tap its **Capture** and confirm the mass you really put on, in grams.
-   3. Take the load off and tap **Capture the zero**. That zero is also the zero before the
-      next load.
+   3. Take the load off and tap **Off: capture the zero** on the same line (or **Capture the
+      zero** in the box at the top). That zero is also the zero before the next load.
 
-   A box at the top always says what to do next, and counts down while a capture runs. Work
-   through the plan the same way; each line gets a tick.
+   The box at the top and the line at the bottom of the window always say what to do next, and
+   count down while a capture runs. Work through the plan the same way; each line gets a tick.
 5. When there are enough load cases, tap **Fit**.
 6. **Result:** look at the table (see [Read the result](#check)). Remove a case that is far off
-   with its **×**, or go **Back** and capture it again. Then tap **Save calibration**.
+   with its **×**, then go **Back** and capture it again if you want it in. Then tap
+   **Save calibration**.
 
 ![The known loads of the 6-component balance: what to do next, the cells with their steadiness, and the plan with Capture buttons](img/balance-plan.webp "The known loads")
 
@@ -74,10 +75,11 @@ the reason:
 
 | Mark | Meaning | What to do |
 |---|---|---|
-| *Still moving while it was averaged* | A cell drifted by more than twice its noise during the averaging. | Usually fine; if the case is far off in the result, capture it again with a longer settling time. |
+| *Still moving while it was averaged* | A cell drifted by more than twice its noise during the averaging. | Usually fine. If the case is far off in the result, remove it and capture it again, waiting longer before pressing Capture. (The settling time is the same for the whole calibration: a longer one needs a new calibration.) |
 | *Did not come back to zero* | After the load, a cell was more than 0.5 % of the load away from its zero before. | Check that the load is fully off and nothing was bumped. Capture the case again. |
 | *Many samples left out as outliers* | More than 2 % of a cell's readings were far off the others. | A loose wire or interference. Check the node; capture again. |
-| *The zero before was taken … min before the load* | No fresh zero before this load. | Capture it again after a fresh zero, if it reads far off. |
+| *The zero before was taken … min before the load* | No fresh zero before this load. | If it reads far off, remove it and capture it again after a fresh zero. |
+| *Fewer readings than usual* | The node dropped out for part of a reading. | Check the node's WiFi; remove the case and capture it again. |
 
 While a cell still moves, the Capture buttons are amber and say *(still moving)*: they work all
 the same.
@@ -102,8 +104,8 @@ For a custom balance there is no plan: enter each load yourself, or [load a plan
 
 ### A plan from a CSV file {#csv}
 
-In **Settings**, choose **From a CSV file…** and pick the file. It needs a first line naming the
-columns:
+In **Settings**, choose **From a CSV file…** and pick the file (on a laptop or phone: the tunnel's
+touchscreen has no files to pick). It needs a first line naming the columns:
 
 | Column | Meaning |
 |---|---|
@@ -115,7 +117,8 @@ columns:
 Other columns are ignored. Commas or semicolons separate the columns (with semicolons, decimal
 commas work too, as a German spreadsheet saves them). If the file's points are measured from
 somewhere else, for example a fixture's own zero, enter that place as the **offset**: it is added
-to every point. A file that cannot be read is refused with the line and what is wrong.
+to every point. A file that cannot be read is refused at **Start** with the line and what is
+wrong, and nothing changes.
 
 ### A load that is not in the plan {#other-load}
 
@@ -155,6 +158,7 @@ The last step shows:
 * A table with one row per load case: how far off the known load the balance reads it with this
   calibration, per measured load, in N and N·m. 1 g of weight is 0.0098 N. A case with a mark
   shows ⚑.
+* A case still waiting for its zero after it is left out, said so above the table.
 * **Typical (root mean square)** per load: how far off a load typically reads, a fair figure for
   the calibration's accuracy.
 * **Largest differences** per load.
@@ -164,23 +168,24 @@ What to look for:
 | In the table | Meaning |
 |---|---|
 | All rows small (a few grams' worth) | Good. Save. |
-| One row far off the others | That load was probably not where you entered it, or the balance was still moving. Remove it with **×** (the fit is computed again), or go **Back** and capture it again. |
+| One row far off the others | That load was probably not where you entered it, or the balance was still moving. Remove it with **×** (the fit is computed again); go **Back** and capture it again if you want it in. **Again** on its plan line alone adds a second case and keeps the far-off one. |
 | The two repeat cases differ from their first capture | The balance does not repeat well: a loose part, or friction in the pulls. |
 | Many rows far off | A wrong mass or place in several loads, or a cell that does not carry the platform properly. Check and capture again. |
 
 ## Export {#export}
 
-**Export CSV** (at the bottom, from the known loads on) saves every load case: its load, per
+**Export CSV** (at the bottom, from the known loads on; not on the tunnel's touchscreen, where the
+file would land on the tunnel computer: use a laptop or phone) saves every load case: its load, per
 cell the zero before, the loaded reading, the zero after, the case's reading, how far it came
 back to zero, its spread and how many readings were used and left out, the times, the marks,
 and how far off the fit reads it. The same readings are kept with the saved calibration.
 
 ## After saving {#after}
 
-* **Standing as mounted:** if the balance stood during the calibration as it is mounted, the
-  last zero becomes the balance's zero. If not (calibrated platform up on a table, mounted
-  platform down on the ceiling), the platform's own weight now pulls the other way: tare it
-  where it is mounted. The [Model](app:model) screen asks for it.
+* **Tare it.** The calibration's zeros were taken with the fixture on, and maybe standing
+  otherwise than mounted (the platform's own weight then pulls the other way). Take the fixture
+  off, mount the model, and tare the balance where it is mounted. The [Model](app:model) screen
+  asks for it.
 * The Calibration screen shows the balance as **calibrated**, with the date, *measured
   matrix*, how many loads, and the largest difference per load. The *nominal* marks on the
   screens go.
@@ -225,12 +230,13 @@ well. Until such a check, the moment is marked *rough*: see
 | *Calibrate* is greyed out | A cell has no channel: set it in **Setup**. |
 | *There is still flow in the tunnel* | Wait until the air is still (below 1.5 m/s). |
 | *Capture the zero first* | A load is captured only after a zero: take the load off, capture the zero. |
+| *A calibration with … load cases is in progress and not saved* | Starting a new one asks first: its cases are lost. **Continue** it instead from the first step. |
 | *No data from the load cell …* | The balance's node is offline or a cell gives no readings. Check it, then capture again. |
 | *The fan or a motor was started during the capture* | Nothing was kept: capture again with the fan stopped. |
 | *Capture at least … load cases in all* | Add load cases until there are two more than cells. |
 | *Nothing in these load cases gives a …* | Add the kind of load the message names (a pull for the drag, for example). |
 | *These load cases cannot tell the … from the other loads* | Add the load the message suggests, at another place. |
 | *Load cell '…' hardly changed with the loads* | Check that the cell is connected and carries the platform. |
-| *The balance was set up again since this calibration started* | A cell's channel or the setup was changed meanwhile: the cases belong to the cells before. Start a new calibration. |
+| *The balance's cells were set up again since this calibration started* | A cell (its channel, direction, place or rated values) was changed meanwhile: the cases belong to the cells before. Start a new calibration. Changing the model point or the balance's name does not matter. |
 | One load reads far off | Remove it, and capture it again with the load exactly on its mark and the platform still. |
 | The forces jump after turning the balance over | Tare it where it is mounted (see [After saving](#after)). |
