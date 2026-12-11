@@ -11,9 +11,9 @@ export interface HelpGroup {
 }
 
 export const GROUPS = [
-  { id: 'start', title: 'Getting started', articles: ['screens'] },
-  { id: 'tunnel', title: 'Running the tunnel', articles: ['stop-and-safety'] },
-  { id: 'measuring', title: 'Measuring', articles: ['data-export'] },
+  { id: 'start', title: 'Getting started', articles: ['what-is-what', 'first-measurement', 'screens'] },
+  { id: 'tunnel', title: 'Running the tunnel', articles: ['fan-control', 'stop-and-safety', 'zero-and-tare', 'alarms'] },
+  { id: 'measuring', title: 'Measuring', articles: ['runs', 'plots', 'data-export', 'usb-stick'] },
   { id: 'balance', title: 'Model and force balance', articles: ['models', 'balance-setup', 'sign-check', 'quick-calibration', 'full-calibration', 'nominal-and-accuracy'] },
   { id: 'sequences', title: 'Sequences', articles: ['first-sequence', 'examples', 'language', 'results'] },
   { id: 'nodes', title: 'Nodes', articles: ['adding-a-node', 'configuring', 'drivers', 'pins', 'outputs', 'firmware-updates'] },

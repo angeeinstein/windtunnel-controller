@@ -111,6 +111,7 @@ function PlotDialog({ close, keys, range, span }: { close: Close; keys: string[]
   return (
     <Modal
       title="Plot"
+      help="measuring/plots#dialog"
       close={close}
       className="plotdlg"
       bodyStyle={{ flex: 1, minHeight: 0 }}

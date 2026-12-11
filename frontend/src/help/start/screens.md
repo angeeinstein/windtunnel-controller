@@ -13,21 +13,26 @@ and where to find things.
   open its screen.
 * **The lock** asks for the **admin PIN**. Changes to the setup (nodes, calibrations,
   software, network) need it; buttons that need it show a small lock. Once unlocked, it
-  stays unlocked for a while; tap the open lock to lock again.
+  stays unlocked for 10 minutes; tap the open lock to lock again. See
+  [The admin PIN](help:start/what-is-what#admin-pin).
 * **STOP** stops the fan from every screen, also while a dialog is open. See
   [STOP and what stops by itself](help:tunnel/stop-and-safety).
 * A red bar under the header says why the fan was stopped, or that the connection to the
-  tunnel computer was lost (the values shown are then the last ones received).
+  tunnel computer was lost (the values shown are then the last ones received). See
+  [Alarms and warnings](help:tunnel/alarms).
 
 ## Tunnel {#tunnel}
 
 Running the tunnel. **Fan control**: choose **Airspeed** (the controller holds the airspeed
 you set) or **Fan power** (a fixed power, without the controller), set the value with the
 slider, the ± buttons or by tapping the number, then **Start** and **Stop fan**. **Now**
-shows the airspeed, how far it is from the target, and whether it is steady.
-**Measurement** starts and ends a **run** (a named time range in the recording) and has
-**Zero airspeed** and **Tare balance** (only with the fan stopped and no flow). The plots
-show the airspeed and the forces live; the cards on the right show every main value.
+shows the airspeed, how far it is from the target, whether it is steady, and the model and
+its angle of attack. See [Running the fan](help:tunnel/fan-control).
+**Measurement** starts and ends a **run** (a named time range in the recording; see
+[Runs](help:measuring/runs)) and has **Zero airspeed** and **Tare balance** (only with the
+fan stopped and no flow; see [Zero and tare](help:tunnel/zero-and-tare)). The
+[plots](help:measuring/plots) show the airspeed and the forces live; the cards on the right
+show every main value.
 
 ## Model {#model}
 
@@ -40,7 +45,8 @@ the moment act. The reference values (area, length) are used for the coefficient
 
 Everything is recorded all the time. Here you see the history, select a range by dragging
 across it, save a range as a **run**, open runs in a plot, and **export** them as CSV to a
-USB stick or as a download. See [Exporting data](help:measuring/data-export) and
+USB stick or as a download. See [Runs](help:measuring/runs),
+[Exporting data](help:measuring/data-export), [USB stick](help:measuring/usb-stick) and
 [Storage](help:system/storage).
 
 ## Sequences {#sequences}

@@ -40,7 +40,7 @@ export function DataView() {
         <div>
           <div className="ttl">
             <h1>Data</h1>
-            <HelpButton topic="start/screens#data" about="the Data screen" />
+            <HelpButton topic="measuring/runs" about="the Data screen" />
           </div>
           <p>Everything is recorded continuously. Runs are named time ranges you can open, compare and export.</p>
         </div>
@@ -355,6 +355,7 @@ function RunDialog({ close, run, isNew, onSaved }: { close: Close; run: Run; isN
   return (
     <Modal
       title={isNew ? 'Save selection as run' : 'Edit run'}
+      help="measuring/runs#edit"
       close={close}
       unsaved={changed ? (isNew ? 'Discard the name and notes you entered? The selection is not saved as a run.' : 'Discard your changes to this run?') : null}
       footer={

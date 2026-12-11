@@ -243,6 +243,71 @@ const SHOTS = [
     steps: [{ click: '.treports button' }, { waitFor: '.modal .treport' }, { wait: 1000 }],
     crop: '.modal',
   },
+  // group: start, tunnel, measuring
+  {
+    // the fan holding 10 m/s (the demo's last target)
+    name: 'tunnel-running',
+    route: 'tunnel',
+    size: [1280, 800],
+    steps: [
+      { wait: 35000 }, // the air comes to rest after an earlier shot ran the fan
+      { click: '.plots .panel.plot >> nth=0 >> button:has-text("30 s")' },
+      { click: '.ctrl .seg button:has-text("Airspeed")' },
+      { click: '.ctrl .btn.go' },
+      { waitFor: '[data-testid=ctl-state]:has-text("Steady")', timeout: 90000 },
+      { wait: 4000 }, // the messages at the bottom go
+      { waitFor: '[data-testid=ctl-state]:has-text("Steady")', timeout: 90000 },
+    ],
+    after: [{ click: '.ctrl button:has-text("Stop fan")' }],
+  },
+  {
+    name: 'plot-dialog',
+    route: 'tunnel',
+    size: [1200, 1400], // tall enough for the statistics under the chart
+    steps: [
+      { wait: 35000 }, // the air comes to rest after an earlier shot ran the fan
+      { click: '.ctrl .seg button:has-text("Airspeed")' },
+      { click: '.ctrl .btn.go' },
+      { waitFor: '[data-testid=ctl-state]:has-text("Steady")', timeout: 90000 },
+      { wait: 5000 },
+      { click: '.plots .panel.plot >> nth=0 >> button[aria-label="Expand"]' },
+      { waitFor: '.modal.plotdlg' },
+      { click: '.modal button:has-text("30 s")' },
+      { wait: 2500 }, // the statistics of older data come from the Pi
+    ],
+    crop: '.modal',
+    after: [{ click: '.modal button:has-text("Close")' }, { click: '.ctrl button:has-text("Stop fan")' }],
+  },
+  {
+    // a run recorded with the fan at 10 m/s, renamed, then the Data screen
+    name: 'data-screen',
+    route: 'tunnel',
+    size: [1280, 900],
+    steps: [
+      { wait: 35000 }, // the air comes to rest after an earlier shot ran the fan
+      { click: '.ctrl .seg button:has-text("Airspeed")' },
+      { click: '.ctrl .btn.go' },
+      { waitFor: '[data-testid=ctl-state]:has-text("Steady")', timeout: 90000 },
+      { click: '.ctrl button:has-text("Start run")' },
+      { wait: 8000 },
+      { click: '.ctrl button:has-text("End run")' },
+      { click: '.ctrl button:has-text("Stop fan")' },
+      { click: 'nav a[href="#data"]' },
+      { waitFor: '.page-h h1:has-text("Data")' },
+      { click: '.t tbody tr >> nth=0 >> button:has-text("Edit")' },
+      { fill: ['#run-name', 'NACA 0012 · 10 m/s · AoA 0°'] },
+      { click: '.modal button:has-text("Save")' },
+      { wait: 4000 }, // the messages at the bottom go
+    ],
+  },
+  {
+    // the demo starts with a simulated stick plugged in (its free space shows once it was written to)
+    name: 'usb-panel',
+    route: 'data',
+    size: [1280, 900],
+    steps: [{ waitFor: 'section.panel:has(h2:text-is("USB stick")) button:has-text("Eject")' }],
+    crop: 'section.panel:has(h2:text-is("USB stick"))',
+  },
 ];
 
 const HIDE_DEMO = `.chip.demo{display:none!important} .brand small{font-size:0!important} .brand small::after{content:"Control console";font-size:12px}`;
