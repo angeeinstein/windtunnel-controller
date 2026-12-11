@@ -20,6 +20,9 @@ let loaded: [number, number][] = [];
     only when a plot zooms in further, where fewer marks are in view. */
 let crowded: [number, number][] = [];
 let busy = false;
+/** The latest range asked for while a request was on its way: asked for when that one ends
+    (a plot that stopped moving does not ask again by itself). */
+let waiting: [number, number] | null = null;
 /** Changes when marks come or go: plots draw again. */
 export let marksVersion = 0;
 
@@ -50,7 +53,11 @@ export function marksIn(t0: number, t1: number): Mark[] {
 /** Loads the marks of [t0, t1] (s) unless they are here already: the range in view and half of
     it on either side, so a little panning needs no new request. */
 export function ensureMarks(t0: number, t1: number): void {
-  if (busy || loaded.some(([a, b]) => t0 >= a && t1 <= b)) return;
+  if (loaded.some(([a, b]) => t0 >= a && t1 <= b)) return;
+  if (busy) {
+    waiting = [t0, t1];
+    return;
+  }
   const span = Math.max(t1 - t0, 1);
   if (crowded.some(([a, b]) => t0 >= a && t1 <= b && b - a <= 3 * span)) return;
   const now = serverNow();
@@ -70,6 +77,9 @@ export function ensureMarks(t0: number, t1: number): void {
     .catch(() => undefined)
     .finally(() => {
       busy = false;
+      const next = waiting;
+      waiting = null;
+      if (next) ensureMarks(next[0], next[1]);
     });
 }
 
