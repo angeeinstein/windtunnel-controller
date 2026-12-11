@@ -21,6 +21,7 @@ std::string name();
 void set_from_command(const link::ReplyTo& re, const cJSON* config);  // config.set (replies)
 void set_from_welcome(const cJSON* config);                  // emits config.applied
 cJSON* get_json();                                           // config.get result
+cJSON* warnings_json();  // the remarks of the config it runs ([] without one), for hello
 void clear();                                                // factory reset
 
 }  // namespace wt::config_service

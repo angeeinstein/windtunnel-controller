@@ -1930,7 +1930,7 @@ def test_the_nodes_remarks_on_its_config_reach_the_nodes_card(tmp_path):
 
     core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
     hub = core.hub
-    did = "wt-000000000led"
+    did = "wt-0000000001ed"  # a node id (hex): the real connection handler checks it
     hub.sessions[did] = SimpleNamespace(device_id=did, hello={"fw": {"version": "1.0.5"}, "hw": {"chip": "esp32"}}, adopted=False, state={},
                                       ws=SimpleNamespace(client=None), ota=None, config_error=None, config_warnings=[],
                                       drops=0, shift_us=0)
@@ -1955,6 +1955,28 @@ def test_the_nodes_remarks_on_its_config_reach_the_nodes_card(tmp_path):
     asyncio.run(hub._dispatch(hub.sessions[did], {"t": "event", "kind": "config.applied",
                                                   "data": {"ok": True, "warnings": []}}))
     assert card()["config_warnings"] == []
+    # After a restart (of the node or the Pi) the node reports the remarks of the config it runs in
+    # its hello, so the card keeps showing them.
+    from starlette.websockets import WebSocketDisconnect
+
+    inbox = [json.dumps({"t": "hello", "device_id": did, "token": hub.token, "fw": {"version": "1.0.11"},
+                         "hw": {"chip": "esp32"}, "catalog_hash": "", "config_hash": "sha256:x",
+                         "config_warnings": [led, "junk"]})]
+    seen: list = []
+
+    async def receive_text():
+        if inbox:
+            return inbox.pop(0)
+        seen.append(card()["config_warnings"])
+        raise WebSocketDisconnect(1000)
+
+    async def nothing(*a, **k):
+        pass
+
+    hub.sessions.pop(did)  # the stand-in session above went offline
+    asyncio.run(hub.handle(SimpleNamespace(accept=nothing, close=nothing, send_text=nothing,
+                                           receive_text=receive_text, client=None)))
+    assert seen == [[led]]
 
 
 def test_the_screens_know_when_the_clock_is_synced_and_not_set_by_hand(tmp_path):
@@ -1988,3 +2010,6 @@ def test_marks_of_sequences_are_listed_for_the_plots(client):
     r = client.get("/api/marks", params={"t0": 9_500_000, "t1": 20_000_000}).json()
     assert len(r["marks"]) == MAX_MARKS and r["marks"][-1]["text"] == f"m{MAX_MARKS + 4}"
     assert r["from"] == r["marks"][0]["t"] == 10_000_000 + 5 * 1000
+    # exactly as many as fit: the list is complete
+    r = client.get("/api/marks", params={"t0": 10_005_000, "t1": 20_000_000}).json()
+    assert len(r["marks"]) == MAX_MARKS and r["from"] == 10_005_000

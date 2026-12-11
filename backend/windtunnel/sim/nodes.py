@@ -84,6 +84,7 @@ class SimNode:
             "fw": {"version": self.fw, "build": "simulated", "idf": "sim", "partition": "ota_0"},
             "hw": {"chip": self.chip, "cores": 2, "rev": 3, "flash_mb": 4, "board": "simulated", "pins": self.pins()},
             "encodings": ["json"], "catalog_hash": CATALOG_HASH, "config_hash": config_hash(self.config),
+            "config_warnings": self.warnings(self.config) if self.config else [],
             "reset_reason": "poweron", "time_synced": True, "simulated": True,
         }))
         welcome = json.loads(await asyncio.wait_for(ws.recv(), 10))

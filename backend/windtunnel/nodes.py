@@ -411,6 +411,8 @@ class NodeHub:
         row = self.node_rows().get(did)
         sess.adopted = row is not None
         sess.running_hash = hello.get("config_hash")
+        # the remarks of the config it runs (a config.applied brings new ones if it gets another)
+        sess.config_warnings = _config_warnings({"warnings": hello.get("config_warnings")})
         for fn in self.on_session:  # before anything is sent to it (a motor never resumes by itself, D64)
             try:
                 fn(did)

@@ -13,8 +13,12 @@ export interface Mark {
 
 const byTime = new Map<number, Mark>(); // by the mark's time in µs: loaded twice, kept once
 let sorted: Mark[] = [];
-/** The range in s whose marks are here (its end Infinity: up to now, new ones come as events). */
-let loaded: [number, number] | null = null;
+/** The ranges in s whose marks are all here, sorted, not overlapping (the last one may end at
+    Infinity: up to now, new ones come as events). */
+let loaded: [number, number][] = [];
+/** Ranges asked for that held more marks than one answer carries (the newest came): asked again
+    only when a plot zooms in further, where fewer marks are in view. */
+let crowded: [number, number][] = [];
 let busy = false;
 /** Changes when marks come or go: plots draw again. */
 export let marksVersion = 0;
@@ -26,26 +30,42 @@ function add(list: { t: number; text: string; sequence: string | null }[]): void
   marksVersion++;
 }
 
+/** Adds [a, b] to the loaded ranges, joining those that touch. */
+function cover(a: number, b: number): void {
+  const all = [...loaded, [a, b] as [number, number]].sort((x, y) => x[0] - y[0]);
+  const out: [number, number][] = [];
+  for (const r of all) {
+    const last = out[out.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else out.push([r[0], r[1]]);
+  }
+  loaded = out;
+}
+
 /** The marks between t0 and t1 (s). */
 export function marksIn(t0: number, t1: number): Mark[] {
   return sorted.filter((m) => m.t >= t0 && m.t <= t1);
 }
 
-/** Loads the marks of [t0, t1] (s) unless they are here already. */
+/** Loads the marks of [t0, t1] (s) unless they are here already: the range in view and half of
+    it on either side, so a little panning needs no new request. */
 export function ensureMarks(t0: number, t1: number): void {
-  if (busy || (loaded && t0 >= loaded[0] && t1 <= loaded[1])) return;
-  // one range: what is loaded and what is asked for (marks are few)
-  const a = Math.max(0, Math.min(t0, loaded?.[0] ?? t0));
+  if (busy || loaded.some(([a, b]) => t0 >= a && t1 <= b)) return;
+  const span = Math.max(t1 - t0, 1);
+  if (crowded.some(([a, b]) => t0 >= a && t1 <= b && b - a <= 3 * span)) return;
   const now = serverNow();
-  const b = Math.min(now, Math.max(t1, loaded && Number.isFinite(loaded[1]) ? loaded[1] : t1));
+  const a = Math.max(0, t0 - span / 2);
+  const b = Math.min(now, t1 + span / 2);
+  if (b <= a) return;
   busy = true;
   api
     .get('/api/marks', { query: { t0: Math.floor(a * 1e6), t1: Math.ceil(b * 1e6) } })
     .then((r) => {
       add(r.marks as { t: number; text: string; sequence: string | null }[]);
-      // only where the list is complete: with too many marks the older ones were left out, and a
-      // plot zoomed in there loads them then
-      loaded = [Math.max(a, (r as { from: number }).from / 1e6), b >= now - 1 ? Infinity : b];
+      // complete only from `from` on: with too many marks the older ones were left out
+      const from = Math.max(a, (r as { from: number }).from / 1e6);
+      if (from > a) crowded = [...crowded.filter(([x, y]) => !(x >= a && y <= b)), [a, b]];
+      cover(from, b >= now - 1 ? Infinity : b);
     })
     .catch(() => undefined)
     .finally(() => {
@@ -54,9 +74,10 @@ export function ensureMarks(t0: number, t1: number): void {
 }
 
 /** A (new) connection to the Pi: marks made while this screen was away came as no event, so
-    the range loaded "up to now" is loaded again when a plot next asks for it. */
+    what was loaded is loaded again when a plot next asks for it. */
 export function marksAfterReconnect(): void {
-  loaded = null;
+  loaded = [];
+  crowded = [];
 }
 
 onEvent('sequence.mark', (d) => {

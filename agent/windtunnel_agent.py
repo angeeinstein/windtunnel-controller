@@ -1435,7 +1435,7 @@ def system_button_cancel(_args):
 
 # Read-only actions the backend polls: not logged when they succeed.
 QUIET = {"ping", "job.status", "job.log", "job.list", "ap.get", "uplink.status", "uplink.list", "usb.list",
-         "serial.list", "update.check", "system.button"}
+         "serial.list", "update.check", "system.button", "time.status"}
 
 
 def respond(raw):

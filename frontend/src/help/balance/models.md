@@ -142,5 +142,5 @@ wrong rod position or chord gives a wrong moment, even with a perfect balance.
 | *Not readable yet* under the coordinates | The file needs a name line and then 8 to 400 lines of two numbers, x from 0 to 1. |
 | The yellow note *A different model is mounted* stays | Tap **Tare balance** in it with the fan stopped and the air still. |
 | *Stop the fan and wait for still air first* | The tare needs the fan stopped. |
-| *There is still flow in the tunnel* | The airspeed is still above 1.5 m/s: wait until the fan has run down and the air is still. |
+| *There is still flow in the tunnel* | The airspeed is still above 1.5 m/s (3 m/s before the airspeed sensor's first zero): wait until the fan has run down and the air is still. |
 | The servo angle is refused | The angle is outside what the servo can reach (its limits are set on its node). |

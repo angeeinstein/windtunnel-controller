@@ -58,6 +58,7 @@ std::string g_canonical;  // "" = no config
 std::string g_hash;
 std::string g_name;
 uint32_t g_batch_ms = 100;
+std::vector<Issue> g_warnings;  // the remarks of the config it runs, reported in hello
 
 struct Outcome {
   Status status;
@@ -112,6 +113,7 @@ Outcome apply(const cJSON* cfg, bool retry) {
     g_hash = out.hash;
     g_name = v.config.name;
     g_batch_ms = v.config.batch_ms;
+    g_warnings = v.warnings;
   }
   out.changed = true;
   ESP_LOGI(TAG, "config applied: %s", out.hash.c_str());
@@ -180,6 +182,7 @@ void boot() {
   g_hash = "sha256:" + sha256_hex(stored);
   g_name = v.config.name;
   g_batch_ms = v.config.batch_ms;
+  g_warnings = v.warnings;
   if (safe)
     ESP_LOGE(TAG, "stored config kept but not applied (safe mode): %s", g_hash.c_str());
   else
@@ -237,6 +240,12 @@ void clear() {
   g_canonical.clear();
   g_hash.clear();
   g_name.clear();
+  g_warnings.clear();
+}
+
+cJSON* warnings_json() {
+  std::lock_guard<std::mutex> l(g_mu);
+  return issues_to_json(g_warnings);
 }
 
 }  // namespace wt::config_service

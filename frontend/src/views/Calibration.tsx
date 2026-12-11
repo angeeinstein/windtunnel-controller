@@ -340,7 +340,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
               Fan {u} %
             </button>
           ))}
-          <button className="btn sm" onClick={() => fanAt(0)}>
+          <button className="btn sm" onClick={() => runFan(0)}>
             Stop
           </button>
           <span className="muted num" style={{ fontSize: 14 }}>
@@ -544,7 +544,8 @@ function useWizardFan(): (u: number) => void {
     [],
   );
   return (u: number) => {
-    if (u > 0) started.current = true;
+    // stopped by hand: closing it afterwards must not stop a fan someone else started since
+    started.current = u > 0;
     fanAt(u);
   };
 }
@@ -624,7 +625,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
               Fan {u} %
             </button>
           ))}
-          <button className="btn sm" onClick={() => fanAt(0)}>
+          <button className="btn sm" onClick={() => runFan(0)}>
             Stop
           </button>
           <span className="muted num" style={{ fontSize: 14 }}>

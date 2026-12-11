@@ -105,12 +105,13 @@ void add_identity(cJSON* o) {
   // the config check uses: core/board.cpp).
   cJSON* pins = cJSON_Parse(board::pin_map_json(chip()).c_str());
   // The status LED's pin is this build's (Kconfig), not a rule of the chip: a remark of its own.
-  if (int led = status::led_gpio(); led >= 0) {
+  cJSON* notes = cJSON_GetObjectItemCaseSensitive(pins, "notes");  // null-safe
+  if (int led = status::led_gpio(); led >= 0 && cJSON_IsArray(notes)) {
     cJSON* note = cJSON_CreateObject();
     cJSON* gpios = cJSON_AddArrayToObject(note, "pins");
     cJSON_AddItemToArray(gpios, cJSON_CreateNumber(led));
     cJSON_AddStringToObject(note, "text", "is the status LED; the LED is disabled while this config runs");
-    cJSON_AddItemToArray(cJSON_GetObjectItemCaseSensitive(pins, "notes"), note);
+    cJSON_AddItemToArray(notes, note);
   }
   cJSON_AddItemToObject(hw, "pins", pins);
   cJSON_AddStringToObject(o, "reset_reason", reset_reason());

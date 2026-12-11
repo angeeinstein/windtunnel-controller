@@ -80,6 +80,7 @@ need it. Unknown `t` or `op` values are answered with
   "encodings": ["json", "cbor"],
   "catalog_hash": "sha256:…",
   "config_hash": "sha256:…",
+  "config_warnings": [],
   "reset_reason": "poweron",
   "time_synced": true
 }
@@ -100,6 +101,7 @@ need it. Unknown `t` or `op` values are answered with
 }
 ```
 
+* `config_warnings` (firmware 1.0.11 on) are the remarks of the config the node runs, as in the `config.set` result: the node's card shows them again after the node or the Pi restarts.
 * `config` is included only when the node's `config_hash` differs from the server's stored config. The node then validates, stores and applies it, and emits `config.applied` (or an error). A node in [safe mode](#safe-mode) reports the hash of the config it has stored but not applied.
 * If `need_catalog` is true, the node follows with an `event` of kind `catalog`, which contains its driver catalogue. The server caches catalogues by `catalog_hash`.
 * A freshly installed OTA image is **confirmed** once it has kept its session for 45 s after `welcome` (see [OTA](#ota-update)).
