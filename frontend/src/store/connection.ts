@@ -1,5 +1,6 @@
 /* UI WebSocket: connect, reconnect with backoff, dispatch messages into the store and the
    series buffers, keep the plot subscriptions. */
+import { marksAfterReconnect } from '../chart/marks';
 import { api } from '../api/client';
 import { refreshBalance, refreshBalanceSoon, setBalance } from '../lib/balance';
 import type { BalanceInfo, Job } from '../api/models';
@@ -128,8 +129,10 @@ class Connection {
         this.version = version;
         setChannels(msg.channels);
         setConn('open');
-        // A (new) connection: outputs may have changed while this screen was away from it.
+        // A (new) connection: outputs may have changed while this screen was away from it, and
+        // sequence marks made meanwhile came as no event.
         setLive((s) => ({ outputsVersion: s.outputsVersion + 1 }));
+        marksAfterReconnect();
         setLive({
           ready: true,
           clockOffset: msg.server_time / 1000 - Date.now(),

@@ -51,6 +51,12 @@ export function ensureMarks(t0: number, t1: number): void {
     });
 }
 
+/** A (new) connection to the Pi: marks made while this screen was away came as no event, so
+    the range loaded "up to now" is loaded again when a plot next asks for it. */
+export function marksAfterReconnect(): void {
+  loaded = null;
+}
+
 onEvent('sequence.mark', (d) => {
   if (typeof d.t === 'number' && typeof d.text === 'string') add([{ t: d.t, text: d.text, sequence: typeof d.sequence === 'string' ? d.sequence : null }]);
 });
