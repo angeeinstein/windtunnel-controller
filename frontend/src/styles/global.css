@@ -1063,6 +1063,11 @@ table.t th.nc{text-transform:none;letter-spacing:0}
 .bplan-t small{display:block;color:var(--muted);font-size:13px}
 .bnotes{margin:0;padding-left:32px;display:flex;flex-direction:column;gap:4px}
 .bload-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+/* the calibration session (D67): what to do next, a capture's countdown, a case's flags */
+.bcap{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.bcap>b,.bcap>span:first-child{flex:1 1 260px}
+.bflag{display:block;color:var(--muted);margin-top:2px}
+.btn.warn{background:var(--warn-soft);border-color:var(--warn);color:var(--fg)}
 @media (max-width:1100px){
   .bset,.bwiz{grid-template-columns:minmax(0,1fr)}
   .bset-stick,.bwiz-draw{position:static}

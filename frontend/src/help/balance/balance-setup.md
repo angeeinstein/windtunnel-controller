@@ -21,7 +21,8 @@ changes until you tap **Save**.
 ## The axes {#axes}
 
 All places are in millimetres from the balance's origin **O** (for the platform balance the
-centre of the platform's underside, for the floor balance under the rod):
+centre of the platform's top surface, where the fixture or the model is attached; for the floor
+balance under the rod):
 
 * **x** along the flow, downstream;
 * **y** across the flow;

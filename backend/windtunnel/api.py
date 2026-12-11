@@ -13,6 +13,7 @@ import shutil
 import socket
 import time
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -22,8 +23,22 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import sequence_lang as seq_lang
-from .balance import MAX_MM, BalanceCalibration, BalanceError, Converter, fit_scales
+from .balance import MAX_MM, BalanceCalibration, BalanceError, Converter, fit_scales, known_load
 from .balance import fit as fit_balance
+from .calsession import (
+    AVERAGE_S,
+    MAX_AVERAGE_S,
+    MAX_GRAMS,
+    MAX_PLAN,
+    MAX_SETTLE_S,
+    SETTLE_S,
+    STEADY_S,
+    PlanError,
+    SessionError,
+    parse_plan,
+    robust_stats,
+)
+from .calsession import HOLD as CAL_HOLD
 from .channels import stats_of
 from .clock import US, now_us
 from .config import AP_ADDRESS
@@ -744,15 +759,16 @@ async def zero_airspeed(c: Core = Depends(core)) -> dict:
 
 
 def _cell_means(c: Core, seconds: float) -> dict[str, dict[str, float]]:
-    """Mean, standard deviation and count of each load cell (by its id) over the last `seconds`."""
+    """Each load cell's reading (by its id) over the last `seconds`: robust (D67), outliers left out."""
     if c.deriver.balance_state() == "none":
         raise fail(409, "no_cells", "A cell of the force balance has no channel. Choose one in the balance setup.")
     out: dict[str, dict[str, float]] = {}
+    t1 = now_us()
     for cell in c.deriver.balance.cells:
-        st = c.store.stats(cell.channel, seconds)  # type: ignore[arg-type]
-        if not st.n:
+        st = robust_stats(c.store.range(cell.channel, t1 - int(seconds * US), t1))  # type: ignore[arg-type]
+        if st is None:
             raise fail(409, "no_data", f"No data from the load cell {cell.label or cell.id}. Check the force-balance node.")
-        out[cell.id] = {"mean": st.mean, "sd": st.sd, "n": st.n}
+        out[cell.id] = st
     return out
 
 
@@ -778,55 +794,21 @@ async def tare_balance(c: Core = Depends(core)) -> dict:
 
 Mm = Annotated[float, Field(ge=-MAX_MM, le=MAX_MM)]
 Point = tuple[Mm, Mm, Mm]  # mm, balance frame
-Counts = Annotated[float, Field(ge=-1e9, le=1e9)]  # an HX711 reads ±2²³
-
-
-class TestLoad(Body):
-    """A known load on the balance during a capture (D65): a weight ("down") or a pull over a
-    pulley along ±x or ±y, `grams`, acting at `point`. `standing`: how the platform stands (null:
-    as mounted)."""
-    grams: float = Field(gt=0, le=20000)
-    dir: Literal["+x", "-x", "+y", "-y", "down"]
-    point: Point
-    standing: Literal["up", "down"] | None = None
 
 
 class CaptureBody(Body):
-    kind: Literal["airspeed", "balance"]
     seconds: float = Field(5.0, ge=1, le=30)
-    load: TestLoad | None = None  # balance: what is on it (null: nothing), so the demo can simulate it
 
 
 @router.post("/calibration/capture", dependencies=ADMIN)
 async def capture(body: CaptureBody, c: Core = Depends(core)) -> dict:
-    if body.kind == "airspeed":
-        await asyncio.sleep(body.seconds)
-        mean, sd, n = _pitot_stats(c, body.seconds)
-        if not n:
-            raise fail(409, "no_data", "No data from the sensor")
-        return {"mean": mean, "sd": sd, "n": n, "sensors": c.deriver.sensors("airspeed")}
-    # The balance in still air: the fan is held off while the cells are averaged.
-    what = "Calibrating the balance"
-    _require_still(c)
-    if c.deriver.balance_state() == "none":
-        raise fail(409, "no_cells", "A cell of the force balance has no channel. Choose one in the balance setup.")
-    c.control.hold = what
-    try:
-        if c.plant is not None and body.load is not None:  # demo: the simulated balance carries the load described
-            ld = body.load
-            c.plant.test_load = (ld.grams, ld.dir, list(ld.point), ld.standing or c.deriver.balance.standing())
-            await asyncio.sleep(0.5)
-        await asyncio.sleep(body.seconds)
-        if c.control.mode != "stopped" or c.control.motors_running():
-            raise fail(409, "fan_running", "The fan or a motor was started during the measurement. Capture again.")
-        cells = _cell_means(c, body.seconds)
-    finally:
-        if c.control.hold == what:  # only its own hold
-            c.control.hold = None
-        if c.plant is not None:
-            c.plant.test_load = None
-    return {"raw": {k: m["mean"] for k, m in cells.items()}, "sd": {k: m["sd"] for k, m in cells.items()},
-            "n": min(int(m["n"]) for m in cells.values()), "sensors": c.deriver.sensors("balance")}
+    """The pitot pressure averaged over `seconds`, for the airspeed calibration (the balance's
+    captures belong to its calibration session, /balance/calibration)."""
+    await asyncio.sleep(body.seconds)
+    mean, sd, n = _pitot_stats(c, body.seconds)
+    if not n:
+        raise fail(409, "no_data", "No data from the sensor")
+    return {"mean": mean, "sd": sd, "n": n, "sensors": c.deriver.sensors("airspeed")}
 
 
 def _same_sensors(c: Core, kind: str, sensors: str) -> None:
@@ -836,63 +818,235 @@ def _same_sensors(c: Core, kind: str, sensors: str) -> None:
                    "Start the calibration again.")
 
 
-class BalancePoint(Body):
-    """A load case: the cells' readings (by cell id) under a known load."""
-    raw: dict[str, Counts]
-    grams: float = Field(gt=0, le=20000)
+# ---------------------------------------------------------------- the balance's weight calibration (D67)
+class CalStart(Body):
+    # matrix: the full calibration (every load, from enough cases to part them); scales: the quick
+    # one (the geometry kept, each cell's scale measured); check: known loads read with the
+    # calibration in use, nothing fitted (e.g. after mounting the balance elsewhere)
+    method: Literal["matrix", "scales", "check"]
+    standing: Literal["up", "down"]  # the platform during the calibration (sets which way a weight pulls)
+    settle_s: float = Field(SETTLE_S, ge=0, le=MAX_SETTLE_S)
+    average_s: float = Field(AVERAGE_S, ge=1, le=MAX_AVERAGE_S)
+
+
+class CalSettings(Body):
+    standing: Literal["up", "down"] | None = None
+    settle_s: float | None = Field(None, ge=0, le=MAX_SETTLE_S)
+    average_s: float | None = Field(None, ge=1, le=MAX_AVERAGE_S)
+
+
+class CalPlan(Body):
+    csv: str | None = Field(None, max_length=200_000)  # None: the preset's own plan
+    offset: Point = (0.0, 0.0, 0.0)  # mm, added to every point of the file
+
+
+class CalLoad(Body):
+    """A known load on the balance: a weight ("down") or a pull over a pulley along ±x or ±y, of
+    `grams`, acting at `point`."""
+    name: str = Field("", max_length=40)
+    plan: int | None = Field(None, ge=0, le=MAX_PLAN)  # its place in the plan, when it is one of it
+    grams: float = Field(gt=0, le=MAX_GRAMS)
     dir: Literal["+x", "-x", "+y", "-y", "down"]
     point: Point
 
 
-class BalanceCalibrationBody(Body):
-    # matrix: the full calibration (every load, from enough cases to part them); scales: the quick
-    # one (the geometry kept, each cell's scale measured, e.g. with weights only)
-    method: Literal["matrix", "scales"] = "matrix"
-    zero: dict[str, Counts]  # by cell id, nothing on the balance
-    standing: Literal["up", "down"]  # the platform during the calibration (sets which way a weight pulls)
-    points: list[BalancePoint] = Field(min_length=1, max_length=100)
-    note: str = Field("", max_length=500)
+class CalCapture(Body):
+    kind: Literal["zero", "load"]
+    load: CalLoad | None = None
+
+
+class CalFit(Body):
     save: bool = False  # False: only fit, to show the result before it is saved
-    sensors: str = Field(min_length=1, max_length=4000)  # as the first capture reported them
+    note: str = Field("", max_length=500)
 
 
-@router.post("/calibrations/balance", dependencies=ADMIN)
-async def save_balance_calibration(body: BalanceCalibrationBody, c: Core = Depends(core)) -> dict:
-    """Fits the balance's calibration to the load cases (D65): its matrix, or (method scales) the
-    cells' scales with the geometry kept; save: true stores it."""
-    _same_sensors(c, "balance", body.sensors)
+def _session_error(e: SessionError) -> HTTPException:
+    return fail(409, "calibration", str(e))
+
+
+# All of them run on the event loop: the session and its capture task live there.
+@router.get("/balance/calibration")
+async def get_balance_calibration(c: Core = Depends(core)) -> dict:
+    """The weight calibration in progress (kept on the Pi): its settings, plan, load cases with
+    their flags, what to capture next and the capture running; {session: null} without one."""
+    return c.balcal.view()
+
+
+@router.post("/balance/calibration", dependencies=ADMIN)
+async def start_balance_calibration(body: CalStart, c: Core = Depends(core)) -> dict:
+    """Starts a new weight calibration (the one before is dropped)."""
+    if c.deriver.balance_state() == "none":
+        raise fail(409, "no_cells", "A cell of the force balance has no channel. Choose one in the balance setup.")
+    try:
+        c.balcal.start(body.method, body.standing, body.settle_s, body.average_s)
+    except SessionError as e:
+        raise _session_error(e) from e
+    return c.balcal.view()
+
+
+@router.patch("/balance/calibration", dependencies=ADMIN)
+async def balance_calibration_settings(body: CalSettings, c: Core = Depends(core)) -> dict:
+    try:
+        c.balcal.settings(body.standing, body.settle_s, body.average_s)
+    except SessionError as e:
+        raise _session_error(e) from e
+    return c.balcal.view()
+
+
+@router.put("/balance/calibration/plan", dependencies=ADMIN)
+async def balance_calibration_plan(body: CalPlan, c: Core = Depends(core)) -> dict:
+    """The load plan: from a CSV file (name, direction, grams, x_mm, y_mm, z_mm), or the preset's."""
+    try:
+        if body.csv is None:
+            c.balcal.set_plan(None, [0.0, 0.0, 0.0], "builtin")
+            return {**c.balcal.view(), "warnings": []}
+        items, warnings = parse_plan(body.csv, list(body.offset))
+        c.balcal.set_plan(items, list(body.offset), "file")
+    except PlanError as e:
+        raise fail(400, "bad_plan", str(e)) from e
+    except SessionError as e:
+        raise _session_error(e) from e
+    return {**c.balcal.view(), "warnings": warnings}
+
+
+@router.post("/balance/calibration/capture", dependencies=ADMIN)
+async def balance_calibration_capture(body: CalCapture, c: Core = Depends(core)) -> dict:
+    """Starts a capture: the settling time, then the averaging time, with the fan held off. It
+    runs on after this answers; event balance.calibration follows it."""
+    _require_still(c)
+    if c.control.hold:
+        raise fail(409, "busy", f"{c.control.hold} is in progress. Try again when it is done.")
+    if c.control.mode != "stopped" or c.control.motors_running():
+        raise fail(409, "fan_running", "Stop the fan and the motors first.")
+    c.control.hold = CAL_HOLD
+    try:
+        c.balcal.begin(body.kind, body.load.model_dump() if body.load else None)
+    except SessionError as e:
+        c.control.hold = None
+        raise _session_error(e) from e
+    return c.balcal.view()
+
+
+@router.post("/balance/calibration/cancel", dependencies=ADMIN)
+async def balance_calibration_cancel(c: Core = Depends(core)) -> dict:
+    c.balcal.cancel()
+    return c.balcal.view()
+
+
+@router.delete("/balance/calibration/cases/{case_id}", dependencies=ADMIN)
+async def balance_calibration_remove(case_id: Annotated[int, PathParam(ge=1)], c: Core = Depends(core)) -> dict:
+    """Removes a load case, to capture it again or leave it out."""
+    try:
+        c.balcal.remove(case_id)
+    except SessionError as e:
+        raise _session_error(e) from e
+    return c.balcal.view()
+
+
+@router.delete("/balance/calibration", dependencies=ADMIN)
+async def balance_calibration_discard(c: Core = Depends(core)) -> dict:
+    c.balcal.discard()
+    return c.balcal.view()
+
+
+@router.get("/balance/calibration/steadiness")
+async def balance_calibration_steadiness(c: Core = Depends(core)) -> dict:
+    """Per cell over the last 5 s: whether it stays put (its drift within twice its noise)."""
+    return {"cells": c.balcal.steadiness(), "window_s": STEADY_S}
+
+
+def _balance_result(c: Core) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The fit of the session's complete load cases (or, method check, how far the calibration in
+    use reads them off): (what a saved calibration stores, the answer)."""
+    s = c.balcal
+    if s.data is None:
+        raise fail(409, "calibration", "No calibration is started.")
+    if s.stale():
+        raise fail(409, "sensors_changed", "The balance was set up again since this calibration started. Start a new one.")
     setup = c.deriver.balance
     inputs = [cell.id for cell in setup.cells]
     loads = list(c.deriver.bal.loads)
-    points = [p.model_dump() for p in body.points]
-    for p in points:
-        p["point"] = list(p["point"])
-    if set(body.zero) != set(inputs) or any(set(p["raw"]) != set(inputs) for p in points):
-        raise fail(400, "bad_points", "The points do not match the balance's load cells. Start the calibration again.")
-    data: dict[str, Any] = {"inputs": inputs, "loads": loads, "zero": body.zero, "method": body.method, "points": points,
-                            "standing": body.standing, "frame": "balance", "made_with": setup.channels()}
+    method, standing = s.data["method"], s.data["standing"]
+    cases = s.complete()
+    if not cases:
+        raise fail(400, "bad_points", "No complete load case yet: each needs its zero after it.")
+    pts = [{"raw": cs["reading"], "grams": cs["grams"], "dir": cs["dir"], "point": cs["point"]} for cs in cases]
+    ids = [cs["id"] for cs in cases]
     notes: list[str] = []
+    data: dict[str, Any] = {"inputs": inputs, "loads": loads, "method": method, "standing": standing, "frame": "balance",
+                            "made_with": setup.channels()}
     try:
-        if body.method == "matrix":
-            data["matrix"], residuals = fit_balance(inputs, loads, body.zero, points, body.standing)
+        if method == "check":
+            conv = c.deriver.bal
+            residuals = []
+            for p in pts:
+                got = conv.about_o([p["raw"][i] for i in inputs])
+                known = known_load(p["dir"], p["grams"], p["point"], standing)
+                residuals.append([got[k] - known[k] for k in loads])
+            load_states = dict(conv.load_states)
         else:
-            data["scales"], data["fitted"], residuals, notes = fit_scales(setup, body.zero, points, body.standing)
+            zero = dict.fromkeys(inputs, 0.0)  # each case's reading has its own zeros removed
+            if method == "matrix":
+                data["matrix"], residuals = fit_balance(inputs, loads, zero, pts, standing)
+            else:
+                data["scales"], data["fitted"], residuals, notes = fit_scales(setup, zero, pts, standing)
+            load_states = Converter(setup, BalanceCalibration.from_dict({**data, "zero": zero})).load_states
     except BalanceError as e:
         raise fail(400, "bad_points", str(e)) from e
     except (OverflowError, ZeroDivisionError) as e:
         raise fail(400, "bad_points", "These readings are out of range. Capture the load cases again.") from e
-    data["residuals"] = residuals
     worst = {k: max(abs(r[i]) for r in residuals) for i, k in enumerate(loads)}
-    load_states = Converter(setup, BalanceCalibration.from_dict(data)).load_states
+    rms = {k: math.sqrt(sum(r[i] ** 2 for r in residuals) / len(residuals)) for i, k in enumerate(loads)}
+    data["residuals"] = residuals
+    data["points"] = [{"id": cs["id"], "name": cs["name"], "reading": cs["reading"], "grams": cs["grams"], "dir": cs["dir"],
+                       "point": cs["point"], "flags": [f["code"] for f in cs["flags"]]} for cs in cases]
+    out = {k: data[k] for k in ("method", "inputs", "loads", *(("matrix",) if method == "matrix" else ("scales", "fitted")
+                                                                 if method == "scales" else ()))}
+    answer = {"ok": True, **out, "case_ids": ids, "residuals": residuals, "worst": worst, "rms": rms,
+              "load_states": load_states, "notes": notes}
+    return data, answer
+
+
+@router.post("/balance/calibration/fit", dependencies=ADMIN)
+async def balance_calibration_fit(body: CalFit, c: Core = Depends(core)) -> dict:
+    """Fits the balance's calibration to the complete load cases (D65, D67): its matrix, or
+    (scales) the cells' scales with the geometry kept; check: how far the calibration in use reads
+    each case off. save: true stores it, with every reading of the session."""
+    data, answer = _balance_result(c)
     if body.save:
+        s = c.balcal
+        if data["method"] == "check":
+            raise fail(400, "bad_points", "A check is not saved: it only shows how the calibration in use reads the loads.")
+        zero = s.last_zero()
+        if zero is None:
+            raise fail(400, "bad_points", "No zero was captured.")
+        when = _today()
         c.deriver.save_calibration("balance", {
-            **data, "note": f"{len(points)} known loads" + (f", {body.note}" if body.note else ""), "calibrated": _today()},
+            **data, "zero": zero, "session": s.stored(),
+            "note": f"{len(data['points'])} known loads" + (f", {body.note}" if body.note else ""), "calibrated": when},
             fitted=True)
+        s.mark_saved(when)
         _setup_changed(c)  # the screens' warning to calibrate again goes
         _balance_changed(c)
         c.ui.event("constants.changed", c.deriver.constants_dict())
-    out = {k: data[k] for k in ("method", "inputs", "loads", *(("matrix",) if body.method == "matrix" else ("scales", "fitted")))}
-    return {"ok": True, **out, "residuals": residuals, "worst": worst, "load_states": load_states, "notes": notes}
+    return answer
+
+
+@router.get("/balance/calibration/export.csv")
+async def balance_calibration_export(c: Core = Depends(core)) -> Response:
+    """Every load case of the calibration in progress as CSV, with how far off the fit reads it."""
+    if c.balcal.data is None:
+        raise fail(409, "calibration", "No calibration is started.")
+    loads = list(c.deriver.bal.loads)
+    residuals: dict[int, list[float]] = {}
+    try:
+        _, answer = _balance_result(c)
+        residuals = dict(zip(answer["case_ids"], answer["residuals"], strict=True))
+    except HTTPException:
+        pass  # not enough cases for a fit yet: the readings alone
+    text = c.balcal.export_csv(loads, residuals)
+    name = "balance-calibration-" + datetime.now().strftime("%Y-%m-%d_%H%M") + ".csv"
+    return Response(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # ---------------------------------------------------------------- force balance setup (D65)
@@ -990,7 +1144,6 @@ async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> di
 
 
 def _today() -> str:
-    from datetime import datetime
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 

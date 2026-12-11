@@ -455,7 +455,7 @@ export function BalanceChannels({ close }: { close: Close }) {
         <Stage n={3} layer="Physics" title="Into the tunnel’s axes, to the model" right={<span className="pill">from the setup and the model</span>}>
           <div className="cs-formula">{'F = R · F_O      M = R · M_O − r_ref × F'}</div>
           <span className="cs-used">
-            Measured about O (the centre of the platform’s underside), turned into the tunnel’s axes by the mounting (R), and moved to the model’s moment
+            Measured about O (the platform balance: the centre of the platform’s top surface), turned into the tunnel’s axes by the mounting (R), and moved to the model’s moment
             reference point r_ref: the model’s point, then d behind the rod (an airfoil’s quarter chord) at the angle of attack. The model’s dimensions are on
             the Model screen.
           </span>

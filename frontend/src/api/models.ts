@@ -729,7 +729,7 @@ export interface AirspeedCalibration {
 
 // ---------------------------------------------------------------- force balance (D65)
 /** A load in the balance's frame: forces along x (downstream), y and z (out of the platform), and
-    the moments about them, about O (the centre of the platform's underside). */
+    the moments about them, about O (the platform balance: the centre of the platform's top surface). */
 export type LoadName = 'Fx' | 'Fy' | 'Fz' | 'Mx' | 'My' | 'Mz';
 
 /* The setup as PUT /api/balance takes it (schema.d.ts); GET returns it with every field filled in. */
@@ -760,11 +760,13 @@ export interface BalancePreset {
 }
 
 /** How a calibration load acts: a weight (down: gravity), or a pull over a pulley, level. */
-export type LoadDir = Schemas['TestLoad']['dir'];
+export type LoadDir = Schemas['CalLoad']['dir'];
 
-/** A load case of the suggested plan. */
+/** A load case of the plan. */
 export interface PlanItem {
-  /** what to do, in words */
+  /** its short name, e.g. A01 */
+  name: string;
+  /** what to do, in words (empty for a plan from a file) */
   text: string;
   dir: LoadDir;
   point: Point3;
@@ -805,8 +807,18 @@ export interface BalanceInfo {
   problems: string[];
 }
 
-/** A captured load case: the cells' mean counts (by cell id) while the load acted. */
-export type BalancePoint = Schemas['BalancePoint'];
+/** A load case kept with a saved calibration: its reading (counts per cell, its own zeros
+    removed) under a known load. */
+export interface BalancePoint {
+  id: number;
+  name: string;
+  reading: Record<string, number>;
+  grams: number;
+  dir: LoadDir;
+  point: Point3;
+  /** the codes of the flags it had (unsteady, return, rejected, old_zero) */
+  flags: string[];
+}
 
 /** The stored weight calibration: measured loads = matrix · (raw − zero), about O (matrix); or
     the geometry with each fitted cell's scale (scales). */
@@ -837,7 +849,7 @@ export interface BalanceCalibration {
 
 export interface BalanceFit {
   ok: boolean;
-  method: BalanceMethod;
+  method: CalMethod;
   /** cell ids and measured loads: the matrix's columns and rows */
   inputs: string[];
   loads: LoadName[];
@@ -848,9 +860,97 @@ export interface BalanceFit {
   load_states: Partial<Record<LoadName, LoadState>>;
   /** things to know, in words (not refusals) */
   notes: string[];
-  /** per point, per load (as `loads`) */
+  /** the load cases fitted (their ids), in the order of `residuals` */
+  case_ids: number[];
+  /** per case, per load (as `loads`): reading − known load (check: read with the calibration in use) */
   residuals: number[][];
   worst: Partial<Record<LoadName, number>>;
+  /** the typical difference per load (root mean square) */
+  rms: Partial<Record<LoadName, number>>;
+}
+
+/** How a calibration session goes: the full or the quick calibration, or a check of the one in
+    use with known loads (nothing fitted). */
+export type CalMethod = BalanceMethod | 'check';
+
+/** A reading of one cell: averaged robustly over the averaging time. */
+export interface CellStats {
+  mean: number;
+  sd: number;
+  n: number;
+  /** samples left out as outliers */
+  rejected: number;
+  /** counts per second while it was averaged */
+  slope: number;
+}
+
+export interface CaseFlag {
+  code: 'unsteady' | 'return' | 'rejected' | 'old_zero';
+  text: string;
+}
+
+/** A load case of the session: its loaded reading with the zeros before and after it. */
+export interface CalCase {
+  id: number;
+  name: string;
+  /** its place in the plan, when it is one of it */
+  plan: number | null;
+  dir: LoadDir;
+  grams: number;
+  point: Point3;
+  zero_before: Record<string, CellStats>;
+  loaded: Record<string, CellStats>;
+  zero_after: Record<string, CellStats> | null;
+  /** counts per cell, its zeros removed; null until its zero after is captured */
+  reading: Record<string, number> | null;
+  /** zero after − zero before per cell (counts, and N with the rated scale) */
+  return: Record<string, number> | null;
+  return_n: Record<string, number> | null;
+  flags: CaseFlag[];
+}
+
+export interface CalSession {
+  id: string;
+  method: CalMethod;
+  standing: 'up' | 'down';
+  settle_s: number;
+  average_s: number;
+  /** mm added to every point of a plan from a file */
+  offset: Point3;
+  plan: PlanItem[];
+  plan_source: 'builtin' | 'file';
+  /** µs */
+  started: number;
+  /** when it was saved as the calibration, or null */
+  saved: string | null;
+}
+
+/** GET /api/balance/calibration, and event balance.calibration. */
+export interface CalView {
+  session: CalSession | null;
+  cases?: CalCase[];
+  /** how many readings (zeros and loads) */
+  readings?: number;
+  /** what to capture next */
+  next?: 'zero' | 'load';
+  /** the cells' last zero (counts by cell id) */
+  last_zero?: Record<string, number> | null;
+  /** s since the last zero (null: none yet) */
+  zero_age_s?: number | null;
+  capture?: { kind: 'zero' | 'load'; phase: 'settling' | 'averaging'; until: number; load: unknown } | null;
+  server_time?: number;
+  /** why the last capture failed */
+  error: string | null;
+  /** the balance was set up again since it started */
+  stale?: boolean;
+  /** s: an older zero before a load is better taken again */
+  chain_s?: number;
+}
+
+/** GET /api/balance/calibration/steadiness: per cell over the last 5 s (null: no data). */
+export interface Steadiness {
+  cells: Record<string, { steady: boolean; sd: number; slope: number } | null>;
+  window_s: number;
 }
 
 export interface CalibrationsResponse {

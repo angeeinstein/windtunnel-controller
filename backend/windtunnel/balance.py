@@ -460,7 +460,9 @@ def fit_scales(setup: Setup, zero: dict[str, float], points: list[dict],
 
 
 # --- from readings to loads ---------------------------------------------------------------------
-MAIN_SHARE = 0.4  # the cells that carry a load: each with at least this share of its largest cell's
+MAIN_SHARE = 0.5  # the cells that carry a load: each with at least half its largest cell's share
+# (the platform balance's side cells add 30.5 mm arms to the roll the 70 mm ones of its vertical
+# cells carry: with weights only, roll is known from the vertical cells)
 EXCITE_SHARE = 0.05  # a cell's main load is excited by the known loads: at least this share of the largest
 
 
@@ -537,20 +539,24 @@ def _cell(cid: str, label: str, channel: str, d: str, p: tuple[float, float, flo
             "rated_mv_v": 1.0, "gain": 128, "invert": False}
 
 
+PLATE_MM = 9.0  # the 6-component balance's platform (plywood): O is on its top surface
+STRUT_MM = 21.5  # its horizontal cells act this far below the platform's underside (datasheet)
+
 PRESETS: dict[str, dict[str, Any]] = {
     "platform6": {
         "title": "6-component platform",
         "description": "External platform balance with six bar load cells (datasheet Rev. A): measures all three "
-                       "forces and moments. Planned on the test-section ceiling, platform down. The model point "
-                       "(0, 0, 100) is a placeholder: measure where the model is held.",
+                       "forces and moments. O is the centre of the platform's top surface, where anything is "
+                       "attached. Planned on the test-section ceiling, platform down. The model point (0, 0, 100) "
+                       "is a placeholder: measure where the model is held.",
         "setup": {"preset": "platform6", "name": "6-component platform balance", "mount": "inverted",
                   "model_point": [0.0, 0.0, 100.0], "cells": [
                       _cell("c1", "Cell 1 (Fz, upstream)", "balance6.c1.raw", "+z", (-80.8, 0, 0), 5),
                       _cell("c2", "Cell 2 (Fz, downstream, +y side)", "balance6.c2.raw", "+z", (40.4, 70.0, 0), 5),
                       _cell("c3", "Cell 3 (Fz, downstream, −y side)", "balance6.c3.raw", "+z", (40.4, -70.0, 0), 5),
-                      _cell("c4", "Cell 4 (Fx, drag)", "balance6.c4.raw", "+x", (0, 0, -21.5), 1),
-                      _cell("c5", "Cell 5 (Fy, upstream)", "balance6.c5.raw", "+y", (-91.5, 0, -21.5), 1),
-                      _cell("c6", "Cell 6 (Fy, downstream)", "balance6.c6.raw", "+y", (91.5, 0, -21.5), 1)]},
+                      _cell("c4", "Cell 4 (Fx, drag)", "balance6.c4.raw", "+x", (0, 0, -(PLATE_MM + STRUT_MM)), 1),
+                      _cell("c5", "Cell 5 (Fy, upstream)", "balance6.c5.raw", "+y", (-91.5, 0, -(PLATE_MM + STRUT_MM)), 1),
+                      _cell("c6", "Cell 6 (Fy, downstream)", "balance6.c6.raw", "+y", (91.5, 0, -(PLATE_MM + STRUT_MM)), 1)]},
     },
     "floor3": {
         "title": "3-component floor",
@@ -582,54 +588,88 @@ def presets(active: Setup) -> list[dict[str, Any]]:
          "place, how it is mounted and where the model is held.", "setup": custom}]
 
 
-def _item(text: str, d: str, point: list[float], grams: float) -> dict[str, Any]:
-    return {"text": text, "dir": d, "point": [round(x, 3) for x in point], "grams": grams}
+def _item(name: str, text: str, d: str, point: list[float], grams: float) -> dict[str, Any]:
+    return {"name": name, "text": text, "dir": d, "point": [round(x, 3) for x in point], "grams": grams}
+
+
+# The 6-component balance's plan: a cross of aluminium profiles on the platform, its x arm's top
+# 23 mm and its y arm's top 53 mm above O, ±500 mm long, and a post at the centre for pulls 150,
+# 275 and 400 mm out. Weights on the arms, pulls along ±x and ±y at three heights and at the arms'
+# ends (they part the yawing moment), and two repeats to see how well it repeats.
+X_ARM, Y_ARM = 23.0, 53.0
+CROSS: list[tuple[str, str, float, tuple[float, float, float]]] = [
+    ("A01", "down", 500, (250, 0, X_ARM)), ("A02", "down", 500, (-250, 0, X_ARM)),
+    ("A03", "down", 500, (0, 250, Y_ARM)), ("A04", "down", 500, (0, -250, Y_ARM)),
+    ("A05", "down", 1000, (250, 0, X_ARM)), ("A06", "down", 1000, (-250, 0, X_ARM)),
+    ("A07", "down", 500, (500, 0, X_ARM)), ("A08", "down", 1000, (500, 0, X_ARM)),
+    ("A09", "down", 500, (-500, 0, X_ARM)), ("A10", "down", 750, (-500, 0, X_ARM)),
+    ("A11", "down", 1000, (0, 250, Y_ARM)), ("A12", "down", 1000, (0, -250, Y_ARM)),
+    ("A13", "down", 500, (0, 500, Y_ARM)), ("A14", "down", 500, (0, -500, Y_ARM)),
+    ("B01", "+x", 300, (0, 0, 150)), ("B02", "+x", 600, (0, 0, 275)), ("B03", "+x", 300, (0, 0, 400)),
+    ("B04", "+x", 600, (0, 0, 400)), ("B05", "-x", 600, (0, 0, 150)), ("B06", "-x", 300, (0, 0, 400)),
+    ("B07", "-x", 600, (0, 0, 400)), ("B08", "+x", 150, (0, 500, Y_ARM)), ("B09", "+x", 150, (0, -500, Y_ARM)),
+    ("C01", "+y", 300, (0, 0, 150)), ("C02", "+y", 600, (0, 0, 275)), ("C03", "+y", 300, (0, 0, 400)),
+    ("C04", "+y", 600, (0, 0, 400)), ("C05", "-y", 600, (0, 0, 150)), ("C06", "-y", 300, (0, 0, 400)),
+    ("C07", "-y", 600, (0, 0, 400)), ("C08", "+y", 150, (500, 0, X_ARM)), ("C09", "+y", 150, (-500, 0, X_ARM)),
+    ("C10", "-y", 150, (500, 0, X_ARM)),
+    ("R01", "down", 1000, (500, 0, X_ARM)), ("R02", "+x", 600, (0, 0, 400)),
+]
+REPEATS = {"R01": "A08", "R02": "B04"}
+PULL_WORDS = {"+x": "downstream (+x)", "-x": "upstream (−x)", "+y": "to the +y side", "-y": "to the −y side"}
+
+
+def _signed(v: float) -> str:
+    return f"{'+' if v > 0 else '−' if v < 0 else ''}{abs(v):.0f}"
+
+
+def _cross_text(name: str, d: str, grams: float, p: tuple[float, float, float]) -> str:
+    x, y, z = p
+    arm, at = ((f"{'+' if x > 0 else '−'}x", f"x {_signed(x)} mm") if x else
+               (f"{'+' if y > 0 else '−'}y", f"y {_signed(y)} mm") if y else ("", ""))
+    if d == "down":
+        text = f"Weight of {grams:.0f} g on the {arm} arm, {at}"
+    elif arm:
+        text = f"Pull of {grams:.0f} g {PULL_WORDS[d]}, the string tied at the end of the {arm} arm ({at})"
+    else:
+        text = f"Pull of {grams:.0f} g {PULL_WORDS[d]}, the string tied to the post {z:.0f} mm above the platform"
+    return f"Repeat of {REPEATS[name]}: {text[0].lower()}{text[1:]}" if name in REPEATS else text
 
 
 def plan(setup: Setup) -> list[dict[str, Any]]:
-    """The suggested load cases for the setup's preset (the wizard's checklist): {text, dir,
+    """The suggested load cases for the setup's preset (the wizard's checklist): {name, text, dir,
     point (mm, balance frame), grams}. None for a custom balance."""
     out: list[dict[str, Any]] = []
     if setup.preset == "platform6":
-        for g in (1000, 2000):
-            out.append(_item(f"Weight of {g} g at the centre of the platform", "down", [0, 0, 0], g))
-            for x, y, where in ((80, 0, "80 mm downstream of the centre (x +80)"),
-                                (-80, 0, "80 mm upstream of the centre (x −80)"),
-                                (0, 80, "80 mm to the +y side of the centre"), (0, -80, "80 mm to the −y side of the centre")):
-                out.append(_item(f"Weight of {g} g {where}", "down", [x, y, 0], g))
-        for d, words in (("+x", "downstream (+x)"), ("-x", "upstream (−x)")):
-            for h in (40, 100):
-                out.append(_item(f"Pull of 300 g {words}, the string tied at the centre, {h} mm out from O", d, [0, 0, h], 300))
-        for d, words in (("+y", "to the +y side"), ("-y", "to the −y side")):
-            for x, h, where in ((-60, 40, "60 mm upstream of the centre"), (60, 40, "60 mm downstream of the centre"),
-                                (0, 100, "at the centre")):
-                out.append(_item(f"Pull of 300 g {words}, the string tied {where}, {h} mm out from O", d, [x, 0, h], 300))
+        out = [_item(n, _cross_text(n, d, g, p), d, list(p), g) for n, d, g, p in CROSS]
     elif setup.preset == "floor3":
         mp = setup.model_point
         for d, where in ((-20, "20 mm in front of the rod"), (50, "50 mm behind the rod")):
             for g in (500, 700):
-                out.append(_item(f"Weight of {g} g on the model, {where} (model at 0°)", "down", [mp[0] + d, mp[1], mp[2]], g))
+                out.append(_item(f"W{len(out) + 1}", f"Weight of {g} g on the model, {where} (model at 0°)", "down",
+                                 [mp[0] + d, mp[1], mp[2]], g))
         for g in (500, 700):
-            out.append(_item(f"Pull of {g} g downstream over the pulley, the string tied at the rod", "+x", list(mp), g))
+            out.append(_item(f"P{g // 100}", f"Pull of {g} g downstream over the pulley, the string tied at the rod", "+x",
+                             list(mp), g))
     return out
 
 
 def plan_quick(setup: Setup) -> list[dict[str, Any]]:
     """The suggested load cases of the quick calibration (cell scales): weights on the platform,
-    which need no sting, and optional pulls over a table edge for the horizontal cells."""
+    which need no post, and optional pulls for the horizontal cells."""
     out: list[dict[str, Any]] = []
     if setup.preset == "platform6":
-        out.append(_item("Weight of 1000 g at the centre of the platform", "down", [0, 0, 0], 1000))
-        for x, y, where in ((80, 0, "80 mm downstream of the centre (x +80)"), (-80, 0, "80 mm upstream of the centre (x −80)"),
-                            (0, 80, "80 mm to the +y side of the centre"), (0, -80, "80 mm to the −y side of the centre")):
-            out.append(_item(f"Weight of 1000 g {where}", "down", [x, y, 0], 1000))
-        out.append(_item("Optional, for cell 4: pull of 300 g downstream (+x) on a string over a pulley at the table "
-                         "edge, tied at the centre, 40 mm out from O", "+x", [0, 0, 40], 300))
-        out.append(_item("Optional, for cells 5 and 6: pull of 300 g to the +y side on a string over a pulley at the "
-                         "table edge, tied at the centre, 40 mm out from O", "+y", [0, 0, 40], 300))
+        for n, d, g, p in CROSS:
+            if n in ("A01", "A02", "A03", "A04", "A07", "A09"):
+                out.append(_item(n, _cross_text(n, d, g, p), d, list(p), g))
+        for n, d, g, p in CROSS:
+            if n in ("B01", "C01"):
+                cells = "cell 4" if d == "+x" else "cells 5 and 6"
+                out.append(_item(n, f"Optional, for {cells}: {_cross_text(n, d, g, p)[0].lower()}{_cross_text(n, d, g, p)[1:]}",
+                                 d, list(p), g))
     elif setup.preset == "floor3":
         mp = setup.model_point
         for d, where in ((-20, "20 mm in front of the rod"), (50, "50 mm behind the rod")):
-            out.append(_item(f"Weight of 500 g on the model, {where} (model at 0°)", "down", [mp[0] + d, mp[1], mp[2]], 500))
-        out.append(_item("Pull of 500 g downstream over the pulley, the string tied at the rod", "+x", list(mp), 500))
+            out.append(_item(f"W{len(out) + 1}", f"Weight of 500 g on the model, {where} (model at 0°)", "down",
+                             [mp[0] + d, mp[1], mp[2]], 500))
+        out.append(_item("P5", "Pull of 500 g downstream over the pulley, the string tied at the rod", "+x", list(mp), 500))
     return out

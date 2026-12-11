@@ -163,7 +163,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
       title={
         <>
           Force balance setup
-          <small className="cs-sub">The load cells, where each one sits and which way it measures. Lengths in mm from O, the centre of the platform’s underside.</small>
+          <small className="cs-sub">The load cells, where each one sits and which way it measures. Lengths in mm from O, the balance’s origin (the platform balance: the centre of the platform’s top surface).</small>
         </>
       }
       help="balance/balance-setup"
@@ -343,7 +343,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
                     min={-3000}
                     max={3000}
                     dig={1}
-                    hint="From O, the centre of the platform’s underside."
+                    hint="From O, the balance’s origin (the platform balance: the centre of the platform’s top surface)."
                     label={`Model point ${'xyz'[a]} in mm`}
                     set={(v) => set({ model_point: d.model_point.map((u, k) => (k === a ? v : u)) as Point3 })}
                   />
