@@ -16,13 +16,16 @@ let sorted: Mark[] = [];
 /** The ranges in s whose marks are all here, sorted, not overlapping (the last one may end at
     Infinity: up to now, new ones come as events). */
 let loaded: [number, number][] = [];
-/** Ranges asked for that held more marks than one answer carries (the newest came): asked again
-    only when a plot zooms in further, where fewer marks are in view. */
-let crowded: [number, number][] = [];
+/** Ranges asked for without margins that held more marks than one answer carries (the newest
+    came): [start, end (Infinity: up to now), width when asked]. Asked again only when a plot
+    zooms in further, where fewer marks are in view. */
+let crowded: [number, number, number][] = [];
 let busy = false;
 /** The latest range asked for while a request was on its way: asked for when that one ends
     (a plot that stopped moving does not ask again by itself). */
 let waiting: [number, number] | null = null;
+/** Counts the connections to the Pi: an answer from before a reconnect is not used. */
+let generation = 0;
 /** Changes when marks come or go: plots draw again. */
 export let marksVersion = 0;
 
@@ -59,28 +62,44 @@ export function ensureMarks(t0: number, t1: number): void {
     return;
   }
   const span = Math.max(t1 - t0, 1);
-  if (crowded.some(([a, b]) => t0 >= a && t1 <= b && b - a <= 3 * span)) return;
+  if (crowded.some(([a, b, width]) => t0 >= a && t1 <= b && width <= 3 * span)) return;
+  request(t0, t1, span / 2);
+}
+
+/** Asks the Pi for the marks of [t0, t1] and `margin` s on either side (false: nothing to ask). */
+function request(t0: number, t1: number, margin: number): boolean {
   const now = serverNow();
-  const a = Math.max(0, t0 - span / 2);
-  const b = Math.min(now, t1 + span / 2);
-  if (b <= a) return;
+  const a = Math.max(0, t0 - margin);
+  const b = Math.min(now, t1 + margin);
+  if (b <= a) return false;
+  const gen = generation;
+  let again = false;
   busy = true;
   api
     .get('/api/marks', { query: { t0: Math.floor(a * 1e6), t1: Math.ceil(b * 1e6) } })
     .then((r) => {
+      if (gen !== generation) return; // asked before a reconnect: it may lack the newest marks
       add(r.marks as { t: number; text: string; sequence: string | null }[]);
       // complete only from `from` on: with too many marks the older ones were left out
       const from = Math.max(a, (r as { from: number }).from / 1e6);
-      if (from > a) crowded = [...crowded.filter(([x, y]) => !(x >= a && y <= b)), [a, b]];
-      cover(from, b >= now - 1 ? Infinity : b);
+      const end = b >= now - 1 ? Infinity : b;
+      if (from > a) {
+        // Crowded within the margins: the range in view is asked for alone. Crowded in view: it
+        // stays as it is until the plot zooms in (one entry for any overlapping range).
+        if (margin > 0 && from > t0) again = true;
+        else crowded = [...crowded.filter(([x, y]) => y <= a || x >= end), [a, end, b - a]];
+      }
+      cover(from, end);
     })
     .catch(() => undefined)
     .finally(() => {
       busy = false;
+      if (again && request(t0, t1, 0)) return;
       const next = waiting;
       waiting = null;
       if (next) ensureMarks(next[0], next[1]);
     });
+  return true;
 }
 
 /** A (new) connection to the Pi: marks made while this screen was away came as no event, so
@@ -88,6 +107,7 @@ export function ensureMarks(t0: number, t1: number): void {
 export function marksAfterReconnect(): void {
   loaded = [];
   crowded = [];
+  generation++;
 }
 
 onEvent('sequence.mark', (d) => {
