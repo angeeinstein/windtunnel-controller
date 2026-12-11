@@ -1,6 +1,6 @@
 /* A plot panel as in the mockup: title, window buttons (30 s … 1 h), LIVE / PAUSED badge,
    zoom buttons, expand button, legend and the canvas chart. */
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon } from '../lib/icons';
 import { chanUnit } from '../lib/format';
 import { useLive } from '../store/live';
@@ -22,6 +22,8 @@ export interface ChartPanelProps {
   noExpand?: boolean;
   onExpand?: (keys: string[], range: [number, number] | null, span: number) => void;
   onView?: (c: TimeChart) => void;
+  /** More buttons in the header, before the zoom buttons (the plot dialog's "Plot only"). */
+  extra?: ReactNode;
   style?: CSSProperties;
   className?: string;
 }
@@ -51,7 +53,7 @@ export function useSeriesViews(keys: string[]): SeriesView[] {
   );
 }
 
-export function ChartPanel({ title, keys, span = 120, range, noExpand, onExpand, onView, style, className }: ChartPanelProps) {
+export function ChartPanel({ title, keys, span = 120, range, noExpand, onExpand, onView, extra, style, className }: ChartPanelProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<TimeChart | null>(null);
   const [live, setLiveFlag] = useState(!range);
@@ -119,6 +121,7 @@ export function ChartPanel({ title, keys, span = 120, range, noExpand, onExpand,
         <button className={`live-badge ${live ? '' : 'paused'}`} onClick={() => c()?.goLive()}>
           {live ? 'LIVE' : 'PAUSED · back to live'}
         </button>
+        {extra}
         <button className="iconbtn" aria-label="Zoom out" onClick={() => c()?.zoom(1.5)}>
           <Icon name="zout" />
         </button>

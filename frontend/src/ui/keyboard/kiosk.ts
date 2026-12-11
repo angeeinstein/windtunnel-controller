@@ -1,9 +1,8 @@
-/* Which keyboard the touchscreen uses (D49), from the address the kiosk opens:
-   http://localhost/?keyboard=app&layout=qwertz (ansible: wt_kiosk_keyboard and
-   wt_kiosk_keyboard_layout). keyboard=app: every text field opens the app's own keyboard and
-   every number field the number pad. Anything else (system: Squeekboard, or none) and
-   laptops and phones, which open the plain address: the fields work as usual, with whatever
-   keyboard the device has. Any device can try the app's keyboard with ?keyboard=app. */
+/* The app's own keyboard (D49): every text field opens it, every number field the number pad,
+   on every device: the kiosk's touchscreen, a laptop or a phone. A plugged-in keyboard types into
+   them as well. The kiosk can choose otherwise with ?keyboard=system (the desktop's Squeekboard)
+   or ?keyboard=none (ansible: wt_kiosk_keyboard); the layout with ?layout=qwertz|qwerty
+   (wt_kiosk_keyboard_layout). */
 import { createElement } from 'react';
 import { keypad } from '../dialogs';
 import { openOverlay } from '../overlay-store';
@@ -11,10 +10,14 @@ import { DEFAULT_LAYOUT, LAYOUTS } from './layouts';
 import { TextEntry, type EntryKind } from './TextEntry';
 
 const params = new URLSearchParams(location.search);
-export const appKeyboard = params.get('keyboard') === 'app';
+const choice = params.get('keyboard');
+export const appKeyboard = choice !== 'system' && choice !== 'none';
 const layout = LAYOUTS[params.get('layout') ?? DEFAULT_LAYOUT] ?? LAYOUTS[DEFAULT_LAYOUT];
 
 const TEXT_TYPES = new Set(['text', 'password', 'search', 'email', 'url', 'tel', 'number', '']);
+// Dates and times have the browser's own picker (a calendar and lists to tap); without a
+// keyboard a tap anywhere on the field opens it, not only on its small calendar icon.
+const PICKER_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week']);
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
 
@@ -84,18 +87,33 @@ function open(el: Field): void {
     only, not the start of a scroll (that ends without a click). */
 export function installAppKeyboard(): void {
   if (!appKeyboard) return;
+  // A text area marked data-keyboard="code" (the sequence editor) is edited in place with a
+  // mouse and a real keyboard; touched, it opens the app's keyboard like any field.
+  let mouse = false;
+  const inPlace = (el: Field | null): boolean => !!el && el.dataset.keyboard === 'code' && mouse;
   document.addEventListener(
     'pointerdown',
     (e) => {
-      if (editable(e.target)) e.preventDefault(); // no focus, no caret, no system keyboard
+      mouse = e.pointerType === 'mouse';
+      const el = editable(e.target);
+      if (el && !inPlace(el)) e.preventDefault(); // no focus, no caret, no system keyboard
     },
     true,
   );
   document.addEventListener(
     'click',
     (e) => {
+      const t = e.target instanceof Element ? e.target.closest('input') : null;
+      if (t instanceof HTMLInputElement && PICKER_TYPES.has(t.type) && !t.disabled && !t.readOnly) {
+        try {
+          t.showPicker();
+        } catch {
+          // not allowed here (the browser decides): its calendar icon still opens it
+        }
+        return;
+      }
       const el = editable(e.target);
-      if (!el) return;
+      if (!el || inPlace(el)) return;
       e.preventDefault();
       open(el);
     },
