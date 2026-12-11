@@ -559,7 +559,7 @@ function useCapture() {
     adminAction(async () => {
       setBusy(true);
       try {
-        const r = await api.post('/api/calibration/capture', { body: { kind: 'airspeed', seconds: 5 } });
+        const r = await api.post('/api/calibration/capture', { body: { seconds: 5 } });
         setSensors((s) => s ?? r.sensors);
         if (r.mean !== undefined) then(r.mean);
       } finally {

@@ -245,7 +245,8 @@ export interface paths {
         /**
          * Marks
          * @description The sequences' marks (`mark "…"` lines, events sequence.mark) in [t0, t1], for the plots:
-         *     [{t, text, sequence}], the last MAX_MARKS of them.
+         *     [{t, text, sequence}], the last MAX_MARKS of them; `from`: where the list is complete (t0, or
+         *     the first mark returned when older ones were left out).
          */
         get: operations["marks_api_marks_get"];
         put?: never;
@@ -544,7 +545,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Capture */
+        /**
+         * Capture
+         * @description The pitot pressure averaged over `seconds`, for the airspeed calibration (the balance's
+         *     captures belong to its calibration session, /balance/calibration).
+         */
         post: operations["capture_api_calibration_capture_post"];
         delete?: never;
         options?: never;
@@ -552,7 +557,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/calibrations/balance": {
+    "/api/balance/calibration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Balance Calibration
+         * @description The weight calibration in progress (kept on the Pi): its settings, plan, load cases with
+         *     their flags, what to capture next and the capture running; {session: null} without one.
+         */
+        get: operations["get_balance_calibration_api_balance_calibration_get"];
+        put?: never;
+        /**
+         * Start Balance Calibration
+         * @description Starts a new weight calibration (the one before is dropped).
+         */
+        post: operations["start_balance_calibration_api_balance_calibration_post"];
+        /** Balance Calibration Discard */
+        delete: operations["balance_calibration_discard_api_balance_calibration_delete"];
+        options?: never;
+        head?: never;
+        /** Balance Calibration Settings */
+        patch: operations["balance_calibration_settings_api_balance_calibration_patch"];
+        trace?: never;
+    };
+    "/api/balance/calibration/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Balance Calibration Plan
+         * @description The load plan: from a CSV file (name, direction, grams, x_mm, y_mm, z_mm), or the preset's.
+         */
+        put: operations["balance_calibration_plan_api_balance_calibration_plan_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/balance/calibration/capture": {
         parameters: {
             query?: never;
             header?: never;
@@ -562,11 +614,110 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Save Balance Calibration
-         * @description Fits the balance's calibration to the load cases (D65): its matrix, or (method scales) the
-         *     cells' scales with the geometry kept; save: true stores it.
+         * Balance Calibration Capture
+         * @description Starts a capture: the settling time, then the averaging time, with the fan held off. It
+         *     runs on after this answers; event balance.calibration follows it.
          */
-        post: operations["save_balance_calibration_api_calibrations_balance_post"];
+        post: operations["balance_calibration_capture_api_balance_calibration_capture_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/balance/calibration/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Balance Calibration Cancel */
+        post: operations["balance_calibration_cancel_api_balance_calibration_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/balance/calibration/cases/{case_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Balance Calibration Remove
+         * @description Removes a load case, to capture it again or leave it out.
+         */
+        delete: operations["balance_calibration_remove_api_balance_calibration_cases__case_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/balance/calibration/steadiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Balance Calibration Steadiness
+         * @description Per cell over the last 5 s: whether it stays put (its drift within twice its noise).
+         */
+        get: operations["balance_calibration_steadiness_api_balance_calibration_steadiness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/balance/calibration/fit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Balance Calibration Fit
+         * @description Fits the balance's calibration to the complete load cases (D65, D67): its matrix, or
+         *     (scales) the cells' scales with the geometry kept; check: how far the calibration in use reads
+         *     each case off. save: true stores it, with every reading of the session.
+         */
+        post: operations["balance_calibration_fit_api_balance_calibration_fit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/balance/calibration/export.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Balance Calibration Export
+         * @description Every load case of the calibration in progress as CSV, with how far off the fit reads it.
+         */
+        get: operations["balance_calibration_export_api_balance_calibration_export_csv_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1809,38 +1960,6 @@ export interface components {
         BalanceBody: {
             setup: components["schemas"]["BalanceSetupBody"];
         };
-        /** BalanceCalibrationBody */
-        BalanceCalibrationBody: {
-            /**
-             * Method
-             * @default matrix
-             * @enum {string}
-             */
-            method?: "matrix" | "scales";
-            /** Zero */
-            zero: {
-                [key: string]: number;
-            };
-            /**
-             * Standing
-             * @enum {string}
-             */
-            standing: "up" | "down";
-            /** Points */
-            points: components["schemas"]["BalancePoint"][];
-            /**
-             * Note
-             * @default
-             */
-            note?: string;
-            /**
-             * Save
-             * @default false
-             */
-            save?: boolean;
-            /** Sensors */
-            sensors: string;
-        };
         /** BalanceCellBody */
         BalanceCellBody: {
             /** Id */
@@ -1881,29 +2000,6 @@ export interface components {
              * @default false
              */
             invert?: boolean;
-        };
-        /**
-         * BalancePoint
-         * @description A load case: the cells' readings (by cell id) under a known load.
-         */
-        BalancePoint: {
-            /** Raw */
-            raw: {
-                [key: string]: number;
-            };
-            /** Grams */
-            grams: number;
-            /**
-             * Dir
-             * @enum {string}
-             */
-            dir: "+x" | "-x" | "+y" | "-y" | "down";
-            /** Point */
-            point: [
-                number,
-                number,
-                number
-            ];
         };
         /** BalanceSetupBody */
         BalanceSetupBody: {
@@ -1946,6 +2042,105 @@ export interface components {
              */
             action: "shutdown" | "cancel" | "press";
         };
+        /** CalCapture */
+        CalCapture: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "zero" | "load";
+            load?: components["schemas"]["CalLoad"] | null;
+        };
+        /** CalFit */
+        CalFit: {
+            /**
+             * Save
+             * @default false
+             */
+            save?: boolean;
+            /**
+             * Note
+             * @default
+             */
+            note?: string;
+        };
+        /**
+         * CalLoad
+         * @description A known load on the balance: a weight ("down") or a pull over a pulley along ±x or ±y, of
+         *     `grams`, acting at `point`.
+         */
+        CalLoad: {
+            /**
+             * Name
+             * @default
+             */
+            name?: string;
+            /** Plan */
+            plan?: number | null;
+            /** Grams */
+            grams: number;
+            /**
+             * Dir
+             * @enum {string}
+             */
+            dir: "+x" | "-x" | "+y" | "-y" | "down";
+            /** Point */
+            point: [
+                number,
+                number,
+                number
+            ];
+        };
+        /** CalPlan */
+        CalPlan: {
+            /** Csv */
+            csv?: string | null;
+            /**
+             * Offset
+             * @default [
+             *       0,
+             *       0,
+             *       0
+             *     ]
+             */
+            offset?: [
+                number,
+                number,
+                number
+            ];
+        };
+        /** CalSettings */
+        CalSettings: {
+            /** Standing */
+            standing?: ("up" | "down") | null;
+            /** Settle S */
+            settle_s?: number | null;
+            /** Average S */
+            average_s?: number | null;
+        };
+        /** CalStart */
+        CalStart: {
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "matrix" | "scales" | "check";
+            /**
+             * Standing
+             * @enum {string}
+             */
+            standing: "up" | "down";
+            /**
+             * Settle S
+             * @default 10
+             */
+            settle_s?: number;
+            /**
+             * Average S
+             * @default 15
+             */
+            average_s?: number;
+        };
         /** CalibrationBody */
         CalibrationBody: {
             /**
@@ -1979,16 +2174,10 @@ export interface components {
         /** CaptureBody */
         CaptureBody: {
             /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "airspeed" | "balance";
-            /**
              * Seconds
              * @default 5
              */
             seconds?: number;
-            load?: components["schemas"]["TestLoad"] | null;
         };
         /** CheckBody */
         CheckBody: {
@@ -2419,29 +2608,6 @@ export interface components {
              * @default false
              */
             replace?: boolean;
-        };
-        /**
-         * TestLoad
-         * @description A known load on the balance during a capture (D65): a weight ("down") or a pull over a
-         *     pulley along ±x or ±y, `grams`, acting at `point`. `standing`: how the platform stands (null:
-         *     as mounted).
-         */
-        TestLoad: {
-            /** Grams */
-            grams: number;
-            /**
-             * Dir
-             * @enum {string}
-             */
-            dir: "+x" | "-x" | "+y" | "-y" | "down";
-            /** Point */
-            point: [
-                number,
-                number,
-                number
-            ];
-            /** Standing */
-            standing?: ("up" | "down") | null;
         };
         /** TimeBody */
         TimeBody: {
@@ -3710,7 +3876,29 @@ export interface operations {
             };
         };
     };
-    save_balance_calibration_api_calibrations_balance_post: {
+    get_balance_calibration_api_balance_calibration_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    start_balance_calibration_api_balance_calibration_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -3719,7 +3907,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BalanceCalibrationBody"];
+                "application/json": components["schemas"]["CalStart"];
             };
         };
         responses: {
@@ -3741,6 +3929,265 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    balance_calibration_discard_api_balance_calibration_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    balance_calibration_settings_api_balance_calibration_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    balance_calibration_plan_api_balance_calibration_plan_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalPlan"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    balance_calibration_capture_api_balance_calibration_capture_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalCapture"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    balance_calibration_cancel_api_balance_calibration_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    balance_calibration_remove_api_balance_calibration_cases__case_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    balance_calibration_steadiness_api_balance_calibration_steadiness_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    balance_calibration_fit_api_balance_calibration_fit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalFit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    balance_calibration_export_api_balance_calibration_export_csv_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

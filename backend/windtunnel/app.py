@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .api import router
+from .calsession import CalibrationSession
 from .channels import ChannelStore
 from .clock import US, now_us
 from .config import AP_ADDRESS, Settings, load_settings
@@ -112,6 +113,7 @@ class Core:
         self.deriver.holding_airspeed = lambda: self.control.mode == "airspeed"
         self.deriver.warn = self.control.warn
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).
+        self.balcal = CalibrationSession(self.db, self.store, self.deriver, self.control, self.plant, self.ui.event)
         self.runs = RunService(self.db, self.deriver.run_constants)
         self.library = ModelLibrary(self.db)
         self._after_stop()

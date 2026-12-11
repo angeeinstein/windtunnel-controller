@@ -89,27 +89,29 @@ flexure struts (80 mm, blade flexures 0.6 × 4 mm), on a 200 × 300 mm base plat
 holes. Assembled, not yet calibrated. **Planned mounting: inverted, on the test-section ceiling**
 (platform down, the model hanging from it).
 
-**Top view (on the table, platform up), O = centre of the platform's underside:** the three
+**Top view (on the table, platform up), O = centre of the platform's top surface** (D67: where
+the fixture or the model is attached; the platform is 9 mm plywood, so O is 9 mm above the
+datasheet's O on the underside)**:** the three
 vertical (Fz) cells form an equilateral triangle (side 140 mm, radius 80.8 mm): cell 1 at the
 upstream vertex on the centreline, cells 2 and 3 downstream on the +y and −y sides. The drag
 cell 4 lies on the centreline, the two side-force cells 5 and 6 upstream and downstream (183 mm
-apart along x). Cells 4–6 act 21.5 mm below the platform.
+apart along x). Cells 4–6 act 21.5 mm below the platform's underside, 30.5 mm below O.
 
 | Cell | Measures | Capacity | Direction | x mm | y mm | z mm | Where |
 |---|---|---|---|---|---|---|---|
 | 1 | Fz | 5 kg | +z | −80.8 | 0 | any | Upstream vertex |
 | 2 | Fz | 5 kg | +z | +40.4 | +70.0 | any | Downstream, +y side |
 | 3 | Fz | 5 kg | +z | +40.4 | −70.0 | any | Downstream, −y side |
-| 4 | Fx (drag) | 1 kg | +x | any | 0 | −21.5 | On the centreline |
-| 5 | Fy | 1 kg | +y | −91.5 | any | −21.5 | Upstream |
-| 6 | Fy | 1 kg | +y | +91.5 | any | −21.5 | Downstream |
+| 4 | Fx (drag) | 1 kg | +x | any | 0 | −30.5 | On the centreline |
+| 5 | Fy | 1 kg | +y | −91.5 | any | −30.5 | Upstream |
+| 6 | Fy | 1 kg | +y | +91.5 | any | −30.5 | Downstream |
 
 The positions of cells 1, 5 and 6 are assumed and still to be verified. Fᵢ is the force from the
 platform through strut i into cell i, positive along its direction; the equations give the
 external load. **Loads about O** (F in N, M in N·mm):
 
-    Fx = F4                                  Mx = 70.0·(F2 − F3) + 21.5·(F5 + F6)
-    Fy = F5 + F6                             My = 80.8·F1 − 40.4·(F2 + F3) − 21.5·F4
+    Fx = F4                                  Mx = 70.0·(F2 − F3) + 30.5·(F5 + F6)
+    Fy = F5 + F6                             My = 80.8·F1 − 40.4·(F2 + F3) − 30.5·F4
     Fz = F1 + F2 + F3                        Mz = 91.5·(F6 − F5)
 
 With the model at (0, 0, L) the datasheet's rule moves the moments there: Mx′ = Mx + L·Fy,
@@ -122,8 +124,8 @@ node template **6-component balance node** (`balance6`, ESP32-S3 only) has these
 channels are `balance6.c1.raw` … `balance6.c6.raw`, which the preset uses.
 
 **In the preset:** the table above, rated output 1.0 mV/V, mounting inverted, and the model point
-(0, 0, 100) mm, **a placeholder: measure where the model is held** (its distance from the platform's
-underside) and enter it.
+(0, 0, 100) mm, **a placeholder: measure where the model is held** (its distance from the platform's top
+surface) and enter it.
 
 ## 3-component floor balance (from the thesis)
 
@@ -195,36 +197,63 @@ not lose either calibration.
 
 ## Weight calibration (System → Calibration → Force balance → Calibrate)
 
-Known loads one at a time, least squares, a check of how far off each load case reads, save. The
-admin PIN and the fan stopped. The wizard asks once how the balance stands during the
-calibration: **platform up** (on the table) or **platform down** (mounted on the ceiling); this
-sets which way a weight pulls (−z or +z in the balance's axes).
+Known loads one at a time, each between two zeros, least squares, a check of how far off each
+load case reads, save (D67). The admin PIN and the fan stopped. The calibration is a **session
+kept on the Pi** as it goes: a reload, the kiosk restarting or another device carries on with it,
+and a single case can be removed and captured again.
 
-1. **Tare.** Nothing on the balance (the floor balance: the model mounted at **0°**, nothing on
-   it).
-2. **Load cases**, following the suggested plan (a checklist the wizard shows; each case can be
-   changed): a **weight** ("down") or a **pull** on a string led level over a pulley along +x,
-   −x, +y or −y, its mass in grams and the point where it acts (mm, the balance's axes). Each
-   capture averages 5 s.
-   * *Platform balance* (20 cases): weights of 1 and 2 kg at the centre and 80 mm from it towards
-     each edge (lift, rolling and pitching moment); pulls of 300 g downstream and upstream at
-     40 and 100 mm from O (drag, pitching moment); pulls of 300 g to +y and −y, 60 mm upstream and
-     downstream of the centre at 40 mm, and at the centre at 100 mm (side force, yawing and
-     rolling moment).
+1. **Settings,** the same for every reading: how the balance stands during the calibration,
+   **platform up** (on a table or the floor) or **platform down** (on the ceiling), which sets
+   which way a weight pulls (−z or +z in the balance's axes); the **settling time** (default
+   10 s, waited after Capture is pressed) and the **averaging time** (default 15 s, up to 120 s);
+   the load plan (the preset's, or a CSV file).
+2. **Load cases:** a zero (nothing on it, the fixture stays), the load, a zero; the zero after one
+   case is the zero before the next (a zero older than 2 min before a load: a fresh one is
+   suggested). Each reading waits the settling time, then averages the cells robustly: readings
+   farther than 5 · 1.4826 · MAD from the median are left out (the HX711's occasional misread),
+   the rest averaged. A case's reading per cell is its loaded reading minus the two zeros
+   interpolated in time to it, so a slow drift over the session drops out. A load is a **weight**
+   ("down") or a **pull** on a string led level over a ball-bearing pulley along +x, −x, +y or −y,
+   its mass in grams (confirmed at each capture) and the point where it acts (mm, the balance's
+   axes).
+   * *Platform balance* (35 cases, on a cross of aluminium profiles on the platform, its x arm's
+     top 23 mm and its y arm's top 53 mm above O, ±500 mm long, with a post at its centre):
+     weights of 500, 750 and 1000 g at 250 and 500 mm out on each arm (A01–A14: lift, rolling and
+     pitching moment); pulls of 150–600 g along ±x at 150, 275 and 400 mm up the post and at the
+     ends of the y arm (B01–B09: drag, pitching and yawing moment); the same along ±y (C01–C10:
+     side force, rolling and yawing moment); and two repeats (R01 = A08, R02 = B04), to see how
+     well it repeats. The plan stays within the cells' capacity with the platform and the cross.
    * *Floor balance* (6 cases): weights of 500 and 700 g on the model, 20 mm in front of and 50 mm
      behind the rod (the model at 0°; the wizard has a helper for "d mm behind the rod"), and
-     pulls of 500 and 700 g downstream over the pulley (the screwdriver), the string tied around
-     the model at the rod. A small printed cradle with a flat top keeps a weight from sliding off
-     the curved surface; strings hanging below do not work (too little room above the floor).
-3. **Fit and check.** At least two cases more than cells. The fit says in words what is missing
+     pulls of 500 and 700 g downstream over the pulley, the string tied around the model at the
+     rod. A small printed cradle with a flat top keeps a weight from sliding off the curved
+     surface; strings hanging below do not work (too little room above the floor).
+3. **Flags, never refusals:** a case is marked when a cell moved during the averaging by more
+   than twice its noise (*still moving*; the Capture buttons turn amber while a cell is not
+   steady over the last 5 s), when it came back to zero worse than 0.5 % of the known load (in
+   N with the rated scale, and above the zeros' noise), when more than 2 % of a reading's samples
+   were left out, or when its zero before was older than 2 min.
+4. **Fit and check.** At least two cases more than cells. The fit says in words what is missing
    when the cases cannot give every load ("Add a pull along y at a different x, so the yawing
    moment can be calibrated."), or when a cell hardly changed. The screen shows, per load, how far
-   off each case reads. One case far off the others usually means the load was not where it was
-   entered, or the platform was still moving: remove it or capture it again.
-4. **Save.** The tare taken at the start becomes the balance's zero, when the balance stood as it
-   is mounted. Calibrated the other way round (on the table, for a balance mounted platform down),
-   the platform's own weight pulled the other way: the screens then ask for a tare where it is
-   mounted. A new mounting in the setup asks for one too.
+   off each case reads and the root mean square per load. One case far off the others usually
+   means the load was not where it was entered, or the platform was still moving: remove it or
+   capture it again.
+5. **Save.** The calibration keeps the settings and every reading of the session (zeros, loaded
+   readings, their spread, samples left out, times); **Export CSV** gives the same per case with
+   the fit's residuals. Then a tare is asked for: the session's zeros were taken with the fixture
+   on, and maybe standing otherwise than mounted (the platform's own weight then pulls the other
+   way). The last zero is kept with the calibration for the record only. A new mounting in the
+   setup asks for a tare too.
+
+**A check after mounting** (*Check with known loads*): the same session with a few known loads
+(the repeats, say), read with the calibration in use; nothing is fitted or changed. It shows
+whether a calibration made on the table still holds on the ceiling or the floor.
+
+**The pulley:** a string over a fixed shaft (a screwdriver, a hook) loses a share e^(μθ) of the
+pull to friction, μ about 0.1–0.2 for fishing line on steel: 15–35 % over a quarter turn, and
+anywhere in that band while nothing slides. Use a pulley that turns on a ball bearing (under
+1 %).
 
 ## Quick calibration: cell scales (on the desk)
 
@@ -232,19 +261,19 @@ Before the balance can be loaded in every direction (no sting yet, the platform 
 quick calibration measures what weights alone can: each cell's scale (newtons per count). The
 geometry of the setup is kept.
 
-1. **Tare** with nothing on the platform.
-2. **Weights** on the platform, following the suggested plan: for the platform balance 1000 g at
-   the centre and 80 mm from it towards each edge; one weight at the centre is already enough,
-   more show a misplaced one. For the floor balance two weights on the model and one pull.
-3. **Optional pulls** over a pulley at the table edge (a string tied at the platform's centre,
-   300 g, along +x, then along +y) give the horizontal cells 4 to 6 their scales too. Pushes by hand
-   do not count: their force is not known.
+1. The same session as the full calibration: each weight between two zeros.
+2. **Weights** on the platform, following the suggested plan: for the platform balance 500 g at
+   250 and 500 mm out on the cross's arms; one weight is already enough, more show a misplaced
+   one. For the floor balance two weights on the model and one pull.
+3. **Optional pulls** over a pulley (a string tied to the post at the centre, 300 g, along +x,
+   then along +y) give the horizontal cells 4 to 6 their scales too. Pushes by hand do not count:
+   their force is not known.
 4. **Fit and save** (*Quick calibration*). Cells that did not move keep their rated value (the
    screen says so). The fit is refused only when the cells that moved cannot be told apart (four
    lift cells and one weight at the centre, say).
 
 A load counts as calibrated this way when the cells that carry it have measured scales (each at
-least 40 % of its largest cell's share): with weights only, the platform balance's lift, rolling
+least half its largest cell's share): with weights only, the platform balance's lift, rolling
 and pitching moment; its drag, side force and yawing moment stay nominal until the pulls or the full
 calibration. The screens mark each load. A full calibration made later takes over (the newest
 calibration made with the cells in use is used).

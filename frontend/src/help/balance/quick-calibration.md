@@ -18,8 +18,8 @@ from its setup is kept. A full calibration made later in the tunnel replaces it.
   [The sign check](help:balance/sign-check).
 * The balance's node is online on [Nodes](app:nodes), and every cell's value moves when you
   press on it.
-* Known weights, their mass known to the gram: for the platform balance 1000 g (and 300 g,
-  a string and a pulley at the table edge for the optional pulls); for the floor balance
+* Known weights, their mass known to the gram: for the platform balance 500 g, on the cross of
+  profiles (and 300 g, a string and a pulley for the optional pulls); for the floor balance
   500 g, and a string over the pulley for its pull.
 * The fan is stopped. The calibration needs the admin PIN.
 
@@ -27,38 +27,37 @@ from its setup is kept. A full calibration made later in the tunnel replaces it.
 
 1. Open [System](app:system) → *Calibration*. In the **Force balance** panel tap
    **Calibrate**.
-2. **Quick or full**: choose **Quick: cell scales**, then **Next**.
+2. **Kind**: choose **Quick: cell scales**, then **Next**.
 
-   ![The first step: quick (cell scales) or full (measured matrix)](img/balance-quick-or-full.webp "Quick or full")
+   ![The first step: quick (cell scales), full (measured matrix) or a check](img/balance-quick-or-full.webp "Quick, full or check")
 
-3. **Tare**: say how the balance stands **now**:
-   * **Platform up (on a table)**: on the desk.
-   * **Platform down (mounted on the ceiling)**: already mounted upside down.
+3. **Settings**: say how the balance stands during the calibration:
+   * **Platform up (on a table or the floor)**: on the desk.
+   * **Platform down (on the ceiling)**: already mounted upside down.
 
-   This decides which way a weight pulls on the cells. Then take everything off the platform
-   (and the model, if one is mounted: set it to 0°), wait until the values are calm and tap
-   **Tare (average 5 s)**. When it says *Tared*, tap **Next**.
-4. **Known loads**: the *Suggested plan* lists the loads to put on, one at a time. For each:
-   1. Put the weight exactly where the line says: on the platform balance at the centre
-      and 80 mm from it towards each edge; on the floor balance on the model, a distance in
-      front of or behind its rod.
-   2. Wait until the values in the table below are calm.
-   3. Tap **Capture**, type the mass you really used in grams, then **Set**. The Pi averages 5
-      seconds.
-   4. Take the weight off.
+   This decides which way a weight pulls on the cells. The settling and averaging times (10 s
+   and 15 s) can stay. Tap **Start**.
+4. **Known loads**: each load is captured between two zeros, the way the
+   [full calibration](help:balance/full-calibration#zeros) does it:
+   1. With nothing on the platform (the fixture stays on), tap **Capture the zero**.
+   2. Put the weight exactly where the next line of the *Suggested plan* says: on the
+      platform balance on the cross, 250 or 500 mm out on an arm; on the floor balance on the
+      model, a distance in front of or behind its rod. Wait until the cells say **steady**.
+   3. Tap **Capture**, type the mass you really used in grams, then **Set**.
+   4. Take the weight off and tap **Off: capture the zero** on the same line.
 
-   A tick marks each captured line. One weight at the centre is already enough; more
-   weights show up a misplaced one. The lines marked *Optional* are pulls over a pulley at
-   the table edge (a string tied at the centre, led level over the edge): they give the
-   horizontal cells (4 to 6 on the platform balance) their scales too. A push by hand does
-   not count: its force is not known.
-5. **Next** fits the scales. **Check and save** shows:
+   A tick marks each captured line. One weight is already enough; more weights show up a
+   misplaced one. The lines marked *Optional* are pulls over a pulley (a string tied to the
+   post at the centre, led level over the pulley): they give the horizontal cells (4 to 6 on
+   the platform balance) their scales too. A push by hand does not count: its force is not
+   known. The calibration is kept on the tunnel computer as it goes.
+5. **Fit** fits the scales. **Result** shows:
    * which loads are now **calibrated (cell scales)** and which are **still nominal**;
    * notes such as *Cell 4 did not move with these loads: it keeps its rated value*;
    * for each captured load, how far off the balance now reads it, in N and N·m.
 6. A load far off the others was probably not where you entered it, or the platform was
-   still moving: remove it with its **×** button, or go **Back** and capture it again. Then tap
-   **Save calibration**.
+   still moving: remove it with its **×** button, then go **Back** and capture it again if you
+   want it in. Then tap **Save calibration**.
 
 ## What you should see {#result}
 
@@ -79,10 +78,9 @@ The differences in the check table should be a few grams' worth: 1 g of weight i
 
 ## After the calibration {#after}
 
-* **Standing as mounted:** if the balance stood during the calibration as it is mounted,
-  the tare from step 3 becomes the balance's zero. If not (calibrated platform up on the
-  desk, mounted platform down on the ceiling), the platform's own weight now pulls the other
-  way: once it is mounted, **tare** it there. The [Model](app:model) screen asks for it.
+* **Tare it** once it is mounted, the fixture off and the model on: the calibration's zeros
+  were taken with the fixture on (and maybe standing otherwise than mounted). The
+  [Model](app:model) screen asks for it.
 * **Tare again** whenever the model is changed: it weighs differently. A change of the angle
   of attack needs no tare.
 * **In the tunnel:** make the **full calibration** (*Full: measured matrix* in the first

@@ -52,28 +52,36 @@ def test_demo_end_to_end(tmp_path):
         admin = httpx.Client(base_url=base, timeout=10)
         assert admin.post("/api/auth/unlock", json={"pin": "1234"}).status_code == 200
 
-        def calibrate() -> dict:
+        def session(method: str, plan: list[dict]) -> dict:
+            """A calibration session on the simulated balance: zero, then each load and a zero."""
             bal = admin.get("/api/balance").json()
             standing = "down" if bal["setup"]["mount"] == "inverted" else "up"
-            sensors: set[str] = set()
-
-            def capture(load):
-                r = admin.post("/api/calibration/capture", json={"kind": "balance", "seconds": 1, "load": load})
-                assert r.status_code == 200, r.text
-                sensors.add(r.json()["sensors"])
-                return r.json()["raw"]
-
-            zero = capture(None)
-            pts = [{"raw": capture({k: p[k] for k in ("grams", "dir", "point")}), **{k: p[k] for k in ("grams", "dir", "point")}}
-                   for p in bal["plan"]]
-            assert len(sensors) == 1
-            r = admin.post("/api/calibrations/balance",
-                           json={"zero": zero, "standing": standing, "points": pts, "save": True, "sensors": sensors.pop()})
+            r = admin.post("/api/balance/calibration", json={"method": method, "standing": standing, "settle_s": 0.5,
+                                                             "average_s": 1})
             assert r.status_code == 200, r.text
-            assert admin.get("/api/balance").json()["state"] == "calibrated"
+
+            def capture(kind: str, load: dict | None = None) -> None:
+                r = admin.post("/api/balance/calibration/capture", json={"kind": kind, "load": load})
+                assert r.status_code == 200, r.text
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    view = admin.get("/api/balance/calibration").json()
+                    if view["capture"] is None:
+                        assert view["error"] is None, view["error"]
+                        return
+                    time.sleep(0.2)
+                raise AssertionError("the capture did not end")
+
+            capture("zero")
+            for i, p in enumerate(plan):
+                capture("load", {"name": p["name"], "plan": i, **{k: p[k] for k in ("grams", "dir", "point")}})
+                capture("zero")
+            r = admin.post("/api/balance/calibration/fit", json={"save": method != "check"})
+            assert r.status_code == 200, r.text
             return r.json()["worst"]
 
-        worst = calibrate()  # the floor balance
+        worst = session("matrix", admin.get("/api/balance").json()["plan"])  # the floor balance
+        assert admin.get("/api/balance").json()["state"] == "calibrated"
         assert worst["Fz"] < 0.05 and worst["My"] < 0.005
         six = next(p["setup"] for p in admin.get("/api/balance").json()["presets"] if p["key"] == "platform6")
         r = admin.put("/api/balance", json={"setup": six})
@@ -84,8 +92,10 @@ def test_demo_end_to_end(tmp_path):
         while time.time() < deadline and not httpx.get(base + "/api/state").json()["values"].get("yaw", {}).get("fresh"):
             time.sleep(0.5)
         assert httpx.get(base + "/api/state").json()["values"]["yaw"]["fresh"], "no yawing moment from the 6-component balance"
-        worst = calibrate()  # the platform balance, mounted (platform down)
-        assert worst["Fz"] < 0.05 and worst["Fy"] < 0.05 and worst["Mz"] < 0.005
+        # mounted (platform down): the repeat cases checked against the calibration in use
+        plan = [p for p in r.json()["plan"] if p["name"] in ("R01", "R02")]
+        worst = session("check", plan)
+        assert worst["Fz"] < 0.05 and worst["Fx"] < 0.05 and worst["My"] < 0.01
     finally:
         server.should_exit = True
         th.join(timeout=10)

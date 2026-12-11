@@ -2,7 +2,7 @@
    left, x downstream, y up the page, z out of it) with the cells that measure along z as numbered
    dots and those along x or y as numbered squares with an arrow on their line of action; and a
    side view (x–z) with the cells' heights and the model's point. Drawn in the balance's own
-   frame, from O (the centre of the platform's underside). The calibration wizard adds its loads. */
+   frame, from O (the platform balance: the centre of the platform's top surface). The calibration wizard adds its loads. */
 import type { BalanceCell, LoadDir, Point3 } from '../api/models';
 import { axisOf, signOf } from '../lib/balance';
 import { fmt } from '../lib/format';

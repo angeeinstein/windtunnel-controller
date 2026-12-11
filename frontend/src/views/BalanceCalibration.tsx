@@ -1,20 +1,21 @@
-/* The force balance on the Calibration screen (D50, D65): its state (calibrated with weights, or
-   nominal from its geometry), the cells now, tare, its setup, and the weight calibration: tare,
-   then known loads one at a time (weights and pulls over a pulley at points in 3D, following the
-   suggested plan or not), a least-squares fit and how far off each load it reads. */
-import { useRef, useState } from 'react';
+/* The force balance on the Calibration screen (D50, D65, D67): its state (calibrated with weights,
+   or nominal from its geometry), the cells now, tare, its setup, and the weight calibration. The
+   calibration is a session kept on the Pi: a zero, then each known load (weights and pulls over a
+   pulley at points in 3D, from the plan or not) followed by a zero, each reading settled and
+   averaged on the Pi; then a least-squares fit and how far off each load it reads. */
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage } from '../api/client';
-import type { BalanceFit, BalanceInfo, BalanceMethod, BalancePoint, CalibrationsResponse, LoadDir, LoadName, PlanItem, Point3 } from '../api/models';
-import { LOAD_DIRS, LOAD_WORDS, loadDirText, loadUnit, NOMINAL_TEXT, pointText, setupKey, STATE_WORDS, statesText, useBalance } from '../lib/balance';
+import type { BalanceFit, BalanceInfo, CalCase, CalibrationsResponse, CalMethod, CalView, LoadDir, LoadName, PlanItem, Point3, Steadiness } from '../api/models';
+import { LOAD_DIRS, LOAD_WORDS, loadDirText, loadUnit, NOMINAL_TEXT, pointText, STATE_WORDS, statesText, useBalance } from '../lib/balance';
 import { fmt } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { modelTitle } from '../lib/model';
-import { useLive } from '../store/live';
+import { onEvent, serverNow, useLive } from '../store/live';
 import { BalanceTop, type LoadMark } from '../ui/BalanceDrawing';
 import { adminAction, confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { ModelDrawing, type Mark } from '../ui/ModelDrawing';
-import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
+import { openOverlay, toast, type Close } from '../ui/overlay-store';
 import { openBalanceSetup } from './channelOpen';
 import { HelpButton } from '../ui/HelpButton';
 
@@ -172,108 +173,184 @@ export function BalancePanel({ cal, onSaved }: { cal: CalibrationsResponse; onSa
 
 // ---------------------------------------------------------------- the wizard
 type Step = 0 | 1 | 2 | 3;
-const STEPS = ['Quick or full', 'Tare', 'Known loads', 'Check and save'];
+const STEPS = ['Kind', 'Settings', 'Known loads', 'Result'];
 const optional = (it: PlanItem) => it.text.startsWith('Optional');
+const METHOD_WORDS: Record<CalMethod, string> = { matrix: 'full calibration', scales: 'quick calibration', check: 'check' };
+type LoadBody = { name: string; plan: number | null; grams: number; dir: LoadDir; point: Point3 };
+const EXPORT_URL = '/api/balance/calibration/export.csv';
+/** The touchscreen at the tunnel opens the UI on the Pi itself: a download or a file picked would be the Pi's. */
+const onTouchscreen = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
-type Captured = BalancePoint & { plan?: number };
+/** The calibration session on the Pi, kept current by its event, and read again whenever the
+    connection to the Pi opens (events missed while it was down: a capture that ended meanwhile). */
+function useCalView(): [CalView | null, (v: CalView) => void] {
+  const [view, setView] = useState<CalView | null>(null);
+  const open = useLive((s) => s.conn === 'open');
+  useEffect(() => onEvent('balance.calibration', (d) => setView(d as unknown as CalView)), []);
+  useEffect(() => {
+    if (!open) return;
+    let on = true;
+    void api.get('/api/balance/calibration').then((v) => on && setView(v), fail);
+    return () => {
+      on = false;
+    };
+  }, [open]);
+  return [view, setView];
+}
+
+/** Each cell's steadiness over the last 5 s, asked for every second while `on`. */
+function useSteadiness(on: boolean): Steadiness['cells'] | null {
+  const [cells, setCells] = useState<Steadiness['cells'] | null>(null);
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    const tick = () => void api.get('/api/balance/calibration/steadiness').then((r) => live && setCells(r.cells), () => undefined);
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
+  }, [on]);
+  return cells;
+}
+
+/** Re-renders every 250 ms while `on` (a countdown). */
+function useTicker(on: boolean): void {
+  const [, setN] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const id = window.setInterval(() => setN((n) => n + 1), 250);
+    return () => window.clearInterval(id);
+  }, [on]);
+}
+
+const caseText = (c: CalCase, mp: Point3) => loadText(c, mp);
+/** How far the cells came back to zero after a case: the largest, in N (rated scale). */
+const returnN = (c: CalCase) => (c.return_n ? Math.max(...Object.values(c.return_n).map(Math.abs)) : null);
 
 function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: BalanceInfo; onSaved: () => void }) {
   const M = useLive((s) => s.constants);
   const values = useLive((s) => s.values);
   const info = useBalance((s) => s.info) ?? first;
   const { cells, model_point: mp } = info.setup;
+  const [view, setView] = useCalView();
+  const S = view?.session ?? null;
+  const cases = view?.cases ?? [];
   const [step, setStep] = useState<Step>(0);
-  // quick: each cell's scale (weights on the platform are enough); full: the measured matrix
-  const [method, setMethod] = useState<BalanceMethod | null>(null);
-  const plan = method === 'scales' ? info.plan_quick : info.plan;
+  // a new calibration's choices
+  const [method, setMethod] = useState<CalMethod | null>(null);
   const [standing, setStanding] = useState<'up' | 'down'>(info.setup.mount === 'inverted' ? 'down' : 'up');
-  const [zero, setZero] = useState<Record<string, number> | null>(null);
-  // Turned over, the platform's own weight acts the other way: a tare taken before is no longer
-  // the zero, so it is dropped and taken again.
-  const changeStanding = (s: 'up' | 'down') => {
-    if (s === standing) return;
-    setStanding(s);
-    setZero(null);
-    setSensors(null);
-  };
-  const [points, setPoints] = useState<Captured[]>([]);
-  // the cells the tare was read from: the Pi refuses a fit when they were changed since
-  const [sensors, setSensors] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [saving, setSaving] = useState(false);
-  // The balance set up again meanwhile (on another screen): what was captured belongs to the old
-  // cells, so the calibration starts again.
-  const [setupOf, setSetupOf] = useState(() => setupKey(first.setup));
-  const [restarted, setRestarted] = useState(false);
-  if (setupKey(info.setup) !== setupOf) {
-    setSetupOf(setupKey(info.setup));
-    setStep(method ? 1 : 0);
-    setZero(null);
-    setPoints([]);
-    setSensors(null);
-    setRestarted(true);
-  }
-  // the load being set up by hand
+  const [settle, setSettle] = useState(10);
+  const [average, setAverage] = useState(15);
+  const [planFile, setPlanFile] = useState<{ name: string; text: string } | null>(null);
+  const [offset, setOffset] = useState<Point3>([0, 0, 0]);
+  const [startErr, setStartErr] = useState('');
+  const [starting, setStarting] = useState(false);
+  // the load set up by hand
   const [dir, setDir] = useState<LoadDir>('down');
-  const [where, setWhere] = useState<'model' | 'point'>('model');
+  const [where, setWhere] = useState<'model' | 'point'>('point');
   const [front, setFront] = useState(false);
   const [dist, setDist] = useState<number | null>(null);
   const [xyz, setXyz] = useState<Point3>([0, 0, 0]);
   const [grams, setGrams] = useState<number | null>(null);
-
-  // The fit with the points it was made from: shown only while those are still the points.
-  const [fitOf, setFitOf] = useState<{ points: Captured[]; fit: BalanceFit } | null>(null);
-  const fit = fitOf && fitOf.points === points ? fitOf.fit : null;
+  // the result
+  const [fit, setFit] = useState<BalanceFit | null>(null);
   const [fitErr, setFitErr] = useState('');
-  const dismiss = useDismiss(close);
-  // as the server checks: at least two loads more than there are cells, so the check can show a
-  // load that was not where it was entered
-  // (the quick one has no minimum: one weight at the centre may be enough)
-  const needed = method === 'scales' ? 1 : cells.length + 2;
+  const [saving, setSaving] = useState(false);
+
+  const capturing = view?.capture ?? null;
+  const steadiness = useSteadiness(step === 2);
+  const running = !!S && !S.saved && !view?.stale; // a calibration that can go on
+  // the kind shown: the one being set up (steps 1–2), else the session's
+  const m: CalMethod = (step <= 1 ? method : null) ?? S?.method ?? method ?? 'matrix';
+  const plan = S?.plan ?? [];
+  const pending = cases.find((c) => c.reading === null) ?? null;
+  const complete = cases.filter((c) => c.reading !== null);
+  const [sending, setSending] = useState(false);
+  const askable = running && !sending && !capturing; // captures can be asked for
+  const canZero = askable;
+  const canLoad = askable && (view?.readings ?? 0) > 0 && !pending;
+  useTicker(!!capturing || (step === 2 && canLoad));
+  // the last zero's age now (the view is sent only when something changes)
+  const zeroAge = view?.zero_age_s == null || view.server_time == null ? null : view.zero_age_s + (serverNow() - view.server_time / 1e6);
+  const zeroOld = canLoad && zeroAge !== null && zeroAge > (view?.chain_s ?? 120);
+  const needed = m === 'matrix' ? cells.length + 2 : 1;
+  // steady: every cell with data stays put (a cell without data shows — and does not count)
+  const allSteady = !!steadiness && cells.every((c) => !steadiness[c.id] || steadiness[c.id]!.steady);
+  const planOf = (k: CalMethod | null) => (k === 'scales' ? info.plan_quick : info.plan);
+  const planCount = planFile ? planFile.text.split(/\r?\n/).filter((l) => l.replace(/[,;\s]/g, '')).length - 1 : planOf(method).length;
+  // the session gone (discarded here or elsewhere): back to the start
+  if (view && !S && step >= 2) setStep(0);
   const point: Point3 | null = where === 'model' ? (dist === null ? null : [mp[0] + (front ? -dist : dist), mp[1], mp[2]]) : xyz;
 
-  const capture = (load: { grams: number; dir: LoadDir; point: Point3 } | null, then: (raw: Record<string, number>, sensors: string) => void) =>
+  const capture = (kind: 'zero' | 'load', load: LoadBody | null = null) =>
     adminAction(async () => {
-      setBusy(true);
+      setSending(true);
       try {
-        const r = await api.post('/api/calibration/capture', { body: { kind: 'balance', seconds: 5, load: load ? { ...load, standing } : null } });
-        if (r.raw) then(r.raw, r.sensors);
+        setView(await api.post('/api/balance/calibration/capture', { body: { kind, load } }));
       } finally {
-        setBusy(false);
+        setSending(false);
       }
     }, WHY);
-  const add = (load: { grams: number; dir: LoadDir; point: Point3 }, plan?: number) => capture(load, (raw) => setPoints((p) => [...p, { ...load, raw, plan }]));
-  const body = (pts: Captured[]) => ({ method: method ?? 'matrix', zero: zero!, standing, points: pts.map(({ raw, grams, dir, point }) => ({ raw, grams, dir, point })), sensors: sensors ?? '' });
+  const askGrams = (g: number, then: (g: number) => void) =>
+    keypad({ title: 'Mass on it', unit: 'g', value: g, min: 0.1, max: 20000, dig: 1, hint: 'The mass you put on (weighed, if you can): it is used as it is entered.', onOk: then });
 
-  // The fit for these points (shown in the last step). An expired PIN goes back to adminAction,
-  // which asks for it again; other errors are shown with a way to try again.
-  // Only the latest request's answer counts (loads removed one after another).
-  const fitReq = useRef(0);
-  const refit = (pts: Captured[]) => {
-    if (!zero) return;
-    setFitErr('');
-    const n = ++fitReq.current;
+  // A new calibration (the plan file is checked first: a bad one changes nothing). One in
+  // progress with captured cases is replaced only after saying how many are lost.
+  const doStart = (replace: boolean) =>
     adminAction(async () => {
+      setStartErr('');
+      setStarting(true);
       try {
-        const f = await api.post('/api/calibrations/balance', { body: body(pts) });
-        if (n === fitReq.current) setFitOf({ points: pts, fit: f });
+        const body = { method: method!, standing, settle_s: settle, average_s: average, replace, ...(planFile && method !== 'check' ? { csv: planFile.text, offset } : {}) };
+        const v = await api.post('/api/balance/calibration', { body });
+        if (v.warnings.length) toast(v.warnings.join(' '), 'info');
+        setView(v);
+        setStep(2);
       } catch (e) {
         if (e instanceof ApiError && e.code === 'admin_required') throw e;
-        if (n === fitReq.current) setFitErr(errorMessage(e));
+        setStartErr(errorMessage(e));
+      } finally {
+        setStarting(false);
+      }
+    }, WHY);
+  const start = () =>
+    S && !S.saved && cases.length
+      ? confirmDialog(
+          'Replace the calibration in progress?',
+          `The ${METHOD_WORDS[S.method]} in progress has ${cases.length} load case${cases.length === 1 ? '' : 's'} that were not saved. They are lost.`,
+          'Replace it',
+          () => doStart(true),
+          'danger',
+        )
+      : doStart(true);
+
+  const refit = () => {
+    setFitErr('');
+    setFit(null);
+    adminAction(async () => {
+      try {
+        setFit(await api.post('/api/balance/calibration/fit', { body: {} }));
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'admin_required') throw e;
+        setFitErr(errorMessage(e));
       }
     }, WHY);
   };
-  const remove = (p: Captured, again: boolean) => {
-    const next = points.filter((q) => q !== p);
-    setPoints(next);
-    if (again) refit(next);
-  };
+  const remove = (c: CalCase, again: boolean) =>
+    confirmDialog('Remove this load case?', `${c.name ? `${c.name}: ` : ''}${caseText(c, mp)}. Its zeros stay. You can capture it again.`, 'Remove', () =>
+      adminAction(async () => {
+        setView(await api.delete('/api/balance/calibration/cases/{case_id}', { path: { case_id: c.id } }));
+        if (again) refit();
+      }, WHY),
+    );
   const save = () => {
     if (saving) return;
     adminAction(async () => {
       setSaving(true);
       try {
-        await api.post('/api/calibrations/balance', { body: { ...body(points), save: true, note: M ? `with ${modelTitle(M)}` : '' } });
+        await api.post('/api/balance/calibration/fit', { body: { save: true, note: M ? `with ${modelTitle(M)}` : '' } });
       } finally {
         setSaving(false);
       }
@@ -282,37 +359,37 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
       toast('Balance calibration saved');
     }, WHY);
   };
+  const discard = () =>
+    confirmDialog('Discard this calibration?', `The ${cases.length} load cases captured are lost.`, 'Discard', () =>
+      adminAction(async () => setView(await api.delete('/api/balance/calibration')), WHY), 'danger');
+  const fileInput = useRef<HTMLInputElement>(null);
+  const readFile = (input: HTMLInputElement) => {
+    const f = input.files?.[0];
+    input.value = ''; // the same file picked again (after fixing it) is read again
+    if (!f) return;
+    void f.text().then((text) => setPlanFile({ name: f.name, text }), fail);
+  };
 
-  // An airfoil's extent is known (another model is drawn as an outline only): weights must be on it.
-  const reach = M && M.kind === 'airfoil' ? { front: M.pivot * 1000, behind: (M.chord - M.pivot) * 1000 } : null;
-  const offModel = where === 'model' && dist !== null && reach !== null && (front ? dist > reach.front + 0.05 : dist > reach.behind + 0.05);
-  const marks: LoadMark[] = points.map((p) => ({ point: p.point, dir: p.dir }));
+  const ask = (title: string, unit: string, value: number | null, min: number, max: number, hint: string, onOk: (v: number) => void, dig = 1) =>
+    keypad({ title, unit, value, min, max, dig, hint, onOk });
+
+  // the drawing: every captured load, and the one set up by hand
+  const marks: LoadMark[] = cases.map((c) => ({ point: c.point, dir: c.dir }));
   if (step === 2 && point) marks.push({ point, dir, current: true });
-  // The model's drawing (from the side, flow from the left) shows weights and downstream pulls;
-  // pulls upstream or across are on the top view only.
   const sideKind = (d: LoadDir): Mark['kind'] | null => (d === 'down' ? 'mass' : d === '+x' ? 'pull' : null);
-  const modelMarks: Mark[] = points.flatMap((p) => {
-    const d = onModel(p.point, mp);
-    const kind = sideKind(p.dir);
-    return d === null || !kind ? [] : [{ pos_mm: d, kind, label: `${fmt(p.grams, 0)} g` }];
+  const modelMarks: Mark[] = cases.flatMap((c) => {
+    const d = onModel(c.point, mp);
+    const kind = sideKind(c.dir);
+    return d === null || !kind ? [] : [{ pos_mm: d, kind, label: `${fmt(c.grams, 0)} g` }];
   });
   const curKind = sideKind(dir);
   if (step === 2 && where === 'model' && dist !== null && curKind) modelMarks.push({ pos_mm: front ? -dist : dist, kind: curKind, label: grams ? `${fmt(grams, 0)} g` : 'here', current: true });
+  const dims = M ? { kind: M.kind, name: M.model, shape: M.shape, chord: M.chord, span: M.span, pivot: M.pivot, area: M.area, ref_offset: M.ref_offset } : null;
+  const reach = M && M.kind === 'airfoil' ? { front: M.pivot * 1000, behind: (M.chord - M.pivot) * 1000 } : null;
+  const offModel = where === 'model' && dist !== null && reach !== null && (front ? dist > reach.front + 0.05 : dist > reach.behind + 0.05);
+  const ready = point !== null && grams !== null && !offModel;
 
-  const canNext = step === 0 ? !!method : step === 1 ? !!zero : step === 2 ? points.length >= needed : false;
-  const why =
-    step === 0 && !method
-      ? 'Choose one.'
-      : step === 1 && !zero
-        ? 'Tare first.'
-        : step === 2 && points.length < needed
-          ? method === 'scales'
-            ? 'Next: capture a weight.'
-            : `Next: ${needed - points.length} more load${needed - points.length === 1 ? '' : 's'} (at least ${needed} for ${cells.length} cells).`
-        : '';
-  const ask = (title: string, unit: string, value: number | null, min: number, max: number, hint: string, onOk: (v: number) => void) =>
-    keypad({ title, unit, value, min, max, dig: 1, hint, onOk });
-
+  const lastZero = view?.last_zero ?? null;
   const live = (
     <div className="tw">
       <table className="t">
@@ -320,19 +397,22 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
           <tr>
             <th>Load cell</th>
             <th className="r">Now</th>
-            {zero ? <th className="r">Change from zero</th> : null}
+            {lastZero ? <th className="r">Change from the last zero</th> : null}
+            <th className="r">Last 5 s</th>
           </tr>
         </thead>
         <tbody>
           {cells.map((c, i) => {
             const v = c.channel ? values[c.channel] : undefined;
+            const st = steadiness?.[c.id];
             return (
               <tr key={c.id}>
                 <td>
                   <b>{i + 1}</b> {c.label}
                 </td>
                 <td className="r num">{v?.fresh ? fmt(v.v, 0) : '—'}</td>
-                {zero ? <td className="r num">{v?.fresh && v.v !== null && zero[c.id] !== undefined ? fmt(v.v - zero[c.id], 0) : '—'}</td> : null}
+                {lastZero ? <td className="r num">{v?.fresh && v.v !== null && lastZero[c.id] !== undefined ? fmt(v.v - lastZero[c.id], 0) : '—'}</td> : null}
+                <td className="r">{!st ? <span className="faint">—</span> : st.steady ? <span className="pill ok">steady</span> : <span className="pill warn">moving</span>}</td>
               </tr>
             );
           })}
@@ -340,46 +420,123 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
       </table>
     </div>
   );
+  // A capture button: marked while a cell still moves (the capture works all the same; the case is flagged)
+  const capLabel = (what: string) => (allSteady || !steadiness ? what : `${what} (still moving)`);
+  const secs = capturing ? fmt(Math.max(0, capturing.until / 1e6 - serverNow()), 0) : '';
+  const phase = capturing ? `${capturing.phase === 'settling' ? 'Settling' : 'Averaging'}… ${secs} s` : '';
+  const capCls = (pri: boolean) => `btn ${allSteady || !steadiness ? (pri ? 'pri' : '') : 'warn'}`;
 
-  const dims = M ? { kind: M.kind, name: M.model, shape: M.shape, chord: M.chord, span: M.span, pivot: M.pivot, area: M.area, ref_offset: M.ref_offset } : null;
-  const ready = point !== null && grams !== null && !offModel;
+  const status = !view ? null : capturing ? (
+    <div className="note bcap">
+      <b>
+        {capturing.phase === 'settling' ? 'Settling' : 'Averaging'} the {capturing.kind === 'zero' ? 'zero' : 'load'}… {secs} s
+      </b>
+      <span className="muted">{capturing.phase === 'settling' ? 'Waiting for the cells to settle; then they are averaged.' : 'Do not touch the balance.'}</span>
+      <button className="btn sm" onClick={() => adminAction(async () => setView(await api.post('/api/balance/calibration/cancel')), WHY)}>
+        Cancel
+      </button>
+    </div>
+  ) : pending ? (
+    <div className="note bcap">
+      <b>Take the load off ({pending.name ? `${pending.name}, ` : ''}{caseText(pending, mp)}), then capture the zero.</b>
+      <button className={capCls(true)} disabled={!canZero} onClick={() => capture('zero')}>
+        {capLabel('Capture the zero')}
+      </button>
+    </div>
+  ) : (view.readings ?? 0) === 0 ? (
+    <div className="note bcap">
+      <b>Take every load off the balance (the fixture stays on), then capture the first zero.</b>
+      <button className={capCls(true)} disabled={!canZero} onClick={() => capture('zero')}>
+        {capLabel('Capture the zero')}
+      </button>
+    </div>
+  ) : zeroOld ? (
+    <div className="note bcap warn">
+      <b>The last zero is {fmt((zeroAge ?? 0) / 60, 0)} min old: with nothing on, capture a fresh one before the next load.</b>
+      <button className={capCls(true)} disabled={!canZero} onClick={() => capture('zero')}>
+        {capLabel('Capture a fresh zero')}
+      </button>
+    </div>
+  ) : running ? (
+    <div className="note bcap ok">
+      <b>Put on the next load, wait until the cells are steady, then press its Capture.</b>
+    </div>
+  ) : null;
+  // the same in a few words in the footer, always in sight (the plan is far down on the kiosk)
+  const short = capturing
+    ? `${capturing.kind === 'zero' ? 'Zero' : 'Load'}: ${phase}`
+    : pending
+      ? 'Take the load off, then capture the zero.'
+      : zeroOld
+        ? 'The last zero is old: capture a fresh one.'
+        : '';
+
+  const canNext = step === 0 ? running || !!method : step === 1 ? !!method : step === 2 ? complete.length >= needed && !capturing && !S?.saved : false;
+  const why =
+    step === 0 && !canNext
+      ? 'Choose one.'
+      : step === 2 && short
+        ? short
+        : step === 2 && complete.length < needed
+          ? `Next: ${needed - complete.length} more load case${needed - complete.length === 1 ? '' : 's'}${m === 'matrix' ? ` (at least ${needed} for ${cells.length} cells)` : ''}.`
+          : '';
+  const goNext = () => {
+    if (step === 0) setStep(running && !method ? 2 : 1);
+    else if (step === 1) start();
+    else if (step === 2) {
+      refit();
+      setStep(3);
+    }
+  };
+  const exportLink = cases.length && !onTouchscreen ? (
+    <a className="btn" href={EXPORT_URL} download>
+      <Icon name="export" />
+      Export CSV
+    </a>
+  ) : null;
 
   return (
     <Modal
-      title="Calibrate force balance"
-      help={method === 'matrix' ? 'balance/full-calibration' : 'balance/quick-calibration'}
+      title={m === 'check' ? 'Check the balance calibration' : 'Calibrate force balance'}
+      help={m === 'matrix' ? 'balance/full-calibration' : m === 'check' ? 'balance/full-calibration#check-mounted' : 'balance/quick-calibration'}
       close={close}
       wide
-      unsaved={zero || points.length ? 'Discard this calibration? The captured loads are lost.' : null}
       footer={
         <>
           {step > 0 ? (
-            <button className="btn" onClick={() => setStep((step - 1) as Step)}>
+            <button
+              className="btn"
+              onClick={() => {
+                if (step === 3) setStep(2);
+                else {
+                  setMethod(null); // back to the start: Next continues the calibration in progress
+                  setStep(0);
+                }
+              }}
+            >
               <Icon name="back" />
               Back
             </button>
           ) : (
-            <button className="btn" onClick={dismiss}>
-              Cancel
+            <button className="btn" onClick={close}>
+              Close
             </button>
           )}
+          {step >= 2 ? exportLink : null}
           <span className="muted" style={{ flex: 1, fontSize: 13, textAlign: 'right' }}>
             {why}
           </span>
           {step < 3 ? (
-            <button
-              className="btn pri"
-              disabled={!canNext || busy}
-              onClick={() => {
-                if (step === 2) refit(points);
-                setStep((step + 1) as Step);
-              }}
-            >
-              Next
+            <button className="btn pri" disabled={!canNext || starting} onClick={goNext}>
+              {step === 1 ? (starting ? 'Starting…' : 'Start') : step === 2 ? (m === 'check' ? 'See the check' : 'Fit') : 'Next'}
               <Icon name="next" />
             </button>
+          ) : m === 'check' ? (
+            <button className="btn pri" onClick={close}>
+              Done
+            </button>
           ) : (
-            <button className="btn pri" disabled={!fit || saving} onClick={save}>
+            <button className="btn pri" disabled={!fit || saving || !!S?.saved} onClick={save}>
               {saving ? 'Saving…' : 'Save calibration'}
             </button>
           )}
@@ -397,121 +554,175 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
 
         {step === 0 ? (
           <>
+            {S && view?.stale ? (
+              <div className="note warn">The calibration in progress was made with the balance as it was set up before. Start a new one.</div>
+            ) : S && S.saved ? (
+              <div className="note ok bcap">
+                <span>
+                  The last {METHOD_WORDS[S.method]} was saved {S.saved} ({cases.length} load cases).
+                </span>
+                {exportLink}
+              </div>
+            ) : S ? (
+              <div className="note bcap">
+                <span>
+                  <b>A {METHOD_WORDS[S.method]} is in progress</b>, started {new Date(S.started / 1000).toLocaleString()}: {complete.length} load case
+                  {complete.length === 1 ? '' : 's'} captured{pending ? ', one waiting for its zero' : ''}. It is kept on the Pi.
+                </span>
+                <button
+                  className="btn pri"
+                  onClick={() => {
+                    setMethod(null);
+                    setStep(2);
+                  }}
+                >
+                  Continue
+                </button>
+                <button className="btn danger" onClick={discard}>
+                  Discard
+                </button>
+              </div>
+            ) : null}
+            {running ? <span className="cs-lab">Or start a new one (it replaces the one in progress):</span> : null}
             <div className="cs-types" role="radiogroup" aria-label="Which calibration">
               {(
                 [
                   ['scales', 'Quick: cell scales', 'Weights on the platform are enough. Keeps the geometry and measures how much each cell reads per newton. For a balance on a desk, or a first calibration.'],
-                  ['matrix', 'Full: measured matrix', `Needs the whole plan: weights and pulls along each direction, at least ${cells.length + 2} loads. Measures how every load shows on every cell, so the geometry need not be exact. For the balance in the tunnel.`],
+                  ['matrix', 'Full: measured matrix', `Needs the whole plan: weights and pulls along each direction, at least ${cells.length + 2} loads. Measures how every load shows on every cell, so the geometry need not be exact.`],
+                  ['check', 'Check with known loads', 'A few known loads read with the calibration in use, nothing changed. After mounting the balance elsewhere (from the table to the ceiling), to see that the calibration still holds.'],
                 ] as const
               ).map(([k, t, sub]) => (
-                <button
-                  key={k}
-                  type="button"
-                  role="radio"
-                  aria-checked={method === k}
-                  className={`cs-type ${method === k ? 'on' : ''}`}
-                  disabled={!!points.length}
-                  onClick={() => {
-                    setMethod(k);
-                    setWhere(k === 'scales' ? 'point' : 'model'); // the quick one is often on a desk, without the model
-                  }}
-                >
+                <button key={k} type="button" role="radio" aria-checked={method === k} className={`cs-type ${method === k ? 'on' : ''}`} onClick={() => setMethod(k)}>
                   <b>{t}</b>
                   <span>{sub}</span>
                 </button>
               ))}
             </div>
-            {points.length ? <small className="cs-used">To change this, tare again (the loads captured so far are discarded).</small> : null}
           </>
         ) : null}
 
         {step === 1 ? (
           <>
-            {restarted ? <div className="note warn">The balance was set up again meanwhile: the calibration starts again with its cells. Tare first.</div> : null}
             <div className="field">
-              <span className="cs-lab">How does the balance stand now?</span>
+              <span className="cs-lab">How does the balance stand during the calibration?</span>
               <div className="seg" role="radiogroup" aria-label="How the balance stands">
-                <button role="radio" aria-checked={standing === 'up'} className={standing === 'up' ? 'on' : ''} onClick={() => changeStanding('up')} disabled={!!points.length}>
-                  Platform up (on a table)
+                <button role="radio" aria-checked={standing === 'up'} className={standing === 'up' ? 'on' : ''} onClick={() => setStanding('up')}>
+                  Platform up (on a table or the floor)
                 </button>
-                <button role="radio" aria-checked={standing === 'down'} className={standing === 'down' ? 'on' : ''} onClick={() => changeStanding('down')} disabled={!!points.length}>
-                  Platform down (mounted on the ceiling)
+                <button role="radio" aria-checked={standing === 'down'} className={standing === 'down' ? 'on' : ''} onClick={() => setStanding('down')}>
+                  Platform down (on the ceiling)
                 </button>
               </div>
-              <small className="hint faint">A weight pulls down: towards the platform or away from it depending on this. The same for the whole calibration.</small>
+              <small className="hint faint">
+                Sets which way a weight pulls. Calibrated one way, the calibration holds the other way too: tare after mounting.
+              </small>
             </div>
-            <ol style={{ margin: 0, paddingLeft: 20 }}>
-              <li>Stop the fan.</li>
-              <li>
-                If the model is on the balance, set it to <b>0°</b>: places on the model are measured from its rod.
-              </li>
-              <li>Take everything off the model and the balance, then tare.</li>
-            </ol>
-            {live}
-            <button
-              className="btn pri"
-              disabled={busy}
-              onClick={() => {
-                const tare = () =>
-                  capture(null, (raw, sensors) => {
-                    setZero(raw);
-                    setSensors(sensors); // the cells this zero was read from: the fit is refused for others
-                    setPoints([]); // they were measured against the old zero
-                    setRestarted(false);
-                  });
-                if (points.length)
-                  confirmDialog('Tare again?', `The ${points.length} loads captured so far were measured against the old zero and are discarded.`, 'Tare again', tare);
-                else tare();
-              }}
-            >
-              {busy ? 'Averaging 5 s…' : zero ? 'Tare again (average 5 s)' : 'Tare (average 5 s)'}
-            </button>
-            {zero ? <div className="note ok">Tared. Next: the known loads.</div> : null}
+            <div className="field">
+              <span className="cs-lab">Times, the same for every reading</span>
+              <div className="bload-row">
+                <button className="btn" onClick={() => ask('Settling time', 's', settle, 0, 120, 'After pressing Capture, how long to wait before averaging: the cells settle after a load is put on or taken off.', setSettle, 0)}>
+                  Settle <b className="num">{fmt(settle, 0)} s</b>
+                </button>
+                <button className="btn" onClick={() => ask('Averaging time', 's', average, 1, 120, 'How long each reading is averaged (outliers left out). Longer is less noisy; the zeros before and after each load take out slow drift.', setAverage, 0)}>
+                  Average <b className="num">{fmt(average, 0)} s</b>
+                </button>
+                <span className="muted">
+                  {fmt(settle + average, 0)} s per reading, two per load case
+                  {planCount > 0 ? `: about ${fmt(((settle + average) * 2 + 60) * planCount / 60, 0)} min for ${planCount} cases with a minute per load to put it on` : ''}.
+                </span>
+              </div>
+            </div>
+            {method !== 'check' ? (
+              <div className="field">
+                <span className="cs-lab">Load plan</span>
+                <div className="seg" role="radiogroup" aria-label="Load plan">
+                  <button role="radio" aria-checked={!planFile} className={planFile ? '' : 'on'} onClick={() => setPlanFile(null)}>
+                    {planOf(method).length ? `The suggested plan (${planOf(method).length} cases)` : 'No plan (enter each load)'}
+                  </button>
+                  {onTouchscreen ? null : (
+                    <button role="radio" aria-checked={!!planFile} className={planFile ? 'on' : ''} onClick={() => fileInput.current?.click()}>
+                      {planFile ? `From ${planFile.name}` : 'From a CSV file…'}
+                    </button>
+                  )}
+                </div>
+                <input ref={fileInput} type="file" accept=".csv,text/csv,text/plain" hidden onChange={(e) => readFile(e.currentTarget)} />
+                {planFile ? (
+                  <>
+                    <small className="hint faint">
+                      Columns: name, direction (down, +x, −x, +y, −y), grams, x_mm, y_mm, z_mm (from O, the centre of the platform’s top surface). Other columns are
+                      ignored. Where the file’s points have their zero elsewhere (a fixture), add that offset:
+                    </small>
+                    <div className="bload-row">
+                      {[0, 1, 2].map((a) => (
+                        <button key={a} className="btn" onClick={() => ask(`Offset ${'xyz'[a]}`, 'mm', offset[a], -3000, 3000, 'Added to every point of the file.', (v) => setOffset((p) => p.map((u, k) => (k === a ? v : u)) as Point3))}>
+                          {'xyz'[a]} <b className="num">{fmt(offset[a], 1)} mm</b>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ) : (
+              <small className="muted">The check uses the suggested plan: capture any few loads of it (the repeat cases, for example).</small>
+            )}
+            {startErr ? <div className="note crit">{startErr}</div> : null}
           </>
         ) : null}
 
-        {step === 2 ? (
+        {step === 2 && S ? (
           <div className="bwiz">
             <div className="bwiz-main">
-              <p style={{ margin: 0 }}>
-                {method === 'scales'
-                  ? 'One weight at a time: put it on, wait until the readings are calm, capture, take it off. Each weight once is enough; any other loads work too.'
-                  : 'One load at a time: put the weight on, or hang it on a string led level over a pulley; wait until the readings are calm; capture; take it off. The plan below covers every load the balance measures; any other loads work too.'}
-              </p>
+              {view?.stale ? <div className="note crit">The balance’s cells were set up again since this calibration started: start a new one.</div> : null}
+              {S.saved ? <div className="note ok">This calibration was saved {S.saved}. To capture more, start a new one.</div> : null}
+              {view?.error ? <div className="note crit">{view.error}</div> : null}
+              {status}
+              {live}
               {plan.length ? (
                 <div className="bplan">
                   <div className="cs-sh" style={{ margin: 0 }}>
                     <span>
-                      <span className="cs-layer">Suggested plan</span>{' '}
+                      <span className="cs-layer">{S.plan_source === 'file' ? 'Plan from the file' : 'Suggested plan'}</span>{' '}
                       <b>
-                        {plan.filter((it, i) => !optional(it) && points.some((p) => p.plan === i)).length} of {plan.filter((it) => !optional(it)).length} done
+                        {plan.filter((it, i) => !optional(it) && complete.some((c) => c.plan === i)).length} of {plan.filter((it) => !optional(it)).length} done
                         {plan.some(optional) ? ` (and ${plan.filter(optional).length} optional)` : ''}
                       </b>
                     </span>
                   </div>
                   <ol className="bplan-l">
                     {plan.map((it, i) => {
-                      const done = points.filter((p) => p.plan === i).length;
+                      const done = complete.filter((c) => c.plan === i);
+                      const flagged = done.some((c) => c.flags.length);
+                      // this line's load on now: its capture running, or waiting for the zero after it
+                      const busyHere = !!capturing && (capturing.load as { plan?: number } | null)?.plan === i;
+                      const offHere = !capturing && pending?.plan === i;
                       return (
-                        <li key={i} className={`${done ? 'done' : ''} ${optional(it) ? 'opt' : ''}`}>
-                          <span className="bplan-ck">{done ? <Icon name="check" /> : i + 1}</span>
+                        <li key={i} className={`${done.length ? 'done' : ''} ${optional(it) ? 'opt' : ''}`}>
+                          <span className="bplan-ck">{done.length ? <Icon name="check" /> : it.name || i + 1}</span>
                           <span className="bplan-t">
-                            {it.text}
+                            {it.name ? <b>{it.name} </b> : null}
+                            {it.text || loadText(it, mp)}
                             <small>
                               {loadDirText(it.dir)} · {fmt(it.grams, 0)} g · {pointText(it.point)}
+                              {flagged ? ' · flagged' : ''}
                             </small>
                           </span>
-                          <button
-                            className={`btn sm ${done || optional(it) ? '' : 'pri'}`}
-                            disabled={busy}
-                            onClick={() =>
-                              ask('Weight used', 'g', it.grams, 1, 20000, `About ${fmt(it.grams, 0)} g is suggested; enter the mass you used.`, (g) =>
-                                add({ grams: g, dir: it.dir, point: it.point }, i),
-                              )
-                            }
-                          >
-                            {busy ? 'Averaging…' : done ? 'Again' : 'Capture'}
-                          </button>
+                          {busyHere ? (
+                            <button className="btn sm" disabled>
+                              {phase}
+                            </button>
+                          ) : offHere ? (
+                            <button className={`${capCls(true)} sm`} disabled={!canZero} title="Take the load off first" onClick={() => capture('zero')}>
+                              {capLabel('Off: capture the zero')}
+                            </button>
+                          ) : (
+                            <button
+                              className={done.length || optional(it) ? 'btn sm' : `${capCls(true)} sm`}
+                              disabled={!canLoad}
+                              onClick={() => askGrams(it.grams, (g) => capture('load', { name: it.name, plan: i, grams: g, dir: it.dir, point: it.point }))}
+                            >
+                              {done.length ? 'Again' : capLabel('Capture')}
+                            </button>
+                          )}
                         </li>
                       );
                     })}
@@ -533,11 +744,11 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                   ))}
                 </div>
                 <div className="seg sm" role="radiogroup" aria-label="Where it acts">
-                  <button role="radio" aria-checked={where === 'model'} className={where === 'model' ? 'on' : ''} onClick={() => setWhere('model')}>
-                    On the model
-                  </button>
                   <button role="radio" aria-checked={where === 'point'} className={where === 'point' ? 'on' : ''} onClick={() => setWhere('point')}>
                     At a point (x, y, z)
+                  </button>
+                  <button role="radio" aria-checked={where === 'model'} className={where === 'model' ? 'on' : ''} onClick={() => setWhere('model')}>
+                    On the model
                   </button>
                 </div>
                 {where === 'model' ? (
@@ -576,7 +787,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                         key={a}
                         className="btn"
                         onClick={() =>
-                          ask(`Where: ${'xyz'[a]}`, 'mm', xyz[a], -3000, 3000, 'From O, the centre of the platform’s underside, in the balance’s axes.', (v) =>
+                          ask(`Where: ${'xyz'[a]}`, 'mm', xyz[a], -3000, 3000, 'From O, the balance’s origin (the platform balance: the centre of the platform’s top surface), in the balance’s axes.', (v) =>
                             setXyz((p) => p.map((u, k) => (k === a ? v : u)) as Point3),
                           )
                         }
@@ -587,45 +798,71 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                   </div>
                 )}
                 <div className="bload-row">
-                  <button className="btn" onClick={() => ask('Weight', 'g', null, 1, 20000, 'The mass of the weight, in grams (on a string: the mass hanging on it).', setGrams)}>
+                  <button className="btn" onClick={() => ask('Weight', 'g', grams, 0.1, 20000, 'The mass of the weight, in grams (on a string: the mass hanging on it).', setGrams)}>
                     Weight <b className="num">{grams === null ? '—' : `${fmt(grams, 0)} g`}</b>
                   </button>
-                  <button className="btn pri" disabled={busy || !ready} onClick={() => add({ grams: grams!, dir, point: point! })}>
+                  <button
+                    className={capCls(true)}
+                    disabled={!canLoad || !ready}
+                    onClick={() => capture('load', { name: '', plan: null, grams: grams!, dir, point: point! })}
+                  >
                     <Icon name="plus" />
-                    {busy ? 'Averaging 5 s…' : !ready ? 'Enter the weight and where it is' : `Capture: ${loadText({ grams: grams!, dir, point: point! }, mp)}`}
+                    {!ready ? 'Enter the weight and where it is' : capLabel(`Capture: ${loadText({ grams: grams!, dir, point: point! }, mp)}`)}
                   </button>
                 </div>
               </div>
 
-              {points.length ? (
+              {cases.length ? (
                 <div className="tw">
                   <table className="t">
                     <thead>
                       <tr>
-                        <th>Captured ({points.length})</th>
+                        <th>Captured ({complete.length})</th>
+                        <th className="r" title="How far the cells came back to zero after the load: the largest, with the rated scale">
+                          Back to zero
+                        </th>
                         <th />
                       </tr>
                     </thead>
                     <tbody>
-                      {points.map((p, i) => (
-                        <tr key={i}>
-                          <td>{loadText(p, mp)}</td>
-                          <td className="r">
-                            <button className="iconbtn" aria-label="Remove this load" onClick={() => remove(p, false)}>
-                              <Icon name="x" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {cases.map((c) => {
+                        const r = returnN(c);
+                        return (
+                          <tr key={c.id}>
+                            <td>
+                              {c.name ? <b>{c.name} </b> : null}
+                              {caseText(c, mp)}
+                              {c.reading === null ? <small className="faint bflag"> waiting for the zero after it</small> : null}
+                              {c.flags.map((f) => (
+                                <small key={f.code} className="bflag">
+                                  <span className="pill warn">⚑</span> {f.text}
+                                </small>
+                              ))}
+                            </td>
+                            <td className="r num">{r === null ? '—' : `${fmt(r, 3)} N`}</td>
+                            <td className="r">
+                              <button className="iconbtn" aria-label="Remove this load case" disabled={!running || !!capturing} onClick={() => remove(c, false)}>
+                                <Icon name="x" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               ) : null}
-              {live}
+              <small className="muted">
+                Kept on the Pi as it goes: you can close this and carry on later, here or on another screen. Settle {fmt(S.settle_s, 0)} s, average{' '}
+                {fmt(S.average_s, 0)} s, platform {S.standing}.{' '}
+                <button className="cs-link" onClick={discard}>
+                  Discard this calibration
+                </button>
+              </small>
             </div>
             <figure className="bwiz-draw">
               <figcaption className="cs-layer">From above: the loads</figcaption>
-              <BalanceTop cells={cells} modelPoint={mp} loads={marks} standing={standing} />
+              <BalanceTop cells={cells} modelPoint={mp} loads={marks} standing={S.standing} />
               <small className="cs-used">
                 Ring: a weight, with a cross when it pushes into the page (platform up), with a dot when out of it (platform down). Arrow: a pull. Blue: the one
                 set up now.
@@ -638,17 +875,25 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
           fitErr || !fit ? (
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
               {fitErr ? <div className="note crit" style={{ flex: 1 }}>{fitErr}</div> : <span className="muted" style={{ flex: 1 }}>Computing…</span>}
-              <button className="btn" onClick={() => refit(points)}>
+              <button className="btn" onClick={refit}>
                 <Icon name="refresh" />
                 Try again
               </button>
             </div>
           ) : (
             <>
-              <div className={`note ${fit.loads.some((l) => fit.load_states[l] === 'nominal') ? 'warn' : 'ok'}`}>
-                <b>With this calibration:</b> {statesText(fit.loads, fit.load_states)}.
-                {fit.loads.some((l) => fit.load_states[l] === 'nominal') ? ' Those stay at the cells’ rated output (about ±15 %).' : ''}
-              </div>
+              {fit.method === 'check' ? (
+                <div className="note">
+                  <b>Read with the calibration in use:</b> {statesText(fit.loads, fit.load_states)}. Nothing is changed; if a load reads far off, calibrate again
+                  where the balance is mounted now.
+                </div>
+              ) : (
+                <div className={`note ${fit.loads.some((l) => fit.load_states[l] === 'nominal') ? 'warn' : 'ok'}`}>
+                  <b>With this calibration:</b> {statesText(fit.loads, fit.load_states)}.
+                  {fit.loads.some((l) => fit.load_states[l] === 'nominal') ? ' Those stay at the cells’ rated output (about ±15 %).' : ''}
+                </div>
+              )}
+              {pending ? <div className="note warn">One load case is still waiting for its zero after it: it is left out. Go back and capture the zero to include it.</div> : null}
               {fit.notes.length ? (
                 <ul className="note bnotes">
                   {fit.notes.map((n) => (
@@ -656,7 +901,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                   ))}
                 </ul>
               ) : null}
-              <p style={{ margin: 0 }}>How far off the known load the balance reads each load with this calibration:</p>
+              <p style={{ margin: 0 }}>How far off the known load the balance reads each load {fit.method === 'check' ? 'with the calibration in use' : 'with this calibration'}:</p>
               <div className="tw">
                 <table className="t">
                   <thead>
@@ -671,30 +916,50 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
                     </tr>
                   </thead>
                   <tbody>
-                    {points.map((p, i) => (
-                      <tr key={i}>
-                        <td style={{ minWidth: 200 }}>{loadText(p, mp)}</td>
-                        {fit.loads.map((l, j) => {
-                          const r = fit.residuals[i]?.[j] ?? null;
-                          return (
-                            <td key={l} className="r num">
-                              {r === null ? '—' : fmt(Math.abs(r) < 0.5 * 10 ** -digOf(l) ? 0 : r, digOf(l))}
-                            </td>
-                          );
-                        })}
-                        <td className="r">
-                          <button className="iconbtn" aria-label="Remove this load" onClick={() => remove(p, true)}>
-                            <Icon name="x" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {fit.case_ids.map((id, i) => {
+                      const c = cases.find((x) => x.id === id);
+                      return (
+                        <tr key={id}>
+                          <td style={{ minWidth: 200 }}>
+                            {c?.name ? <b>{c.name} </b> : null}
+                            {c ? caseText(c, mp) : `case ${id}`}
+                            {c?.flags.length ? <span className="pill warn" title={c.flags.map((f) => f.text).join(' ')}> ⚑</span> : null}
+                          </td>
+                          {fit.loads.map((l, j) => {
+                            const r = fit.residuals[i]?.[j] ?? null;
+                            return (
+                              <td key={l} className="r num">
+                                {r === null ? '—' : fmt(Math.abs(r) < 0.5 * 10 ** -digOf(l) ? 0 : r, digOf(l))}
+                              </td>
+                            );
+                          })}
+                          <td className="r">
+                            {c ? (
+                              <button className="iconbtn" aria-label="Remove this load case" onClick={() => remove(c, true)}>
+                                <Icon name="x" />
+                              </button>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <th>Typical (root mean square)</th>
+                      {fit.loads.map((l) => (
+                        <th key={l} className="r num">
+                          {fmt(fit.rms[l] ?? null, digOf(l))}
+                        </th>
+                      ))}
+                      <th />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
               <div className="note">
                 Largest differences: {fit.loads.map((l) => `${l} ${fmt(fit.worst[l], digOf(l))} ${loadUnit(l)}`).join(', ')} (1 g of weight is 0.0098 N). One load
-                far off the others: it was probably not where you entered, or the balance was still moving. Remove it, or go back and capture it again.
+                far off the others: it was probably not where you entered, or the balance was still moving (⚑). Remove it with ×, then capture it again.
               </div>
             </>
           )
