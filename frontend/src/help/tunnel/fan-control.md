@@ -33,6 +33,10 @@ on the nodes.
 You can change the target while the fan runs: the setpoint ramps to the new value, and
 the pill goes through *Ramping* and *Settling* again.
 
+You can start again right after a STOP, while the air is still moving: the setpoint starts
+from the airspeed measured then, and the fan picks up from there (about 10 s back to the
+target).
+
 > **Tip:** Use airspeed mode for measurements. It keeps the airspeed the same when the air
 > warms up or the model changes, and it knows when the flow is steady.
 
