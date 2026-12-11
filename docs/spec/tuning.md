@@ -169,8 +169,8 @@ response on it gives `model_check` (`rmse`, `r2`; r² around each level's own me
   `vm`, without a delay;
 - `vmd` is `vm` delayed by the model's dead time at `vm`, kept in a buffer of the last 10 s of `vm`.
 
-The PI then works on `v_meas − vmd + vm` instead of `v_meas`. On a bumpless start the model starts
-at the measured airspeed. The integral separation, anti-windup and slew limit apply as before;
+The PI then works on `v_meas − vmd + vm` instead of `v_meas`. On a start the model starts at the
+measured airspeed. The integral separation, anti-windup and slew limit apply as before;
 the rate of change that tells whether the airspeed has settled is that of `v_meas − vmd + vm`.
 The model has one dead time and time constant per speed, the average of up and down, although
 the airspeed falls more slowly than it rises; separate up and down time constants are a possible

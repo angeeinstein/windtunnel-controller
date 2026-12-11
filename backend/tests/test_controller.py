@@ -16,16 +16,51 @@ def simulate(target: float, seconds: float, ctl: AirspeedController, plant: Plan
 
 def test_reaches_and_holds_setpoint():
     plant, ctl = Plant(), AirspeedController(ControllerSettings())
-    ctl.reset(0.0, 0.0)
+    ctl.reset(0.0, 0.0, settled=True)
     trace = simulate(12.0, 60, ctl, plant)
     assert abs(trace[-1] - 12.0) < 0.2
     assert max(trace) < 12.0 + 1.0  # limited overshoot
     assert ctl.state in ("steady", "settling")
 
 
+def _restart(cfg: ControllerSettings, target: float, stopped_s: float) -> tuple[float, float, float, float]:
+    """Holds `target` from still air, stops the fan, starts again after `stopped_s` while the air
+    still coasts. (time to stay within 0.3 m/s, highest airspeed) from still air and on the restart."""
+
+    def within(trace: list[float]) -> float:
+        out = [k for k, v in enumerate(trace) if abs(v - target) >= 0.3]
+        return (out[-1] + 1 if out else 0) * 0.05
+
+    plant, ctl = Plant(), AirspeedController(cfg)
+    ctl.reset(0.0, 0.0, settled=True)
+    cold = simulate(target, 60, ctl, plant)
+    plant.u = 0.0  # STOP: the output is 0, the air coasts down
+    for _ in range(int(stopped_s / 0.05)):
+        plant.step(0.05)
+    assert plant.v > 1.0  # the air still moves
+    ctl.reset(plant.v, 0.0, settled=False)
+    warm = simulate(target, 60, ctl, plant)
+    return within(cold), max(cold), within(warm), max(warm)
+
+
+@pytest.mark.parametrize("structure", ["pi", "smith"])
+@pytest.mark.parametrize("target", [6.0, 10.0, 15.0])
+def test_a_restart_while_the_air_still_moves_is_as_quick_as_from_still_air(structure, target):
+    """Stopped at the target and started again while the air still coasts (the output 0 after the
+    stop): the integrator preloaded to 0 − feedforward held the fan about 35 % low, and the integral
+    separation let it recover only slowly: over 50 s to come back to 10 m/s, 10 s from still air."""
+    cfg = ControllerSettings()
+    if structure == "smith":
+        cfg.structure, cfg.model = "smith", {"points": [[5.0, 0.27, 1.6, 3.0], [15.0, 0.27, 1.3, 2.5]]}
+    for stopped_s in (2.0, 6.0, 12.0):
+        t_cold, top_cold, t_warm, top_warm = _restart(cfg, target, stopped_s)
+        assert t_warm <= t_cold + 2.0, (stopped_s, t_cold, t_warm)
+        assert top_warm < target + 1.0 and top_warm <= top_cold + 0.2, (stopped_s, top_cold, top_warm)
+
+
 def test_saturation_is_reported_and_does_not_wind_up():
     plant, ctl = Plant(), AirspeedController(ControllerSettings())
-    ctl.reset(0.0, 0.0)
+    ctl.reset(0.0, 0.0, settled=True)
     simulate(30.0, 40, ctl, plant)  # tunnel saturates near 20 m/s
     assert ctl.state == "at_fan_limit"
     integ_at_limit = ctl.integ
@@ -37,7 +72,7 @@ def test_saturation_is_reported_and_does_not_wind_up():
 def test_setpoint_ramp_rate():
     cfg = ControllerSettings(ramp=2.0)
     ctl = AirspeedController(cfg)
-    ctl.reset(0.0, 0.0)
+    ctl.reset(0.0, 0.0, settled=True)
     for _ in range(20):
         ctl.step(20.0, 0.0, 0.05, 0.0)
     assert abs(ctl.sp - 2.0) < 1e-6
@@ -76,7 +111,7 @@ def test_reversed_airspeed_stops_the_fan(tmp_path):
 def test_reaches_setpoint_without_feedforward():
     """With feedforward off the integral must work outside the band (Codex P2: settled at 3.3 of 10 m/s)."""
     plant, ctl = Plant(), AirspeedController(ControllerSettings(feedforward=False))
-    ctl.reset(0.0, 0.0)
+    ctl.reset(0.0, 0.0, settled=True)
     trace = simulate(10.0, 180, ctl, plant)
     assert abs(trace[-1] - 10.0) < 0.3, trace[-1]
 
@@ -97,7 +132,7 @@ def test_reaches_the_target_when_the_fan_differs_from_the_feedforward_table():
     for factor in (0.8, 1.2):
         plant, ctl = Fan(), AirspeedController(ControllerSettings())
         plant.factor = factor
-        ctl.reset(0.0, 0.0)
+        ctl.reset(0.0, 0.0, settled=True)
         trace = simulate(12.0, 90, ctl, plant)
         assert abs(trace[-1] - 12.0) < 0.2, (factor, trace[-1])
         assert ctl.state == "steady"
@@ -407,3 +442,81 @@ def test_changing_the_settings_while_holding_an_airspeed_is_bumpless(tmp_path):
         core.store.add("airspeed", [(now_us(), None, 0)])
         c.tick(0.05)
     assert c.mode == "airspeed" and c.ctl.state == "signal_lost" and c.ctl.vm != vm
+
+
+def test_switching_from_fan_power_is_bumpless_only_once_the_air_has_settled(tmp_path):
+    """From fan power, settled: the output goes on from where it was. Right after a change of the
+    fan power (the air still follows it) or after a STOP (the air still coasts) the output does
+    not hold the airspeed: the controller starts from the feedforward and gets to the target
+    about as quickly as from still air."""
+    from windtunnel.clock import now_us
+
+    core = _core(tmp_path)
+    c, plant = core.control, core.plant
+    c.ui_clients = 1
+
+    def tick() -> None:
+        plant.step(0.05)
+        core.store.add("airspeed", [(now_us(), plant.airspeed(), 0)])
+        c.tick(0.05)
+
+    def seconds_to_target(limit: float = 60.0) -> float:
+        out = 0.0
+        for k in range(int(limit / 0.05)):
+            tick()
+            if abs(plant.v - c.target) >= 0.3:
+                out = (k + 1) * 0.05
+        return out
+
+    c.manual = 45.0
+    c.start("manual")
+    for _ in range(int(40 / 0.05)):
+        tick()
+    u0 = c.output
+    c.target = 10.0
+    c.start("airspeed")
+    tick()
+    assert abs(c.output - u0) < 1.0  # settled: bumpless
+    seconds_to_target()
+    # fan power lowered, and airspeed mode 5 s later while the air still slows down
+    c.manual = 20.0
+    c.start("manual")
+    for _ in range(int(5 / 0.05)):
+        tick()
+    c.start("airspeed")
+    assert c.ctl.integ == 0.0
+    assert seconds_to_target() < 20.0  # 10 s; with the preload as before: 31 s
+    # STOP at 10 m/s, start again after 6 s while the air still coasts
+    c.stop()
+    for _ in range(int(6 / 0.05)):
+        tick()
+    assert plant.v > 5.0
+    c.start("airspeed")
+    assert c.ctl.integ == 0.0
+    assert seconds_to_target() < 20.0  # 11 s; with the preload as before: 58 s
+
+
+async def test_an_error_in_the_control_loop_stops_the_fan_with_an_alarm(tmp_path, caplog):
+    import asyncio
+
+    core = _core(tmp_path)
+    c = core.control
+    raised = []
+    c.events = lambda kind, data: raised.append((kind, data))
+    c.manual = 30.0
+    c.start("manual")
+
+    def broken(dt: float) -> None:
+        raise ZeroDivisionError("float division by zero")
+
+    c._check_airflow = broken  # type: ignore[method-assign]
+    task = asyncio.create_task(c.run())
+    await asyncio.sleep(0.3)
+    task.cancel()
+    assert c.mode == "stopped" and c.output == 0.0
+    assert c.alarm["code"] == "controller_error"
+    assert c.alarm["message"] == ("The controller stopped the fan after an internal error: float division by zero. "
+                                  "See the log.")
+    assert [k for k, _ in raised] == ["alarm.raised"]  # once, not each failing tick while stopped
+    assert any(r.exc_info and "ZeroDivisionError" in r.exc_text for r in caplog.records
+               if r.getMessage().startswith("control tick failed"))
