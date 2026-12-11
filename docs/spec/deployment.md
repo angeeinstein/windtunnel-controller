@@ -71,7 +71,7 @@ with validated arguments:
 | `uplink.list / join / forget` | Saved uplink WiFi networks (nmcli). **Changes that could cut off the uplink are reverted after 3 min unless confirmed** (as on the Outpost). |
 | `ap.settings` | AP name, passphrase, channel; nodes are re-provisioned over the link (`wifi.set`) first |
 | `system.reboot / shutdown` | Delayed by a few seconds so the reply gets through |
-| `time.set` | Set the clock by hand when it was never synced (RTC battery empty) |
+| `time.status`, `time.set` | Whether the clock is synced from the internet; set it by hand when it is not (RTC battery empty, no internet) |
 | `serial.detect` | Which chip the node connected to the Pi's USB has (esptool) |
 | `serial.flash` | Flash a node connected to the Pi's USB (esptool) with its chip's build and the generated provisioning image |
 | `serial.monitor`, `job.stop` | Read the console of the node just flashed, for the Add node dialog's step 3; stop reading it |
@@ -98,8 +98,8 @@ the UI streams them live and reconnects when the backend comes back.
 
 ## Update flow (from the UI)
 
-1. Admin → System → Update shows the uplink state (none, connected, internet reachable), the current version and branch.
-2. **Check** lists the new commits. **Install** starts the job and shows its live log, with a line that says what is happening ("Installing the update…", then "Restarting the tunnel software…" while the connection is down).
+1. System → *Software update* shows the uplink state (none, connected, internet reachable), the current version and branch.
+2. **Check for updates** lists the new commits. **Install update** starts the job and shows its live log, with a line that says what is happening ("Installing the update…", then "Restarting the tunnel software…" while the connection is down).
    * The job runs in its own unit on the agent and goes on while the backend restarts near its end. The restarted backend finds it in the agent's job list and follows it again (`resume_system_job`), so the reloaded page shows the rest of the log and the result; the fan stays held until it ends. From its start until it knows whether such a job still runs (the agent may answer late after a restart), the backend does not let the fan start either.
    * When it ends, the panel says how: "✓ Update installed. Running version main @ abc1234 (before: …). Node firmware 1.0.3. Up to date." (the backend checks for updates again after an update), or "✗ … failed" with the error. The backend keeps this as `last_job` in the system state, so a page opened later shows it too, for 6 hours or until **OK** is pressed. Repair and Roll back work the same way.
 3. If the firmware pin changed, the UI offers **Update nodes** (OTA with rollback on each node).

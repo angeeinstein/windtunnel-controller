@@ -327,6 +327,22 @@ def history(ch: str, t0: Micros, t1: Micros, points: int = Query(1500, ge=10, le
     return {"t0": t0, "t1": t1, "series": out}
 
 
+MAX_MARKS = 500
+
+
+@router.get("/marks")
+def marks(t0: Micros, t1: Micros, c: Core = Depends(core)) -> dict:
+    """The sequences' marks (`mark "…"` lines, events sequence.mark) in [t0, t1], for the plots:
+    [{t, text, sequence}], the last MAX_MARKS of them; `from`: where the list is complete (t0, or
+    the first mark returned when older ones were left out)."""
+    evs = c.db.latest_events("sequence.mark", t0, t1, MAX_MARKS + 1)
+    cut = len(evs) > MAX_MARKS
+    evs = evs[-MAX_MARKS:]
+    return {"marks": [{"t": e["t"], "text": str(e["data"].get("text", "")), "sequence": e["data"].get("sequence")}
+                      for e in evs],
+            "from": evs[0]["t"] if cut else t0}
+
+
 @router.get("/stats")
 async def stats(ch: str, t0: Micros, t1: Micros, c: Core = Depends(core)) -> dict:
     """Exact statistics of every sample in [t0, t1] (the plots only hold bucket means for older
@@ -930,9 +946,14 @@ def put_balance(body: BalanceBody, c: Core = Depends(core)) -> dict:
     return _balance_changed(c)
 
 
+# An airspeed curve has two coefficients (s and s², through zero): a third point is the first that
+# can show a wrong one. The calibration dialog asks for as many.
+AIRSPEED_MIN_POINTS = 3
+
+
 class CalibrationBody(Body):
     kind: Literal["airspeed"]
-    points: list[tuple[float, float]] = Field(min_length=2, max_length=200)
+    points: list[tuple[float, float]] = Field(max_length=200)
     reference: str = Field("", max_length=200)
     tubing: str = Field("", max_length=200)
     note: str = Field("", max_length=500)
@@ -943,6 +964,9 @@ class CalibrationBody(Body):
 async def save_calibration(body: CalibrationBody, c: Core = Depends(core)) -> dict:
     """The airspeed calibration from captured points (the balance has its own: /calibrations/balance)."""
     from dataclasses import asdict
+    if len(body.points) < AIRSPEED_MIN_POINTS:
+        raise fail(400, "too_few_points", f"Capture at least {AIRSPEED_MIN_POINTS} points over the whole range "
+                   "(8 to 15 are recommended).")
     _same_sensors(c, "airspeed", body.sensors)
     pts = [(s - c.deriver.air_cal.zero_offset, p) for s, p in body.points]
     try:
@@ -1674,7 +1698,7 @@ async def network(request: Request, c: Core = Depends(core)) -> dict:
 
 class ApBody(Body):
     ssid: str = Field(min_length=1, max_length=32)
-    psk: str = Field(min_length=8, max_length=63)
+    psk: str | None = Field(None, min_length=8, max_length=63)  # None: keep the current passphrase
     channel: int = Field(6, ge=1, le=11)  # 1-11: the channels an ESP32 finds before it knows the country
 
 
@@ -1691,11 +1715,14 @@ async def set_ap(body: ApBody, c: Core = Depends(core)) -> dict:
     if old.get("pending"):
         raise fail(409, "busy", "An earlier change of the network waits for confirmation. "
                                 "Keep it, or wait until the old settings are back.")
-    if (old_ssid, old_psk, int(old.get("channel", 0))) == (body.ssid, body.psk, body.channel):
+    psk = body.psk or old_psk  # the nodes are given the whole network, the passphrase too
+    if not psk:
+        raise fail(400, "psk_needed", "The access point has no password yet: enter one (8 to 63 characters).")
+    if (old_ssid, old_psk, int(old.get("channel", 0))) == (body.ssid, psk, body.channel):
         return {"changed": False}
-    await c.nodes_wifi(body.ssid, body.psk)
+    await c.nodes_wifi(body.ssid, psk)
     try:
-        res = await _agent(c, "ap.set", body.model_dump())
+        res = await _agent(c, "ap.set", {"ssid": body.ssid, "psk": psk, "channel": body.channel})
     except HTTPException:
         await c.nodes_wifi(old_ssid, old_psk)  # refused: the nodes keep the network they are on
         raise

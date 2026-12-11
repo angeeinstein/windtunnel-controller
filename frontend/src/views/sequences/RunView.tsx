@@ -21,6 +21,7 @@ import {
   useLastEnd,
 } from '../../lib/sequences';
 import { useLive } from '../../store/live';
+import { HelpButton } from '../../ui/HelpButton';
 import { toast } from '../../ui/overlay-store';
 import { ValueCards, type Card } from '../../ui/ValueCards';
 import { Blocks } from './Blocks';
@@ -159,6 +160,7 @@ function Head({ s }: { s: SequenceStatus }) {
       <div className="sq-rh1">
         <h1>{s.name}</h1>
         {paused ? <span className="pill warn">Paused</span> : <span className="pill acc">Running</span>}
+        <HelpButton topic="sequences/first-sequence#controls" about="a running sequence" />
       </div>
       <div className="sq-rnow" role="status">
         {paused ? 'Paused: outputs hold their values; waits and captures are on hold' : s.doing || 'Running'}
@@ -236,6 +238,7 @@ function Ended({ name, seq, ev, runId, captured, motors, warnings }: {
       <div className="sq-rh1">
         <h1>{name}</h1>
         <span className={`pill ${cls}`}>{o}</span>
+        <HelpButton topic="sequences/first-sequence#at-end" about="how a sequence ends" />
       </div>
       {ended ? (
         <div className={`note ${cls === 'ok' ? 'ok' : cls === 'crit' ? 'crit' : 'warn'} sq-endbox`}>

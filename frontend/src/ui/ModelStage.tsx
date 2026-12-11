@@ -7,6 +7,7 @@
 import { useRef, type PointerEvent as RPointerEvent } from 'react';
 import type { ModelDims } from '../api/models';
 import { fmt } from '../lib/format';
+import { HAND_AOA } from '../lib/outputs';
 import { geometry } from '../lib/shapes';
 
 const W = 760;
@@ -15,8 +16,8 @@ const PAD = 26;
 const FLOW_X = 92; // the flow arrows on the left
 const MAX_PX = 430; // drawn length in pixels at most
 const N_PX = 40; // pixels per newton (lift; drag 10× that)
-export const MIN_A = -20;
-export const MAX_A = 25;
+// the angles drawn: those a model set by hand can have (a servo's range may be wider)
+const { min: MIN_A, max: MAX_A } = HAND_AOA;
 const DEAD = 34; // pixels around the mount where the angle cannot be told
 const MOVED = 5; // pixels a pointer must move before it turns the model
 

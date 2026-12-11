@@ -138,6 +138,11 @@ SCHEMA = [
         ('runs', max(coalesce((SELECT max(id) FROM runs), 0), coalesce((SELECT max(run_id) FROM results), 0))),
         ('sequences', max(coalesce((SELECT max(id) FROM sequences), 0), coalesce((SELECT max(sequence_id) FROM results), 0)));
     """,
+    # version 8: events by kind and time: the plots ask for the sequences' marks over any range,
+    # and events are kept for good (nothing is changed, only looked up faster)
+    """
+    CREATE INDEX events_kind_t ON events(kind, t);
+    """,
 ]
 
 
@@ -312,6 +317,13 @@ class Database:
         else:
             rows = self.query("SELECT t,kind,data FROM events WHERE t BETWEEN ? AND ? ORDER BY t", (t0, t1))
         return [{"t": r["t"], "kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
+
+    def latest_events(self, kind: str, t0: int, t1: int, limit: int) -> list[dict]:
+        """The newest `limit` events of one kind in [t0, t1], oldest first (an index seek, on this
+        thread's own read connection: no wait for the writers however long the range)."""
+        rows = self.read("SELECT t,kind,data FROM events WHERE kind=? AND t BETWEEN ? AND ? ORDER BY t DESC LIMIT ?",
+                         (kind, t0, t1, limit))
+        return [{"t": r["t"], "kind": r["kind"], "data": json.loads(r["data"])} for r in reversed(rows)]
 
     def last_event(self, kind: str, before: int) -> dict | None:
         rows = self.query("SELECT t,kind,data FROM events WHERE kind=? AND t<=? ORDER BY t DESC LIMIT 1", (kind, before))

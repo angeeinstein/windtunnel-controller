@@ -1256,6 +1256,12 @@ def clock_synced():
     return code == 0 and output.strip() == "yes"
 
 
+@action("time.status")
+def time_status(_args):
+    """Whether the clock follows a time server: then it is not set by hand (time.set refuses)."""
+    return {"synced": clock_synced()}
+
+
 @action("time.set", required=("iso",))
 def time_set(args):
     """Sets the clock by hand, only while it is not synchronised (RTC battery empty and no
@@ -1429,7 +1435,7 @@ def system_button_cancel(_args):
 
 # Read-only actions the backend polls: not logged when they succeed.
 QUIET = {"ping", "job.status", "job.log", "job.list", "ap.get", "uplink.status", "uplink.list", "usb.list",
-         "serial.list", "update.check", "system.button"}
+         "serial.list", "update.check", "system.button", "time.status"}
 
 
 def respond(raw):

@@ -45,7 +45,7 @@ def add_prop_node(t: Tunnel, failsafe: dict | None = FAILSAFE_0, rate: float = 0
     from types import SimpleNamespace
 
     t.core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
-                                                     ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                     ota=None, config_error=None, config_warnings=[], drops=0, shift_us=0, adopted=True,
                                                      running_hash=config_hash(cfg))
     return sent
 
@@ -204,7 +204,7 @@ def test_the_motor_endpoint_and_the_names(client):
         pass
 
     core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
-                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                   ota=None, config_error=None, config_warnings=[], drops=0, shift_us=0, adopted=True,
                                                    running_hash=config_hash(core.hub.node_rows()["wt-prop"]["config"]))
     url = "/api/outputs/propnode.prop.angle/motor"
     assert client.put(url, json={"on": True, "max": 60}).status_code == 403
@@ -336,7 +336,7 @@ def test_the_setup_endpoint_stops_the_motor_first_and_waits_for_a_sequence(clien
         sent.append(msg)
 
     core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
-                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                   ota=None, config_error=None, config_warnings=[], drops=0, shift_us=0, adopted=True,
                                                    running_hash=config_hash(cfg))
     client.post("/api/auth/unlock", json={"pin": "1234"})
     client.put(f"/api/outputs/{K}/motor", json={"on": True, "max": 100})
@@ -429,7 +429,7 @@ def test_a_setup_change_sends_no_old_angle_while_the_node_takes_it(client):
         log.append(("set", msg["v"].get("prop.angle")))
 
     core.hub.sessions["wt-prop"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
-                                                   ota=None, config_error=None, drops=0, shift_us=0, adopted=True,
+                                                   ota=None, config_error=None, config_warnings=[], drops=0, shift_us=0, adopted=True,
                                                    running_hash=config_hash(cfg))
 
     async def command(did, cmd, args):  # the node re-creates its drivers: it takes a while

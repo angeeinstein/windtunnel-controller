@@ -9,6 +9,7 @@
 #include "esp_mac.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "node_status.hpp"
 #include "sdkconfig.h"
 
 #if !(CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3 || \
@@ -102,7 +103,17 @@ void add_identity(cJSON* o) {
   cJSON_AddStringToObject(hw, "board", CONFIG_WT_BOARD_NAME);
   // The pins this chip allows per role, for the setup screen (the same rules
   // the config check uses: core/board.cpp).
-  cJSON_AddItemToObject(hw, "pins", cJSON_Parse(board::pin_map_json(chip()).c_str()));
+  cJSON* pins = cJSON_Parse(board::pin_map_json(chip()).c_str());
+  // The status LED's pin is this build's (Kconfig), not a rule of the chip: a remark of its own.
+  cJSON* notes = cJSON_GetObjectItemCaseSensitive(pins, "notes");  // null-safe
+  if (int led = status::led_gpio(); led >= 0 && cJSON_IsArray(notes)) {
+    cJSON* note = cJSON_CreateObject();
+    cJSON* gpios = cJSON_AddArrayToObject(note, "pins");
+    cJSON_AddItemToArray(gpios, cJSON_CreateNumber(led));
+    cJSON_AddStringToObject(note, "text", "is the status LED; the LED is disabled while this config runs");
+    cJSON_AddItemToArray(notes, note);
+  }
+  cJSON_AddItemToObject(hw, "pins", pins);
   cJSON_AddStringToObject(o, "reset_reason", reset_reason());
 }
 

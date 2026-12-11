@@ -249,4 +249,7 @@ and pitching moment; its drag, side force and yawing moment stay nominal until t
 calibration. The screens mark each load. A full calibration made later takes over (the newest
 calibration made with the cells in use is used).
 
-Tare again after changing the angle of attack: the model's own weight shifts when it turns.
+A change of the angle of attack needs **no** tare (D51): the balance does not turn with the model,
+and the model's weight changes only the moment, by about W·x·(1 − cos α), x being the distance of its
+centre of gravity from the rod. Tare again after mounting a different model: it weighs differently,
+and the Model screen asks for it.

@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 250" width="660" height="250" font-family="Barlow, Arial, sans-serif" font-size="14">
+  <rect width="660" height="250" fill="#ffffff"/>
+  <!-- load cell -->
+  <rect x="16" y="40" width="120" height="170" rx="8" fill="#eef1f4" stroke="#56606b" stroke-width="1.5"/>
+  <text x="76" y="30" text-anchor="middle" font-weight="600" fill="#1d2329">Load cell</text>
+  <!-- HX711 -->
+  <rect x="270" y="40" width="120" height="170" rx="8" fill="#e6f0e8" stroke="#3f6b48" stroke-width="1.5"/>
+  <text x="330" y="30" text-anchor="middle" font-weight="600" fill="#1d2329">HX711 board</text>
+  <!-- ESP32 -->
+  <rect x="524" y="40" width="120" height="170" rx="8" fill="#e8eef7" stroke="#3d5a80" stroke-width="1.5"/>
+  <text x="584" y="30" text-anchor="middle" font-weight="600" fill="#1d2329">ESP32 node</text>
+
+  <!-- cell wires: red E+, black E-, white A-, green A+ -->
+  <g stroke-width="3" fill="none">
+    <line x1="136" y1="72" x2="270" y2="72" stroke="#d1342f"/>
+    <line x1="136" y1="112" x2="270" y2="112" stroke="#1d2329"/>
+    <line x1="136" y1="152" x2="270" y2="152" stroke="#9aa3ad"/>
+    <line x1="136" y1="192" x2="270" y2="192" stroke="#2f9e44"/>
+  </g>
+  <g fill="#1d2329">
+    <text x="146" y="66">red</text>
+    <text x="146" y="106">black</text>
+    <text x="146" y="146">white</text>
+    <text x="146" y="186">green</text>
+    <text x="280" y="77">E+</text>
+    <text x="280" y="117">E−</text>
+    <text x="280" y="157">A−</text>
+    <text x="280" y="197">A+</text>
+  </g>
+
+  <!-- HX711 to ESP32 -->
+  <g stroke-width="3" fill="none">
+    <line x1="390" y1="72" x2="524" y2="72" stroke="#d1342f"/>
+    <line x1="390" y1="112" x2="524" y2="112" stroke="#1d2329"/>
+    <line x1="390" y1="152" x2="524" y2="152" stroke="#3d5a80"/>
+    <line x1="390" y1="192" x2="524" y2="192" stroke="#c77c0e"/>
+  </g>
+  <g fill="#1d2329" text-anchor="end">
+    <text x="380" y="77">VCC</text>
+    <text x="380" y="117">GND</text>
+    <text x="380" y="157">DT</text>
+    <text x="380" y="197">SCK</text>
+    <text x="634" y="77" font-weight="600">3.3 V</text>
+    <text x="634" y="117">GND</text>
+    <text x="634" y="157">DOUT pin</text>
+    <text x="634" y="197">SCK pin</text>
+  </g>
+  <text x="457" y="66" text-anchor="middle" fill="#56606b" font-size="12">not 5 V</text>
+  <text x="457" y="146" text-anchor="middle" fill="#56606b" font-size="12">a free GPIO</text>
+  <text x="457" y="186" text-anchor="middle" fill="#56606b" font-size="12">a free GPIO</text>
+  <text x="330" y="236" text-anchor="middle" fill="#56606b" font-size="12">Wire colours as on the tunnel's cells: check your cell's datasheet.</text>
+</svg>

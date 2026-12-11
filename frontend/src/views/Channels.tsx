@@ -8,12 +8,14 @@ import { chanUnit, fmt } from '../lib/format';
 import { useAdmin, useLoad, useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { modelTitle } from '../lib/model';
+import { useAoa } from '../lib/outputs';
 import { onEvent, setLive, useLive } from '../store/live';
 import { adminAction, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ChannelSelect } from './ChannelParts';
 import { openBalanceSetup, openChannel, openNewChannel } from './channelOpen';
 import { builtinOf, CONSTANT_UNITS, putRole, roleOptions, sensorText, shown, usesOf, type Role } from './channelSetup';
+import { HelpButton } from '../ui/HelpButton';
 
 const GROUPS: [title: string, sub: string, kinds: string[]][] = [
   ['Measured and computed', 'what the screens, the fan controller and the recordings use', ['derived', 'scaled', 'formula']],
@@ -45,7 +47,10 @@ export function ChannelsView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Channels</h1>
+          <div className="ttl">
+            <h1>Channels</h1>
+            <HelpButton topic="channels/channels" about="the Channels screen" />
+          </div>
           <p>Every value: what the nodes measure, how it is turned into a physical value, and what the tunnel uses. Tap a channel to see and change how it is built.</p>
         </div>
         <span className="sp" />
@@ -239,6 +244,7 @@ type ConstKey = 'aoa' | 'p_amb' | 't_air';
 
 function ConstantsPanel() {
   const M = useLive((s) => s.constants);
+  const aoa = useAoa();
   const pressureSensor = useLive((s) => s.setup?.sources.pressure ?? null);
   const tempSensor = useLive((s) => s.setup?.sources.temp ?? null);
   if (!M) return null;
@@ -253,7 +259,7 @@ function ConstantsPanel() {
   const airfoil = M.kind === 'airfoil';
   const tiles: [what: string, value: string, edit?: [ConstKey, string, number, number, number]][] = [
     ['Model (Model screen)', modelTitle(M)],
-    ['Angle of attack (typed in)', `${fmt(M.aoa, 1)} °`, ['aoa', '°', -20, 25, 1]],
+    [aoa.servo ? 'Angle of attack (the servo turns the model to it)' : 'Angle of attack (typed in)', `${fmt(M.aoa, 1)} °`, ['aoa', '°', aoa.min, aoa.max, 1]],
     [
       pressureSensor ? 'Ambient pressure (typed in, used while its sensor does not report)' : 'Ambient pressure (typed in)',
       `${fmt(M.p_amb, 1)} hPa`,

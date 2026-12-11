@@ -1056,8 +1056,8 @@ class Checker:
             self.add(s, "error", f"“{name}” is on more than one node: write {' or '.join(o.name for o in hits)}.", name)
             return None
         if name == "aoa":
-            self.add(s, "error", "No output moves the angle of attack: choose the servo for it on the Nodes screen "
-                                 "(its output, used as the angle of attack).", name)
+            self.add(s, "error", "No output moves the angle of attack: choose its servo on the Tunnel screen, "
+                                 "under Now → AoA moved by.", name)
             return None
         if name in self.ctx.channels:
             self.add(s, "error", f"“{name}” is a measured channel; it can be read, not set.", name)

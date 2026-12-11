@@ -47,6 +47,8 @@ const paths = {
   note: '<path d="M4 5h16M4 10h16M4 15h10"/>',
   blocks: '<rect x="3" y="4" width="13" height="6" rx="2"/><rect x="8" y="14" width="13" height="6" rx="2"/>',
   code: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.9.7c0 1.7-2.5 2.2-2.5 4"/><path d="M12 17.2v.3"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
 } as const;
 
 export type IconName = keyof typeof paths;

@@ -2,6 +2,7 @@
    the live values, the source dropdowns, the appearance section and the lock note. */
 import type { ReactNode } from 'react';
 import type { ChannelMeta } from '../api/models';
+import type { HelpTopic } from '../help/contents';
 import { chanUnit, vunit } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
@@ -97,12 +98,14 @@ export function ChannelSelect({ id, value, options, none, disabled, onChange, la
 }
 
 /** The dialog every channel opens: its title, what it outputs, and the footer. */
-export function SetupModal({ title, sub, close, unsaved, footer, children }: {
+export function SetupModal({ title, sub, close, unsaved, footer, help, children }: {
   title: string;
   sub: ReactNode;
   close: Close;
   unsaved: string | null;
   footer: ReactNode;
+  /** The help article about this dialog (the ? beside its title). */
+  help: HelpTopic;
   children: ReactNode;
 }) {
   return (
@@ -117,6 +120,7 @@ export function SetupModal({ title, sub, close, unsaved, footer, children }: {
       unsaved={unsaved}
       className="cs-dlg"
       footer={footer}
+      help={help}
     >
       {children}
     </Modal>
@@ -176,7 +180,7 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
     <div className="cs-look">
       <div className="cs-sh" style={{ margin: 0 }}>
         <span>
-          <span className="cs-layer">Appearance</span> <b>Name, key, unit, colour</b>
+          <span className="cs-layer">Appearance</span> <b>Label, name, unit, colour</b>
         </span>
       </div>
       {keys.map((k) => {
@@ -187,11 +191,11 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
         return (
           <div key={k} className="cs-lookrow">
             <div className="field">
-              <label htmlFor={`lk-${k}-label`}>Name</label>
+              <label htmlFor={`lk-${k}-label`}>Label</label>
               <input id={`lk-${k}-label`} value={l.label} maxLength={60} disabled={disabled} onChange={(e) => set(k, { label: e.target.value })} />
             </div>
             <div className={`field ${badName ? 'bad' : ''}`}>
-              <label htmlFor={`lk-${k}-name`}>Key, used in formulas</label>
+              <label htmlFor={`lk-${k}-name`}>Name, used in formulas</label>
               <input
                 id={`lk-${k}-name`}
                 className="mono"
@@ -235,7 +239,7 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
         );
       })}
       <small className="cs-used">
-        Name and key can change at any time: recordings, uses and formulas follow the channel by itself, and formulas show the new key.
+        Label and name can change at any time: recordings, uses and formulas follow the channel by itself, and formulas show the new name.
       </small>
     </div>
   );

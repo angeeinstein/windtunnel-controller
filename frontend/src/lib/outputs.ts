@@ -27,6 +27,21 @@ export function useOutputs(): { outputs: OutputInfo[] | null; roles: Record<stri
   return data;
 }
 
+/** The angles of attack a model set by hand can have (also the range the Model screen draws). */
+export const HAND_AOA = { min: -20, max: 25 } as const;
+
+/** The angles of attack the screens offer: the range of the servo that moves the model (within
+    the ±90° the server takes), else HAND_AOA. One rule for the Tunnel, Model and Channels screens. */
+export const aoaRange = (servo: OutputInfo | null): { min: number; max: number } =>
+  servo ? { min: Math.max(-90, servo.min ?? HAND_AOA.min), max: Math.min(90, servo.max ?? HAND_AOA.max) } : HAND_AOA;
+
+/** The servo that moves the model (the output with the role "aoa", D57; null: set by hand), and
+    the angles the screens offer. */
+export function useAoa(): { servo: OutputInfo | null; min: number; max: number } {
+  const { outputs, roles } = useOutputs();
+  const servo = (outputs ?? []).find((o) => o.kind === 'angle' && o.key === roles.aoa) ?? null;
+  return { servo, ...aoaRange(servo) };
+}
 
 /** The three outputs of RGB LEDs (driver rgb_led), shown as one light. */
 export const LIGHT_PARTS = ['level', 'hue', 'sat'] as const;

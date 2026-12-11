@@ -25,7 +25,7 @@ export default tseslint.config(
   {
     // Dialog modules export an imperative open function next to their component (like the
     // mockup's WT.modal / WT.keypad); hot reload of those files reloads the page, which is fine.
-    files: ['src/ui/dialogs.tsx', 'src/chart/PlotDialog.tsx', 'src/chart/ChartPanel.tsx', 'src/views/ExportDialog.tsx', 'src/views/Library.tsx', 'src/views/Tuning.tsx', 'src/views/NodeParts.tsx', 'src/App.tsx', 'src/views/sequences/*.tsx'],
+    files: ['src/ui/dialogs.tsx', 'src/chart/PlotDialog.tsx', 'src/chart/ChartPanel.tsx', 'src/views/ExportDialog.tsx', 'src/views/Library.tsx', 'src/views/Tuning.tsx', 'src/views/NodeParts.tsx', 'src/App.tsx', 'src/views/sequences/*.tsx', 'src/ui/HelpButton.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' },
   },
 );

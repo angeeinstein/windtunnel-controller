@@ -10,6 +10,7 @@ import { Icon } from '../../lib/icons';
 import { num } from '../../lib/sequences';
 import { onEvent } from '../../store/live';
 import { infoDialog } from '../../ui/dialogs';
+import { HelpButton } from '../../ui/HelpButton';
 
 /** A row as numbers by column key (the loop values, the settings, each channel's mean), and
     each channel's spread (standard deviation) apart, by the same key: no spread can take the
@@ -186,7 +187,10 @@ export function ResultsView({ run, table }: { run: number; table: string | null 
       </a>
       <div className="page-h">
         <div>
-          <h1>Results{t ? `: ${t.name}` : ''}</h1>
+          <div className="ttl">
+            <h1>Results{t ? `: ${t.name}` : ''}</h1>
+            <HelpButton topic="sequences/results" about="results tables" />
+          </div>
           <p>
             {data.sequence?.name ?? data.run?.name ?? 'A sequence'} · run {dateTime(t0 / 1e6)} · {flat?.rows.length ?? 0} rows
             {live ? ' · filling while the sequence runs' : ''}

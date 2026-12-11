@@ -545,9 +545,11 @@ class SequenceRunner:
     # --- statements -----------------------------------------------------------------------------
     async def _x_mark(self, s: dict, env: dict[str, float]) -> None:
         assert self.active
+        t = now_us()
         self.db.event("sequence.mark", {"text": s["text"], "sequence": self.active["name"], "line": s["line"],
-                                        "run_id": self.active["run_id"]})
-        self.events("sequence.mark", {"text": s["text"], "line": s["line"]})
+                                        "run_id": self.active["run_id"]}, t=t)
+        # with its time, so the plots draw it where the recording has it (GET /api/marks)
+        self.events("sequence.mark", {"t": t, "text": s["text"], "line": s["line"], "sequence": self.active["name"]})
 
     async def _x_stop(self, s: dict, env: dict[str, float]) -> None:
         raise _End("stopped", s["text"] or "The sequence stopped at its stop line.", s["line"])
@@ -903,15 +905,20 @@ class SequenceRunner:
                     found.setdefault((group, k), units.get(k, ""))
         order = {"values": 0, "vars": 1, "set": 2}  # the measured channels keep their names
         taken: set[str] = set()
+
+        def clash(k: str, values: bool) -> bool:
+            """A channel's column comes with its _std and _n columns in the CSV: none may be taken."""
+            return k in taken or (values and (f"{k}_std" in taken or f"{k}_n" in taken))
+
         cols = []
         for (group, name), unit in sorted(found.items(), key=lambda x: order[x[0][0]]):
             key = {"vars": name, "set": f"set_{name}", "values": name}[group]
-            if key in taken or (group == "values" and f"{key}_std" in taken):
-                key = f"{name}_loop" if group == "vars" else key
+            if group == "vars" and clash(key, False):
+                key = f"{name}_loop"
             base, i = key, 2
-            while key in taken:
+            while clash(key, group == "values"):
                 key, i = f"{base}_{i}", i + 1
-            taken |= {key, f"{key}_std"} if group == "values" else {key}
+            taken |= {key, f"{key}_std", f"{key}_n"} if group == "values" else {key}
             cols.append({"key": key, "name": name, "group": group, "unit": unit})
         show = {"vars": 0, "set": 1, "values": 2}
         return sorted(cols, key=lambda c: show[c["group"]])
@@ -953,7 +960,8 @@ class SequenceRunner:
 
     def export_csv(self, run_id: int, table: str) -> tuple[str, str]:
         """One results table as CSV for MATLAB: a line of names, a line of units, one row per
-        capture; t in s from the start of the run, each channel's mean and its _std."""
+        capture; t in s from the start of the run, each channel's mean, its _std and its _n (the
+        number of samples)."""
         rows = [r for r in self._rows(run_id) if r["tbl"] == table]
         if not rows:
             raise SequenceError("not_found", "There is no such results table.")
@@ -965,10 +973,9 @@ class SequenceRunner:
         for c in cols:
             group, name = c["group"], c["name"]
             if group == "values":
-                header += [c["key"], f"{c['key']}_std"]
-                units += [c["unit"], c["unit"]]
-                getters += [lambda d, n=name: (d["values"].get(n) or [None])[0],
-                            lambda d, n=name: (d["values"].get(n) or [None, None])[1]]
+                header += [c["key"], f"{c['key']}_std", f"{c['key']}_n"]
+                units += [c["unit"], c["unit"], ""]
+                getters += [lambda d, n=name, i=i: ((d["values"].get(n) or []) + [None] * 3)[i] for i in range(3)]
             else:
                 header.append(c["key"])
                 units.append(c["unit"])

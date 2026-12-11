@@ -12,6 +12,7 @@ import { confirmDialog } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { openExport, UsbProblems, useUsb } from './ExportDialog';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const runEnd = (r: Run) => (r.t1 ?? serverNow() * 1e6) / 1e6;
@@ -37,7 +38,10 @@ export function DataView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Data</h1>
+          <div className="ttl">
+            <h1>Data</h1>
+            <HelpButton topic="measuring/runs" about="the Data screen" />
+          </div>
           <p>Everything is recorded continuously. Runs are named time ranges you can open, compare and export.</p>
         </div>
         <span className="sp" />
@@ -297,7 +301,7 @@ function StoragePanel({ storage }: { storage: Storage | null }) {
           {storage.idle_compaction ? (
             <>
               <dt>Idle</dt>
-              <dd>Nothing running for 10 min: raw node values are stored as 1 s means</dd>
+              <dd>Nothing running for 10 min: every channel is stored as 1 s means</dd>
             </>
           ) : null}
           {storage.dropped ? (
@@ -351,6 +355,7 @@ function RunDialog({ close, run, isNew, onSaved }: { close: Close; run: Run; isN
   return (
     <Modal
       title={isNew ? 'Save selection as run' : 'Edit run'}
+      help="measuring/runs#edit"
       close={close}
       unsaved={changed ? (isNew ? 'Discard the name and notes you entered? The selection is not saved as a run.' : 'Discard your changes to this run?') : null}
       footer={

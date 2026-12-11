@@ -188,6 +188,16 @@ CHIP = re.compile(r"^esp32[a-z0-9]{0,4}$")
 PIN_ROLES = ("input", "output", "io", "analog")
 
 
+def _config_warnings(result: Any) -> list[dict]:
+    """The remarks of a node's config.set reply or config.applied event, as {component, field,
+    msg}: what the node sends, with anything malformed left out."""
+    items = result.get("warnings") if isinstance(result, dict) else None
+    return [{"component": w.get("component") if isinstance(w.get("component"), str) else None,
+             "field": w.get("field") if isinstance(w.get("field"), str) else "", "msg": w["msg"]}
+            for w in (items if isinstance(items, list) else [])[:32]
+            if isinstance(w, dict) and isinstance(w.get("msg"), str)]
+
+
 def _clean_hw(hw: Any) -> dict:
     """The node's hardware as the server uses it: its chip ("esp32s3") and the pins it allows per
     role with their remarks (hw.pins, firmware 1.0.5 on), each None when missing or malformed."""
@@ -247,6 +257,9 @@ class Session:
     drops: int = 0
     ota: dict | None = None
     config_error: str | None = None  # the node rejected the stored config (e.g. a pin it cannot use)
+    # what the node remarked when it took its config ({component, field, msg}, e.g. "GPIO 2 is the
+    # status LED; …"): it runs the config all the same
+    config_warnings: list[dict] = field(default_factory=list)
     running_hash: str | None = None  # the hash of the config the node runs, as far as is known
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     lags: deque[int] = field(default_factory=lambda: deque(maxlen=LAG_WINDOW))
@@ -336,6 +349,7 @@ class NodeHub:
             "simulated": bool(s.hello.get("simulated")) if s else False,
             "components": comps, "config": r.get("config"), "last_seen": r.get("last_seen"), "ota": s.ota if s else None,
             "config_error": s.config_error if s else None,
+            "config_warnings": s.config_warnings if s else [],
             "drops": s.drops if s else 0,
             # how far this node's sample times are shifted to the Pi's clock (0: in sync)
             "clock_shift_ms": round(s.shift_us / 1000) if s else 0,
@@ -397,6 +411,8 @@ class NodeHub:
         row = self.node_rows().get(did)
         sess.adopted = row is not None
         sess.running_hash = hello.get("config_hash")
+        # the remarks of the config it runs (a config.applied brings new ones if it gets another)
+        sess.config_warnings = _config_warnings({"warnings": hello.get("config_warnings")})
         for fn in self.on_session:  # before anything is sent to it (a motor never resumes by itself, D64)
             try:
                 fn(did)
@@ -497,6 +513,7 @@ class NodeHub:
             if kind == "config.applied":  # e.g. the config pushed with welcome: the node may reject it
                 s.config_error = None if data.get("ok", True) else str((data.get("error") or {}).get("msg", "rejected"))
                 if data.get("ok", True):
+                    s.config_warnings = _config_warnings(data)
                     row = self.node_rows().get(s.device_id) or {}
                     s.running_hash = config_hash(row.get("config"))
             self.db.event(f"node.{kind}", {**data, "device_id": s.device_id})
@@ -734,11 +751,13 @@ class NodeHub:
         cfg = {**cfg, "name": row["name"]}
         online = device_id in self.sessions
         if online:
-            await self.command(device_id, "config.set", {"config": cfg})
+            result = await self.command(device_id, "config.set", {"config": cfg})
             # it runs this setup now; an earlier rejection no longer holds (the node reports nothing
             # when the setup it keeps is sent again unchanged)
-            self.sessions[device_id].running_hash = config_hash(cfg)
-            self.sessions[device_id].config_error = None
+            s = self.sessions[device_id]
+            s.running_hash = config_hash(cfg)
+            s.config_error = None
+            s.config_warnings = _config_warnings(result)
         self.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id=?",
                         (json.dumps(cfg), config_hash(cfg), device_id))
         self._set_draft(device_id, None)  # sent: the configuration replaces the template's draft

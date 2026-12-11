@@ -127,6 +127,7 @@ function Library({ close }: { close: Close }) {
   return (
     <Modal
       title="Which model is in the tunnel?"
+      help="balance/models#choose"
       close={close}
       wide
       footer={
@@ -294,6 +295,7 @@ function Editor({ close, o }: { close: Close; o: EditorOpts }) {
   return (
     <Modal
       title={title}
+      help="balance/models#add"
       close={close}
       wide
       unsaved={changed ? 'Discard your changes?' : null}

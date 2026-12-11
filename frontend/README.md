@@ -31,7 +31,8 @@ Set `WT_BACKEND=http://host:port` to proxy to a backend elsewhere.
 |---|---|
 | `npm run dev` | Vite dev server with hot reload |
 | `npm run build` | Type check (`tsc -b`) and production build into `dist/` |
-| `npm run lint` | ESLint (flat config, `eslint.config.js`) |
+| `npm run lint` | ESLint (flat config, `eslint.config.js`), then `scripts/check-help.mjs`: every help article, link, picture and help button resolves |
+| `npm run help-shots` | The help's screenshots, from the demo backend (`src/help/README.md`) |
 | `npm run typecheck` | Type check only |
 | `npm run gen:api` | Regenerate `src/api/schema.d.ts` from the running backend's OpenAPI schema (`http://localhost:8000/api/openapi.json`) |
 
@@ -62,9 +63,14 @@ src/
     TimeChart.ts        canvas chart (port of the mockup's wt-chart.js)
     ChartPanel.tsx      plot panel with window buttons, LIVE badge, zoom and expand
     PlotDialog.tsx      full-screen plot with channel picker and statistics
-  ui/                   modal, overlays and toasts, keypad, admin PIN, confirm, error boundary
+  ui/                   modal, overlays and toasts, keypad, admin PIN, confirm, error boundary, help button
   lib/                  formatting (units, decimal separator, times), hooks, icons
   views/                Tunnel, Data (+ export dialog), Sequences, Channels, Calibration, Nodes, System
+  help/                 the in-app help (D66): Markdown articles, contents, renderer and search, the help screen
+                        (a chunk of its own, loaded when first opened); how to write: help/README.md
+scripts/
+  check-help.mjs        run by npm run lint: no help button or link leads nowhere
+  help-shots.mjs        the help's screenshots from the demo (npm run help-shots)
 ```
 
 ### Live data

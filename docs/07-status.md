@@ -5,7 +5,7 @@ into `main` (pull request #1) after about 35 Codex review rounds and one review 
 reviewers per area. Everything that can be tested without the tunnel hardware has been tested.
 **Nothing has run on the Pi, on a real ESP32 or on the tunnel yet.**
 
-* Node firmware **1.0.0 to 1.0.10 are released** (GitHub releases `fw-v…`); `firmware/VERSION` pins **1.0.10**, built for the ESP32, S2, S3, C3, C5 and C6 (D53), which the installer and the Nodes screen download. It has run on real ESP32s and an ESP32-S3 against a demo container, not on the tunnel yet.
+* Node firmware **1.0.0 to 1.0.10 are released** (GitHub releases `fw-v…`); `firmware/VERSION` pins **1.0.11** (the status LED's pin as a remark in the node's pin list, and the remarks of its configuration reported when it connects, so they stay on its card after a restart; its release `fw-v1.0.11` is made after the pull request is merged), built for the ESP32, S2, S3, C3, C5 and C6 (D53), which the installer and the Nodes screen download. It has run on real ESP32s and an ESP32-S3 against a demo container, not on the tunnel yet.
 * A review by five separate reviewers (one per area) found about 50 bugs, all fixed with tests
   where they can run here; what is not a plain bug is collected in [08-ideas.md](08-ideas.md).
 * The first real install, the **demo profile in a Proxmox container**, is being tried
@@ -60,6 +60,11 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
   of a real polar are untested.
 * The controller tuning (D62) has run only against the demo's simulated tunnel: its durations, the step fits and the recommendation are untested on the real tunnel, and the simulated tunnel's dead time, lags and drive ramp are estimates until real recordings exist.
 * Test matrix (airspeed × AoA) is a placeholder, as agreed.
+* The in-app help (D66) has five articles so far (the screens at a glance, STOP and what stops by
+  itself, exporting data, adding a node, the quick balance calibration); the other groups have no
+  articles yet. Screens without an article of their own point their ? button at their section of
+  *The screens at a glance*. Rendered and clicked through in headless Chromium at 1920×1080,
+  800×480 and 390×844, light and dark; not seen on the touchscreen yet.
 * Outputs on a node (a switch, the dimmable `pwm_out`, RGB LEDs, a servo) are controlled from
   the node cards and, where chosen in Configure, from the Tunnel screen; a servo moves the AoA
   once it is chosen for it (D57, D58). Not tried on hardware yet: no servo, LED strip or WS2812

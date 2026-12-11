@@ -15,6 +15,7 @@ import { CodeEdit } from './CodeView';
 import { useChanNames, useSeqOutputs } from './data';
 import { popMenu, type EdCtx } from './pickers';
 import { SidePanel, type SideTab } from './SidePanel';
+import { HelpButton } from '../../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const WHY = 'Changing a sequence needs the admin PIN.';
@@ -338,6 +339,7 @@ export function SeqEditor({ id }: { id: number }) {
               <Icon name="edit" />
             </button>
           </h1>
+          <HelpButton topic="sequences/first-sequence#editor" about="the sequence editor" />
           <span className="sp" />
           {!res ? null : errs.length ? (
             <button className="pill crit sq-stat" title={plural(errs.length, 'problem')} onClick={() => setTab('check')}>

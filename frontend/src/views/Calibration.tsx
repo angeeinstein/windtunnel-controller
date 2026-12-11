@@ -12,6 +12,7 @@ import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { BalancePanel } from './BalanceCalibration';
 import { GainTable, STRUCTURE, structureOf, TuningPanel } from './Tuning';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const poly = (coeffs: number[], s: number) => coeffs.reduce((a, c, i) => a + c * Math.pow(s, i), 0);
@@ -92,7 +93,10 @@ export function CalibrationView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Calibration</h1>
+          <div className="ttl">
+            <h1>Calibration</h1>
+            <HelpButton topic="start/screens#calibration" about="the Calibration screen" />
+          </div>
           <p>Zeroing and taring are part of normal use. New calibrations and controller tuning need the admin PIN.</p>
         </div>
       </div>
@@ -100,6 +104,7 @@ export function CalibrationView() {
         <section className="panel">
           <div className="ph">
             <h2>Airspeed (pitot + SDP811)</h2>
+            <HelpButton topic="calibration/airspeed" about="the airspeed calibration" />
             <span className="sp" />
             <button
               className="btn sm"
@@ -158,6 +163,7 @@ function ControllerPanel({ ctl, reloadCtl }: { ctl: ControllerSettings | null; r
     <section className="panel">
       <div className="ph">
         <h2>Airspeed controller</h2>
+        <HelpButton topic="calibration/controller-tuning#by-hand" about="the controller settings" />
         <span className="sp" />
         <button className="btn sm" onClick={() => requireAdmin(() => openOverlay((close) => <TuneDialog close={close} initial={ctl} onChanged={reloadCtl} />), PIN_TUNE)}>
           <Icon name="lock" />
@@ -213,6 +219,7 @@ function FanPanel() {
     <section className="panel">
       <div className="ph">
         <h2>Fan</h2>
+        <HelpButton topic="calibration/fan-output" about="the fan output" />
       </div>
       <div className="pb" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {fan ? (
@@ -270,16 +277,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
   const program = useLive((s) => s.sequence?.name ?? null);
   // The reading belongs to the power the fan has reached, not to one it is still ramping to.
   const reached = mode === 'manual' && output >= 1 && Math.abs(output - manual) < 0.5;
-  // The wizard started the fan: closing it stops the fan again.
-  const startedFan = useRef(false);
-  useEffect(
-    () => () => {
-      // also when a start is still on its way: fanAt(0) counts as a STOP, which that start checks
-      // A sequence started from elsewhere meanwhile is not the wizard's to stop.
-      if (startedFan.current && !useLive.getState().sequence) fanAt(0);
-    },
-    [],
-  );
+  const runFan = useWizardFan();
   const save = (points: [number, number][] | null) =>
     adminAction(async () => {
       // stopped first: the backend refuses a new correction while the fan runs (its duty would jump)
@@ -304,6 +302,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
   return (
     <Modal
       title="Measure the output voltage"
+      help="calibration/fan-output#measure"
       close={close}
       unsaved={discardPoints(pts.length)}
       footer={
@@ -336,15 +335,12 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
               key={u}
               className={`btn sm ${mode === 'manual' && Math.abs(output - u) < 0.5 ? 'pri' : ''}`}
               disabled={!!program}
-              onClick={() => {
-                startedFan.current = true;
-                fanAt(u);
-              }}
+              onClick={() => runFan(u)}
             >
               Fan {u} %
             </button>
           ))}
-          <button className="btn sm" onClick={() => fanAt(0)}>
+          <button className="btn sm" onClick={() => runFan(0)}>
             Stop
           </button>
           <span className="muted num" style={{ fontSize: 14 }}>
@@ -536,6 +532,24 @@ function fanAt(u: number): void {
   })();
 }
 
+/** fanAt for a wizard: once the wizard has started the fan, closing it stops the fan again. */
+function useWizardFan(): (u: number) => void {
+  const started = useRef(false);
+  useEffect(
+    () => () => {
+      // also when a start is still on its way: fanAt(0) counts as a STOP, which that start checks
+      // A sequence started from elsewhere meanwhile is not the wizard's to stop.
+      if (started.current && !useLive.getState().sequence) fanAt(0);
+    },
+    [],
+  );
+  return (u: number) => {
+    // stopped by hand: closing it afterwards must not stop a fan someone else started since
+    started.current = u > 0;
+    fanAt(u);
+  };
+}
+
 /** Captures pitot readings; `sensors` is the pitot sensor the first one was read from (the Pi
     refuses a curve when it was changed before saving). */
 function useCapture() {
@@ -562,6 +576,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
   const output = useLive((s) => s.control?.output ?? 0);
   const program = useLive((s) => s.sequence?.name ?? null);
   const { busy, capture, sensors } = useCapture();
+  const runFan = useWizardFan();
   const z = cal.airspeed.zero_offset;
   const fit = pts.length >= 3 ? fitQuad(pts.map(([s, p]) => [s - z, p])) : null;
   const maxRes = fit ? Math.max(...pts.map(([s, p]) => Math.abs(p - (fit[0] * (s - z) + fit[1] * (s - z) ** 2)))) : null;
@@ -585,6 +600,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
   return (
     <Modal
       title="New airspeed calibration"
+      help="calibration/airspeed#calibrate"
       close={close}
       unsaved={discardPoints(pts.length) ?? (edited ? 'Discard the reference and tubing you entered?' : null)}
       footer={
@@ -605,11 +621,11 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 35, 50, 65, 80].map((u) => (
-            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => fanAt(u)}>
+            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => runFan(u)}>
               Fan {u} %
             </button>
           ))}
-          <button className="btn sm" onClick={() => fanAt(0)}>
+          <button className="btn sm" onClick={() => runFan(0)}>
             Stop
           </button>
           <span className="muted num" style={{ fontSize: 14 }}>
@@ -729,6 +745,7 @@ function TuneDialog({ close, initial, onChanged }: { close: Close; initial: Cont
   return (
     <Modal
       title="Tune airspeed controller"
+      help="calibration/controller-tuning#by-hand"
       close={close}
       footer={
         <button className="btn pri" onClick={close}>

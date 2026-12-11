@@ -193,6 +193,7 @@ function ExportDialog({ close, range, run }: { close: Close; range: [number, num
   return (
     <Modal
       title="Export"
+      help="measuring/data-export"
       close={close}
       footer={
         <>

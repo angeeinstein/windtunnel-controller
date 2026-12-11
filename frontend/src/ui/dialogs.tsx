@@ -367,7 +367,7 @@ function PinDialog({ close, why, onOk }: { close: Close; why: string; onOk: () =
     }
   };
   return (
-    <Modal title="Admin PIN" close={close}>
+    <Modal title="Admin PIN" help="system/pin-and-access#unlock" close={close}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p style={{ margin: 0 }}>{why} Ask the person responsible for the tunnel if you need it.</p>
         <PinPad
@@ -424,7 +424,7 @@ function ChangePinDialog({ close }: { close: Close }) {
     }
   };
   return (
-    <Modal title="New admin PIN" close={close}>
+    <Modal title="New admin PIN" help="system/pin-and-access#change" close={close}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p style={{ margin: 0 }}>
           {first ? 'Enter the new PIN again.' : 'Enter the new PIN: 4 to 8 digits. Tell it to the person responsible for the tunnel.'}

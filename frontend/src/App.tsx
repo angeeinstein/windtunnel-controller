@@ -1,6 +1,6 @@
 /* App shell (mockup wt-app.js): header with status chips, clock, admin lock and STOP;
    navigation rail (bottom bar on phones); the screens; dialogs and toasts. */
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactElement } from 'react';
 import { api, errorMessage } from './api/client';
 import { Icon, type IconName } from './lib/icons';
 import { fmt, time, vconv, vunit } from './lib/format';
@@ -23,6 +23,16 @@ import { SystemView } from './views/System';
 import { uplinkName } from './ui/uplink';
 import { progressOf } from './lib/sequences';
 
+// The help (articles and their renderer) is a chunk of its own, loaded when it is first opened.
+const HelpView = lazy(() => import('./help/HelpView'));
+function HelpScreen() {
+  return (
+    <Suspense fallback={<p className="muted">Loading the help…</p>}>
+      <HelpView />
+    </Suspense>
+  );
+}
+
 type NavItem = [route: string, label: string, icon: IconName, admin?: boolean] | 'sep';
 const NAV: NavItem[] = [
   ['tunnel', 'Tunnel', 'tunnel'],
@@ -33,6 +43,7 @@ const NAV: NavItem[] = [
   'sep',
   ['nodes', 'Nodes', 'nodes', true],
   ['system', 'System', 'system', true],
+  ['help', 'Help', 'help'],
 ];
 
 const VIEWS: Record<string, () => ReactElement> = {
@@ -44,6 +55,7 @@ const VIEWS: Record<string, () => ReactElement> = {
   calibration: CalibrationView,
   nodes: NodesView,
   system: SystemView,
+  help: HelpScreen,
 };
 
 /** Screens opened from another screen rather than from the navigation: they show a back link

@@ -75,17 +75,19 @@ need it. Unknown `t` or `op` values are answered with
   "fw": { "version": "1.0.0", "build": "2027-01-10T12:00:00Z", "idf": "v5.3", "partition": "ota_0" },
   "hw": { "chip": "esp32", "cores": 2, "rev": 3, "flash_mb": 4, "board": "esp32-devkitc",
           "pins": { "input": [1, 2, 3, 4, …], "output": [0, 1, 2, …], "io": [0, 1, 2, …], "analog": [32, 33, 34, 35, 36, 39],
-                    "notes": [{ "pins": [0, 2, 5, 12, 15], "text": "is a strapping pin; …" }] } },
+                    "notes": [{ "pins": [0, 2, 5, 12, 15], "text": "is a strapping pin; …" },
+                              { "pins": [2], "text": "is the status LED; …" }] } },
   "encodings": ["json", "cbor"],
   "catalog_hash": "sha256:…",
   "config_hash": "sha256:…",
+  "config_warnings": [],
   "reset_reason": "poweron",
   "time_synced": true
 }
 ```
 
 * `hw.chip` is the chip (`esp32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c5`, `esp32c6`): updates send the build for it.
-* `hw.pins` (firmware 1.0.5 on) lists the GPIOs the chip allows for each pin role of the catalogue (`input`, `output`, `io`, `analog`) and remarks about some (`text` follows "GPIO <n> "). It is the node's own pin table (firmware `core/board.cpp`), so the setup screen offers exactly the pins a config may use. The server keeps the last one it got, for the screen while the node is offline.
+* `hw.pins` (firmware 1.0.5 on) lists the GPIOs the chip allows for each pin role of the catalogue (`input`, `output`, `io`, `analog`) and remarks about some (`text` follows "GPIO <n> "). It is the node's own pin table (firmware `core/board.cpp`), so the setup screen offers exactly the pins a config may use. A node built with a status LED adds a remark for its GPIO (Kconfig `WT_STATUS_LED_PIN`): a component may use it, and the LED is then off. The server keeps the last one it got, for the screen while the node is offline.
 
 ### welcome
 
@@ -99,6 +101,7 @@ need it. Unknown `t` or `op` values are answered with
 }
 ```
 
+* `config_warnings` (firmware 1.0.11 on) are the remarks of the config the node runs, as in the `config.set` result: the node's card shows them again after the node or the Pi restarts.
 * `config` is included only when the node's `config_hash` differs from the server's stored config. The node then validates, stores and applies it, and emits `config.applied` (or an error). A node in [safe mode](#safe-mode) reports the hash of the config it has stored but not applied.
 * If `need_catalog` is true, the node follows with an `event` of kind `catalog`, which contains its driver catalogue. The server caches catalogues by `catalog_hash`.
 * A freshly installed OTA image is **confirmed** once it has kept its session for 45 s after `welcome` (see [OTA](#ota-update)).
@@ -243,7 +246,7 @@ when a batch fills up:
 | `node.identify` | `{seconds}` | Blink the status LED, so you can find the physical device |
 | `node.factory_reset` | `{keep_provisioning: true}` | Clear the config. Keep WiFi/token unless told otherwise. |
 | `config.get` | – | Current config and its hash |
-| `config.set` | `{config}` | Validate, store, apply. On failure, `error.details` lists the problems per component. |
+| `config.set` | `{config}` | Validate, store, apply. Result `{config_hash, changed, warnings, components}`: `warnings` lists remarks the node runs the config with all the same (`{component, field, msg}`, e.g. a component on the status LED's pin); the server shows them on the node's card. The `config.applied` event carries the same. On failure, `error.details` lists the problems per component. |
 | `catalog.get` | – | Full driver catalogue |
 | `component.action` | `{component, action, args}` | Runs a driver action, e.g. `{"component":"drag","action":"tare"}` |
 | `ota.start` | `{url, sha256, size, version}` | Download and install. Progress arrives as `event` `ota.progress`. Reboots when done. |

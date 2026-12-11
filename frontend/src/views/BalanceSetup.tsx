@@ -166,6 +166,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
           <small className="cs-sub">The load cells, where each one sits and which way it measures. Lengths in mm from O, the centre of the platform’s underside.</small>
         </>
       }
+      help="balance/balance-setup"
       close={close}
       wide
       unsaved={changed ? 'Discard your changes to the force balance?' : null}
@@ -403,7 +404,7 @@ function SetupForm({ close, saved, presets }: { close: Close; saved: BalanceSetu
       </div>
 
       <Section title="Sign check" sub="Before calibrating: push the platform by hand along each axis and see that the right cells move the right way.">
-        <SignCheck cells={d.cells} mount={d.mount} tare={tare} invert={(i) => setCell(i, { invert: !d.cells[i].invert })} />
+        <SignCheck cells={d.cells} tare={tare} invert={(i) => setCell(i, { invert: !d.cells[i].invert })} />
       </Section>
     </Modal>
   );
@@ -437,9 +438,8 @@ function grams(kg: number): string {
     Zero here is tapped (kept here only: the tare is not changed). One push at a time, as the
     person says which: only that push's cells are judged, and Invert is offered only when they
     all clearly move (so a cell along another axis that wobbles is never offered it). */
-function SignCheck({ cells, mount, tare, invert }: {
+function SignCheck({ cells, tare, invert }: {
   cells: BalanceCell[];
-  mount: BalanceSetup['mount'];
   tare: Record<string, number>;
   invert: (i: number) => void;
 }) {
@@ -471,7 +471,7 @@ function SignCheck({ cells, mount, tare, invert }: {
     const k = kg(c);
     return k !== null && Math.abs(k) >= MOVES * c.capacity_kg;
   };
-  const rules = signRules(cells, mount);
+  const rules = signRules(cells);
   const rule = rules.find((r) => r.axis === axis) ?? null;
   const reading = cells.filter((c) => now(c) !== null).length;
   // a cell sends readings but has no zero (another channel than the tare's): zero here first

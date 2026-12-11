@@ -264,6 +264,7 @@ std::string build_hello() {
     cJSON_AddNullToObject(h, "config_hash");
   else
     cJSON_AddStringToObject(h, "config_hash", ch.c_str());
+  cJSON_AddItemToObject(h, "config_warnings", config_service::warnings_json());
   cJSON_AddBoolToObject(h, "time_synced", timesync::synced());
   char* s = cJSON_PrintUnformatted(h);
   std::string out = s ? s : "";

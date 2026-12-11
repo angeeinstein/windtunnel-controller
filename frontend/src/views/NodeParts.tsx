@@ -318,7 +318,16 @@ function AddComponent({ close, drivers, taken, onAdd }: { close: Close; drivers:
     if (!named) setId(suggestName(d, taken));
   };
   const clash = taken.includes(id);
-  const ok = !!driver && !!id && !clash;
+  // As the node and the server check it (COMPONENT_ID in nodes.py, valid_id in config.cpp):
+  // the name becomes part of channel names in formulas.
+  const problem = clash
+    ? 'This node already has a component with this name.'
+    : id && !/^[a-z]/.test(id)
+      ? 'The name must start with a letter.'
+      : id.length > 32
+        ? 'At most 32 characters.'
+        : '';
+  const ok = !!driver && !!id && !problem;
   const groups: [string, DriverDesc[]][] = [
     ['Measures', drivers.filter((d) => !hasOutputs(d))],
     ['Drives an output', drivers.filter((d) => hasOutputs(d))],
@@ -331,6 +340,7 @@ function AddComponent({ close, drivers, taken, onAdd }: { close: Close; drivers:
   return (
     <Modal
       title="Add a component"
+      help="nodes/drivers"
       close={close}
       footer={
         <>
@@ -360,7 +370,7 @@ function AddComponent({ close, drivers, taken, onAdd }: { close: Close; drivers:
           </div>
         ) : null,
       )}
-      <div className={`field ${clash ? 'bad' : ''}`}>
+      <div className={`field ${problem ? 'bad' : ''}`}>
         <label className="label" htmlFor="ac-id">
           Name
         </label>
@@ -375,8 +385,8 @@ function AddComponent({ close, drivers, taken, onAdd }: { close: Close; drivers:
           }}
           onKeyDown={(e) => e.key === 'Enter' && add()}
         />
-        <span className={`hint ${clash ? 'err-text' : 'muted'}`}>
-          {clash ? 'This node already has a component with this name.' : 'Lower-case letters, digits and _. It names the channels, e.g. aoa → node.aoa.angle.'}
+        <span className={`hint ${problem ? 'err-text' : 'muted'}`}>
+          {problem || 'A letter first, then lower-case letters, digits and _. It names the channels, e.g. aoa → node.aoa.angle.'}
         </span>
       </div>
     </Modal>

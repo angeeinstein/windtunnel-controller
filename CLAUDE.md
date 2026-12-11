@@ -40,6 +40,10 @@ The Pi can be rebuilt from this repository at any time (reflash, run the install
   commit, like the ones before) and tell the owner. If something is still unclear, leave
   the merge to the owner.
 - Small changes may wait on the working branch and go into the next pull request.
+- **Help pages:** a change that touches a screen or what a feature does updates its help
+  article(s) in `frontend/src/help/` in the same pull request, and its screenshots
+  (`frontend/scripts/help-shots.mjs`, see `frontend/src/help/README.md`). New screens and
+  dialogs get a help button to their article.
 - **Test what can be tested here:** run the changed scripts, render the changed pages, and
   write down in the pull request what could not be tested (the Pi, the ESP32s, the tunnel).
 - **Write for a person reading it the first time:** plain words in the UI, the CLI output

@@ -206,7 +206,8 @@ def test_names_ambiguity_and_suggestions(ctx):
 
 def test_the_aoa_needs_an_output():
     bare = L.build_context([], {}, CHANNELS, 25.0, 2.0)
-    assert messages("set aoa to 3", bare)[0].startswith("No output moves the angle of attack")
+    assert messages("set aoa to 3", bare)[0] == ("No output moves the angle of attack: choose its servo on the Tunnel "
+                                                 "screen, under Now → AoA moved by.")
     # without the role, a component called aoa is the AoA (the demo's servo node)
     comp = L.build_context([{**ENTRIES[0], "roles": []}], {}, CHANNELS, 25.0, 2.0)
     assert messages("set aoa to 3", comp) == []
@@ -428,8 +429,12 @@ async def test_a_polar_runs_end_to_end_with_results(tmp_path):
     lines = text.splitlines()
     assert name.startswith("Polar_polar_") and name.endswith(".csv") and len(lines) == 2 + 27
     head, units = lines[0].split(","), lines[1].split(",")
-    assert head[:5] == ["t", "v", "a", "set_airspeed", "set_aoa"] and "lift_std" in head
-    assert units[head.index("lift")] == "N" and units[0] == "s"
+    assert head[:5] == ["t", "v", "a", "set_airspeed", "set_aoa"]
+    i = head.index("lift")
+    assert head[i + 1:i + 3] == ["lift_std", "lift_n"]  # each mean with its spread and its sample count
+    assert units[i:i + 3] == ["N", "N", ""] and units[0] == "s"
+    n = [int(line.split(",")[i + 2]) for line in lines[2:]]
+    assert n == [x["values"]["lift"][2] for x in tbl["rows"]] and min(n) > 0
     # the events of the run: a step per line for the export, captures, the end
     evs = t.core.db.events(run["t0"], run["t1"] + 1, ["sequence.capture", "sequence.step", "sequence.ended"])
     assert sum(e["kind"] == "sequence.capture" for e in evs) == 27
@@ -971,9 +976,9 @@ def test_result_columns_never_collide_and_csv_cells_are_text_safe(tmp_path):
         ("airspeed", "values", "airspeed"), ("airspeed_std_2", "values", "airspeed_std")]
     _, text = core.sequences.export_csv(7, "t")
     head, units, data = text.splitlines()
-    assert head.split(",") == ["t", "airspeed_loop", "set_airspeed", "airspeed", "airspeed_std", "airspeed_std_2",
-                               "airspeed_std_2_std"]
-    assert units.split(",")[-1] == "'=cmd" and data.split(",")[3] == "9.9"
+    assert head.split(",") == ["t", "airspeed_loop", "set_airspeed", "airspeed", "airspeed_std", "airspeed_n",
+                               "airspeed_std_2", "airspeed_std_2_std", "airspeed_std_2_n"]
+    assert units.split(",")[-2] == "'=cmd" and data.split(",")[3:6] == ["9.9", "0.1", "100"]
 
 
 async def test_one_sequence_that_cant_be_checked_does_not_break_the_list(tmp_path, monkeypatch):

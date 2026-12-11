@@ -328,12 +328,14 @@ class Core:
                 "update": self.flags.get("update"), "usb": self.flags.get("usb"), "last_job": self.flags.get("last_job"),
                 "writer_dropped": self.writer.dropped,
                 "writer_error": self.writer.error if self.writer.is_alive() else "The recorder stopped. Restart the Pi.",
-                "clock_ok": self.clock_ok()}
+                "clock_ok": self.clock_ok(),
+                # the clock follows a time server: it is not set by hand (the agent refuses it then)
+                "clock_synced": bool((self.flags.get("time") or {}).get("synced"))}
 
     # --- background ----------------------------------------------------------------------------
     async def refresh_flags(self) -> None:
         while True:
-            for key, action in (("uplink", "uplink.status"), ("usb", "usb.list")):
+            for key, action in (("uplink", "uplink.status"), ("usb", "usb.list"), ("time", "time.status")):
                 try:
                     res = await self.agent.call(action, timeout=5)
                     self.flags[key] = normalize_usb(res.get("devices")) if key == "usb" else res

@@ -1,5 +1,7 @@
 import { useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import type { HelpTopic } from '../help/contents';
 import { Icon } from '../lib/icons';
+import { HelpButton } from './HelpButton';
 import { OverlayId, setDismisser, type Close } from './overlay-store';
 
 export interface ModalProps {
@@ -16,10 +18,12 @@ export interface ModalProps {
   unsaved?: string | null;
   /** An extra class for the dialog box (e.g. "kbd": the keyboard's width). */
   className?: string;
+  /** The help article about this dialog: a ? button beside the title opens it above the dialog. */
+  help?: HelpTopic;
 }
 
 /** The mockup's modal: header with title and close button, scrolling body, footer actions. */
-export function Modal({ title, close, wide, footer, children, bodyStyle, form, unsaved, className }: ModalProps) {
+export function Modal({ title, close, wide, footer, children, bodyStyle, form, unsaved, className, help }: ModalProps) {
   const id = useContext(OverlayId);
   const [asking, setAsking] = useState(false);
   const holdsInput = form || unsaved !== undefined;
@@ -47,6 +51,7 @@ export function Modal({ title, close, wide, footer, children, bodyStyle, form, u
       <div className={['modal', wide ? 'wide' : '', className ?? ''].filter(Boolean).join(' ')}>
         <div className="mh">
           <h2>{title}</h2>
+          {help ? <HelpButton topic={help} /> : null}
           <span style={{ flex: 1 }} />
           <button className="iconbtn" aria-label="Close" onClick={dismiss}>
             <Icon name="x" />
