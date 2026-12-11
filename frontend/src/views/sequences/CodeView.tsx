@@ -211,6 +211,7 @@ export function CodeEdit({ code, problems, names, onChange, locked, unlock, goto
             <textarea
               ref={ta}
               className="sq-ta"
+              data-keyboard="code"
               wrap="off"
               spellCheck={false}
               autoCapitalize="off"

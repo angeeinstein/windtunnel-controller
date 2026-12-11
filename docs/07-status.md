@@ -5,7 +5,7 @@ into `main` (pull request #1) after about 35 Codex review rounds and one review 
 reviewers per area. Everything that can be tested without the tunnel hardware has been tested.
 **Nothing has run on the Pi, on a real ESP32 or on the tunnel yet.**
 
-* Node firmware **1.0.0 to 1.0.4 are released** (GitHub releases `fw-v…`; 1.0.4 has the fixes of the hardware review below: during a short Wi-Fi stall data batches are skipped instead of the link stalling until the watchdog restarts the node; the HX711 is read in one piece; the SDP8xx says in plain words whether the sensor is missing or the bus is stuck; risky boot pins refused; a new image confirms itself after 45 s with the server). `firmware/VERSION` now pins **1.0.5**, the same firmware built for the ESP32, S2, S3, C3, C5 and C6 (D53); none of it has run on a real chip yet. Its release `fw-v1.0.5` is made after that pull request is merged; until then apply says the firmware could not be fetched.
+* Node firmware **1.0.0 to 1.0.10 are released** (GitHub releases `fw-v…`); `firmware/VERSION` pins **1.0.10**, built for the ESP32, S2, S3, C3, C5 and C6 (D53), which the installer and the Nodes screen download. It has run on real ESP32s and an ESP32-S3 against a demo container, not on the tunnel yet.
 * A review by five separate reviewers (one per area) found about 50 bugs, all fixed with tests
   where they can run here; what is not a plain bug is collected in [08-ideas.md](08-ideas.md).
 * The first real install, the **demo profile in a Proxmox container**, is being tried
