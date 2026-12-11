@@ -16,6 +16,7 @@ import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
 import { NOMINAL_TEXT, nominalChannels, useBalance } from '../lib/balance';
 import { openEditor, openLibrary, setConstants } from './Library';
+import { HelpButton } from '../ui/HelpButton';
 
 const CARDS: Card[] = [
   ['airspeed', false],
@@ -108,6 +109,7 @@ function ModelPanel({ M }: { M: Constants }) {
       <section className="panel">
         <div className="ph">
           <h2>Model in the tunnel</h2>
+          <HelpButton topic="start/screens#model" about="the Model screen" />
           <span className="sp" />
           <button className="btn sm pri" onClick={() => openLibrary()}>
             Change model

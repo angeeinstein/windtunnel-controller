@@ -12,6 +12,7 @@ import { confirmDialog } from '../ui/dialogs';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { openExport, UsbProblems, useUsb } from './ExportDialog';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const runEnd = (r: Run) => (r.t1 ?? serverNow() * 1e6) / 1e6;
@@ -37,7 +38,10 @@ export function DataView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Data</h1>
+          <div className="ttl">
+            <h1>Data</h1>
+            <HelpButton topic="start/screens#data" about="the Data screen" />
+          </div>
           <p>Everything is recorded continuously. Runs are named time ranges you can open, compare and export.</p>
         </div>
         <span className="sp" />

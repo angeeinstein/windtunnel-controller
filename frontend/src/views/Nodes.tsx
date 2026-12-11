@@ -28,6 +28,7 @@ import {
   motorMapping,
   openAddComponent,
 } from './NodeParts';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 type PinRole = 'input' | 'output' | 'io' | 'analog';
@@ -137,7 +138,10 @@ export function NodesView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Nodes</h1>
+          <div className="ttl">
+            <h1>Nodes</h1>
+            <HelpButton topic="nodes/adding-a-node" about="the Nodes screen" />
+          </div>
           <p>
             ESP32 sensor and actuator nodes on {info?.network.bench ? 'the Wi-Fi' : 'the tunnel network'}{' '}
             <span className="mono">{info?.network.ssid ?? '…'}</span>
@@ -698,6 +702,7 @@ function ConfigDialog({
   return (
     <Modal
       title={`Configure ${n.name}`}
+      help="nodes/adding-a-node#after-adopting"
       className="nodecfg"
       close={close}
       unsaved={changed ? unsaved : null}
@@ -1193,7 +1198,7 @@ function AdoptForm({
 
 function AdoptDialog({ close, deviceId, info, onDone }: { close: Close; deviceId: string; info: NodesResponse | null; onDone: () => void }) {
   return (
-    <Modal title="Adopt node" close={close} form>
+    <Modal title="Adopt node" help="nodes/adding-a-node#adopt" close={close} form>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p style={{ margin: 0 }}>
           Node <span className="mono">{deviceId}</span> is online but not adopted yet. Give it a name and a starting configuration.
@@ -1444,7 +1449,7 @@ function AddNode({ close, info, onDone }: { close: Close; info: NodesResponse | 
 
   const sel = ports?.find((p) => p.port === port);
   return (
-    <Modal title="Add node" close={close} form>
+    <Modal title="Add node" help="nodes/adding-a-node" close={close} form>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {phase === 0 && !onPi ? (
           <div className="seg" role="group" aria-label="Where the ESP32 is plugged in">

@@ -8,7 +8,7 @@
 | [deployment.md](deployment.md) | Ansible-based provisioning, `./windtunnel` CLI, root agent, build artifacts, update and rollback flow (Outpost model) | implemented |
 | [backend.md](backend.md) | Run modes (hardware/demo/dev), process layout, channels, derivations, storage, controller and watchdogs, UI WebSocket, REST API, auth, export, testing | implemented |
 | [conventions.md](conventions.md) | Fixed interfaces between the parts: repository and installed layout, config.toml, service, node provisioning keys, agent protocol | agreed |
-| frontend | Follows the accepted [UI mockup](../mockup/README.md) (D40); live data via the UI WebSocket in [backend.md §10](backend.md#10-live-ui-websocket-apiuiws) | mockup accepted |
+| frontend | Follows the accepted [UI mockup](../mockup/README.md) (D40); live data via the UI WebSocket in [backend.md §10](backend.md#10-live-ui-websocket-apiuiws). The in-app help (D66): Markdown articles in `frontend/src/help/`, bundled; a ? button on each screen and larger dialog; rules for authors in [frontend/src/help/README.md](../../frontend/src/help/README.md) | mockup accepted |
 
 ## Cross-cutting principle: modularity (D30)
 

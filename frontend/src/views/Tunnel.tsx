@@ -17,6 +17,7 @@ import { OutputCards } from '../ui/OutputControl';
 import { useMeasuredAoa } from '../lib/measured';
 import { useOutputs } from '../lib/outputs';
 import { modelTitle } from '../lib/model';
+import { HelpButton } from '../ui/HelpButton';
 
 const STATE: Record<ControllerStateName, [string, string]> = {
   stopped: ['Stopped', ''],
@@ -174,6 +175,7 @@ function FanControl() {
     <section className="panel">
       <div className="ph">
         <h2>Fan control</h2>
+        <HelpButton topic="start/screens#tunnel" about="the Tunnel screen" />
         <span className="sp" />
         <span className={`pill ${cls}`} data-testid="ctl-state">
           {label}

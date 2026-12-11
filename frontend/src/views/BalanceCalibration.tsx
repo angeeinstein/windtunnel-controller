@@ -345,6 +345,7 @@ function BalanceWizard({ close, info: first, onSaved }: { close: Close; info: Ba
   return (
     <Modal
       title="Calibrate force balance"
+      help="balance/quick-calibration"
       close={close}
       wide
       unsaved={zero || points.length ? 'Discard this calibration? The captured loads are lost.' : null}

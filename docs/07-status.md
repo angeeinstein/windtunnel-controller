@@ -60,6 +60,11 @@ reviewers per area. Everything that can be tested without the tunnel hardware ha
   of a real polar are untested.
 * The controller tuning (D62) has run only against the demo's simulated tunnel: its durations, the step fits and the recommendation are untested on the real tunnel, and the simulated tunnel's dead time, lags and drive ramp are estimates until real recordings exist.
 * Test matrix (airspeed × AoA) is a placeholder, as agreed.
+* The in-app help (D66) has five articles so far (the screens at a glance, STOP and what stops by
+  itself, exporting data, adding a node, the quick balance calibration); the other groups have no
+  articles yet. Screens without an article of their own point their ? button at their section of
+  *The screens at a glance*. Rendered and clicked through in headless Chromium at 1920×1080,
+  800×480 and 390×844, light and dark; not seen on the touchscreen yet.
 * Outputs on a node (a switch, the dimmable `pwm_out`, RGB LEDs, a servo) are controlled from
   the node cards and, where chosen in Configure, from the Tunnel screen; a servo moves the AoA
   once it is chosen for it (D57, D58). Not tried on hardware yet: no servo, LED strip or WS2812

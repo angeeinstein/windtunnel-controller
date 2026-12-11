@@ -1,0 +1,34 @@
+/* The help's table of contents: the groups in their order, and in each the articles in their
+   order. An article `nodes/adding-a-node` is the file nodes/adding-a-node.md next to this one;
+   its title is the file's first line (# Title). A group without articles is not shown.
+   Adding an article: write the .md file and add its name to its group here (README.md).
+   Plain data, no Vite imports: scripts/check-help.mjs reads it too. */
+
+export interface HelpGroup {
+  id: string;
+  title: string;
+  articles: readonly string[];
+}
+
+export const GROUPS = [
+  { id: 'start', title: 'Getting started', articles: ['screens'] },
+  { id: 'tunnel', title: 'Running the tunnel', articles: ['stop-and-safety'] },
+  { id: 'measuring', title: 'Measuring', articles: ['data-export'] },
+  { id: 'balance', title: 'Model and force balance', articles: ['quick-calibration'] },
+  { id: 'sequences', title: 'Sequences', articles: [] },
+  { id: 'nodes', title: 'Nodes', articles: ['adding-a-node'] },
+  { id: 'channels', title: 'Channels and formulas', articles: [] },
+  { id: 'calibration', title: 'Calibration', articles: [] },
+  { id: 'system', title: 'System', articles: [] },
+  { id: 'troubleshooting', title: 'Troubleshooting', articles: [] },
+] as const satisfies readonly HelpGroup[];
+
+type Group = (typeof GROUPS)[number];
+
+/** "nodes/adding-a-node": an article that exists. */
+export type ArticleId = Group extends infer G ? (G extends { id: infer I extends string; articles: readonly (infer A extends string)[] } ? `${I}/${A}` : never) : never;
+
+/** What a help button or a help: link points at: an article, or a section of it
+    ("nodes/adding-a-node#flash-pi"). The article is checked by TypeScript, the section by
+    scripts/check-help.mjs (npm run lint). */
+export type HelpTopic = ArticleId | `${ArticleId}#${string}`;

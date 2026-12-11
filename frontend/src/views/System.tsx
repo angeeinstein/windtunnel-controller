@@ -12,6 +12,7 @@ import { adminAction, changePin, confirmDialog, infoDialog, lockAdmin, requireAd
 import { LogBox } from '../ui/LogBox';
 import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 
@@ -23,7 +24,10 @@ export function SystemView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>System</h1>
+          <div className="ttl">
+            <h1>System</h1>
+            <HelpButton topic="start/screens#system" about="the System screen" />
+          </div>
           <p>Calibration, software updates, network, time and display. Changes to the software, network, time and power need the admin PIN.</p>
         </div>
       </div>

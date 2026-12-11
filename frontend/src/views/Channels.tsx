@@ -14,6 +14,7 @@ import { toast } from '../ui/overlay-store';
 import { ChannelSelect } from './ChannelParts';
 import { openBalanceSetup, openChannel, openNewChannel } from './channelOpen';
 import { builtinOf, CONSTANT_UNITS, putRole, roleOptions, sensorText, shown, usesOf, type Role } from './channelSetup';
+import { HelpButton } from '../ui/HelpButton';
 
 const GROUPS: [title: string, sub: string, kinds: string[]][] = [
   ['Measured and computed', 'what the screens, the fan controller and the recordings use', ['derived', 'scaled', 'formula']],
@@ -45,7 +46,10 @@ export function ChannelsView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Channels</h1>
+          <div className="ttl">
+            <h1>Channels</h1>
+            <HelpButton topic="start/screens#channels" about="the Channels screen" />
+          </div>
           <p>Every value: what the nodes measure, how it is turned into a physical value, and what the tunnel uses. Tap a channel to see and change how it is built.</p>
         </div>
         <span className="sp" />

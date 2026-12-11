@@ -24,9 +24,10 @@ export function useAdmin(): boolean {
   return admin;
 }
 
-/** Current route from the location hash (#tunnel, #data, …). */
+/** Current route from the location hash: its first part (#tunnel, #sequences?run=3 → sequences,
+    #help/nodes/adding-a-node → help). */
 export function useHashRoute(def: string): string {
-  const get = () => (location.hash || `#${def}`).slice(1).split('?')[0];
+  const get = () => (location.hash || `#${def}`).slice(1).split(/[?/#]/)[0];
   const [r, setR] = useState(get);
   useEffect(() => {
     const f = () => setR(get());

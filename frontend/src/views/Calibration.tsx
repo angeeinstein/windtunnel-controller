@@ -12,6 +12,7 @@ import { Modal } from '../ui/Modal';
 import { openOverlay, toast, useDismiss, type Close } from '../ui/overlay-store';
 import { BalancePanel } from './BalanceCalibration';
 import { GainTable, STRUCTURE, structureOf, TuningPanel } from './Tuning';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 const poly = (coeffs: number[], s: number) => coeffs.reduce((a, c, i) => a + c * Math.pow(s, i), 0);
@@ -92,7 +93,10 @@ export function CalibrationView() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Calibration</h1>
+          <div className="ttl">
+            <h1>Calibration</h1>
+            <HelpButton topic="start/screens#calibration" about="the Calibration screen" />
+          </div>
           <p>Zeroing and taring are part of normal use. New calibrations and controller tuning need the admin PIN.</p>
         </div>
       </div>

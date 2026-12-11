@@ -16,6 +16,7 @@ import { useSeqOutputs } from './sequences/data';
 import { go, SeqEditor, startSequence } from './sequences/Editor';
 import { ResultsView } from './sequences/Results';
 import { RunView } from './sequences/RunView';
+import { HelpButton } from '../ui/HelpButton';
 
 const fail = (e: unknown) => toast(errorMessage(e), 'err');
 
@@ -98,7 +99,10 @@ function SeqList() {
     <div className="page">
       <div className="page-h">
         <div>
-          <h1>Sequences</h1>
+          <div className="ttl">
+            <h1>Sequences</h1>
+            <HelpButton topic="start/screens#sequences" about="the Sequences screen" />
+          </div>
           <p>
             Programs that set the airspeed, the model's angle and node outputs, wait for the tunnel to settle and capture results. Build one from blocks or write it as code:
             both are the same program.

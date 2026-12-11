@@ -180,6 +180,7 @@ function TuningStart({ close }: { close: Close }) {
   return (
     <Modal
       title="Tune the airspeed controller automatically"
+      help="start/screens#calibration"
       close={close}
       form
       footer={
@@ -284,6 +285,7 @@ function TuningRun({ close, jobId }: { close: Close; jobId: string }) {
   return (
     <Modal
       title="Controller tuning"
+      help="start/screens#calibration"
       close={close}
       wide
       footer={
@@ -522,6 +524,7 @@ function ReportDialog({ close, id }: { close: Close; id: number }) {
   return (
     <Modal
       title="Tuning report"
+      help="start/screens#calibration"
       close={close}
       wide
       footer={
