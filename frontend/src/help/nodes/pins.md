@@ -24,6 +24,7 @@ in brackets, and a yellow box under the component says what it means.
 | **Input-only pins** (ESP32 GPIO 34–39, S2 GPIO 46) | Cannot drive anything. They also have no internal pull resistors. | Refused for outputs and I²C. Inputs that need a pull resistor (digital input, pulse counter, HX711's DOUT) get an external one. |
 | **Analog inputs** | The ADC component needs a pin with an ADC1 channel (ADC2 does not work while Wi-Fi is on). | Only ADC1 pins are offered. |
 | **Pins that do not exist** | Gaps in the numbering, or pins the module does not bring out (ESP32 GPIO 37, 38). | Not offered. |
+| **Status LED** (ESP32 GPIO 2, S2 18, S3 38, C3 and C6 8, C5 27) | The node's own LED ([below](#status-led)); the pin is the one its firmware was built with. | Allowed, remark *status LED*. |
 
 The dialog also marks a GPIO used twice. The node itself refuses more servos and PWM outputs,
 LED strips or I²C buses than its chip has: see [Limits per chip](#limits).
@@ -93,7 +94,8 @@ unless a component uses its pin.
 
 The status LED shows what the node is doing ([what the patterns mean](help:nodes/adding-a-node#led)).
 A component may use its pin: the node then switches the LED off while that configuration runs
-and gives the pin to the component (the list in *Configure* does not mark this pin). On
+and gives the pin to the component. The pin lists in *Configure* mark it *(status LED)*, and
+after sending, the node's card says so under the component. On
 the S3, C3, C5 and C6 DevKits the status LED is an RGB LED, which can itself become an
 `rgb_led` component on that pin ([RGB LEDs](help:nodes/drivers#rgb-led)).
 

@@ -18,7 +18,7 @@ const NEW = '_new';
 const NUMBER_TEXT = { type: 'text', inputMode: 'decimal', autoComplete: 'off', spellCheck: false } as const;
 const blank = (digits: number): Look => ({ label: '', name: '', digits, color: '', show_unit: '' });
 
-/** For a new channel the key follows its name until it is changed by hand. */
+/** For a new channel the name (used in formulas) follows its label until it is changed by hand. */
 function useAutoName(isNew: boolean, set: (k: string, p: Partial<Look>) => void) {
   const [auto, setAuto] = useState(isNew);
   return (k: string, p: Partial<Look>) => {

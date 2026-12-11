@@ -13,11 +13,13 @@ On each node's card, **Firmware** shows the version the node runs, and:
 | Beside it | Meaning |
 |---|---|
 | *current* | The node runs the version the Pi has. |
-| **Update to 1.1.0** | The node runs another version. The button updates this node (admin PIN). |
+| **Update to 1.1.0** | The node runs an older version. The button updates this node (admin PIN). |
+| **Install 1.1.0 (older)** | The node runs a newer version than the Pi has, for example after the software was rolled back. The button installs the Pi's version, which goes back to it (admin PIN). |
 | *updating 45 %* | An update is running. |
 
 When at least one adopted, online node runs another version than the Pi's, the Nodes screen
-shows **Update all nodes** at the top.
+shows **Update all nodes** at the top (**Install 1.1.0 on all nodes** when one of them runs a
+newer version: the dialog then names those nodes).
 
 ## Update the nodes {#update}
 

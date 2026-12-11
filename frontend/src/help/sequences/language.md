@@ -18,7 +18,7 @@ see [Your first sequence](help:sequences/first-sequence); for complete programs,
 | `wait until steady` | Waits until the airspeed controller reports *steady*: the airspeed within the controller's tolerance (*Steady within* on the Calibration screen) for 3 s. At most 2 min, unless you add a limit: `wait until steady (max 5 min)`. Only while the sequence controls the airspeed. |
 | `wait until <condition> (max <n> s)` (or `min`) | Waits until the condition is true. The limit is required. |
 | `capture <n> s as "<table>"` | Averages every measured channel over that time and adds one row to the results table of that name. See [Results tables](help:sequences/results). |
-| `mark "<text>"` | Writes a marker with this text and the time into the recording. |
+| `mark "<text>"` | Writes a marker with this text and the time into the recording. The plots on the Tunnel and Data screens show it as a thin dashed line with a small flag; hover over it or tap it to read its text. |
 | `stop "<text>"` or `stop` | Ends the sequence here, as *stopped*, with this message (or a plain one of its own). |
 | `for <var> = [a b c]` … `end` | Runs the lines inside once for each value in the list. |
 | `for <var> = a:step:b` … `end` | The same for a range: `-4:2:12` is −4, −2, 0, … 12; `12:-2:-4` counts down. `a:b` counts in steps of 1. |

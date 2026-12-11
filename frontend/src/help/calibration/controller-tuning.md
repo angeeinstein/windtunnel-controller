@@ -62,7 +62,8 @@ Good to know:
 * It also ends by itself when someone switches the mode or sets a value by hand, when the
   airspeed is lost or no air moves, or on an alarm. The fan is always stopped at the end.
 * The whole run is recorded as a run *Controller tuning …* on the [Data](app:data) screen, for
-  export.
+  export. The tuning starts and ends it itself: the Tunnel screen shows *Ends with the tuning*
+  instead of **End run** meanwhile.
 * While it runs, the controller settings cannot be changed.
 
 ## Read the report {#report}

@@ -301,7 +301,7 @@ function StoragePanel({ storage }: { storage: Storage | null }) {
           {storage.idle_compaction ? (
             <>
               <dt>Idle</dt>
-              <dd>Nothing running for 10 min: raw node values are stored as 1 s means</dd>
+              <dd>Nothing running for 10 min: every channel is stored as 1 s means</dd>
             </>
           ) : null}
           {storage.dropped ? (

@@ -22,7 +22,7 @@ input of formulas.
    values](#two-points). **Zero now** takes x₀ from the input as it is now (see
    [Zero it](#zero)).
 4. **3 Output** shows the value the scaled sensor gives now, with the numbers entered.
-5. Under *Appearance*: the **Name**, the **Key, used in formulas**, the **Unit** it is scaled
+5. Under *Appearance*: the **Label**, the **Name, used in formulas**, the **Unit** it is scaled
    to (Pa, hPa, N, °, °C, %, m/s, V …), the **Decimals** and the **Colour**.
 6. Tap **Add**.
 

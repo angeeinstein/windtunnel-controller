@@ -139,23 +139,21 @@ export interface SignRule {
   fall: number[];
 }
 
-/** The push along each axis, and its sign. Along z it is a push towards the base (−z), which is
-    easier than lifting: pressing down on a balance standing platform up, pushing up towards the
-    ceiling on one hanging from it. */
-function pushOf(axis: Axis, mount: BalanceSetup['mount']): [string, string, 1 | -1] {
+/** The push along each axis of the balance, and its sign. Along z it is a push towards the base
+    (−z), which is easier than lifting. Worded for how the balance stands now, which need not be
+    how it is mounted in the tunnel (it may be checked on a desk). */
+function pushOf(axis: Axis): [string, string, 1 | -1] {
   if (axis === 'x') return ['Downstream (+x)', 'Push the platform downstream (+x)', 1];
   if (axis === 'y') return ['Towards +y', 'Push the platform towards +y', 1];
-  return mount === 'inverted'
-    ? ['Up, towards the ceiling (−z)', 'Push the platform up, towards the ceiling it hangs from (−z)', -1]
-    : ['Down (−z)', 'Press the platform down (−z)', -1];
+  return ['Towards its base (−z)', 'Press the platform towards its base (−z), down when it stands on its base or up when it hangs from it', -1];
 }
 
 /** For a push along each axis: the cells along it should rise (or fall, for those pointing the
     other way). Only axes some cell measures along. */
-export function signRules(cells: BalanceCell[], mount: BalanceSetup['mount']): SignRule[] {
+export function signRules(cells: BalanceCell[]): SignRule[] {
   const out: SignRule[] = [];
   for (const axis of ['x', 'y', 'z'] as Axis[]) {
-    const [short, push, s] = pushOf(axis, mount);
+    const [short, push, s] = pushOf(axis);
     const rise: number[] = [];
     const fall: number[] = [];
     cells.forEach((c, i) => {

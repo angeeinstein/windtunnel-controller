@@ -64,7 +64,9 @@ and AS5600 are all I²C devices. Add the bus first, then each device with this b
   are weak; external 2.2–10 kΩ are recommended, and on a long cable at 400 kHz they matter.
   Many sensor boards have them already; the SDP811 has none. The pull-ups go to **3.3 V**,
   never 5 V.
-* **Scan** on the bus's row of the node card asks the bus which addresses answer.
+* **Scan** on the bus's row of the node card asks the bus which addresses answer. A window
+  lists them (*0x26 · maybe Sensirion SDP8xx/SDP3x…*, from the sensors that can use that
+  address), or says that no device answered.
 * Each address belongs to one device on a bus. Two devices with the same address need
   different address settings (where the chip has them) or two buses.
 * The ESP32, S2 and S3 have 2 I²C buses, the C3, C5 and C6 one.

@@ -502,7 +502,8 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
   }, [revert]);
   const apply = () =>
     adminAction(async () => {
-      const r = await api.put('/api/system/ap', { body: { ssid, psk, channel } });
+      // no password typed: the Pi keeps the current one
+      const r = await api.put('/api/system/ap', { body: { ssid, channel, ...(psk ? { psk } : {}) } });
       if (!r.changed) {
         toast('Nothing changed');
         close();
@@ -534,7 +535,7 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
             <button className="btn" onClick={dismiss}>
               Cancel
             </button>
-            <button className="btn pri" disabled={!ssid.trim() || psk.length < 8} onClick={apply}>
+            <button className="btn pri" disabled={!ssid.trim() || (psk !== '' && psk.length < 8)} onClick={apply}>
               Apply
             </button>
           </>
@@ -565,9 +566,19 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
             </div>
             <div className="field">
               <label className="label" htmlFor="ap-psk">
-                Password (8 to 63 characters)
+                New password
               </label>
-              <input id="ap-psk" value={psk} maxLength={63} onChange={(e) => setPsk(e.target.value)} autoComplete="off" />
+              <input
+                id="ap-psk"
+                value={psk}
+                maxLength={63}
+                placeholder="Empty: keep the current password"
+                onChange={(e) => setPsk(e.target.value)}
+                autoComplete="off"
+              />
+              <span className={`hint ${psk !== '' && psk.length < 8 ? 'err-text' : 'muted'}`}>
+                8 to 63 characters. Leave it empty to change only the name or the channel.
+              </span>
             </div>
             <div className="field">
               <label className="label" htmlFor="ap-ch">
@@ -740,6 +751,8 @@ function TimePanel() {
   const now = useNow(1000);
   const off = useLive((s) => s.clockOffset);
   const ok = useLive((s) => s.system?.clock_ok ?? true);
+  // the Pi refuses a time set by hand while the clock follows a time server
+  const synced = useLive((s) => s.system?.clock_synced ?? false);
   const nodes = useLive((s) => s.nodes);
   const unsynced = nodes.filter((n) => n.online && n.time_synced === false);
   return (
@@ -752,18 +765,32 @@ function TimePanel() {
           <dt>Now</dt>
           <dd className="num">{new Date(now + off).toLocaleString('en-GB')}</dd>
           <dt>Clock</dt>
-          <dd>{ok ? 'Set (battery-backed clock, synced from the internet when available)' : <span className="err-text">Not set: set the time by hand</span>}</dd>
+          <dd>
+            {synced ? (
+              'Synced from the internet'
+            ) : ok ? (
+              'Set (battery-backed clock, synced from the internet when available)'
+            ) : (
+              <span className="err-text">Not set: set the time by hand</span>
+            )}
+          </dd>
           <dt>Nodes</dt>
           <dd>{unsynced.length ? <span className="err-text">{unsynced.map((n) => n.name).join(', ')} not synced yet</span> : 'get their time from the Pi'}</dd>
         </dl>
         <button
           className="btn"
           style={{ marginTop: 10 }}
+          disabled={synced}
           onClick={() => requireAdmin(() => openOverlay((c) => <TimeDialog close={c} />), 'Setting the clock needs the admin PIN.')}
         >
           <Icon name="lock" />
           Set time by hand
         </button>
+        {synced ? (
+          <p className="hint muted" style={{ margin: '6px 0 0' }}>
+            Not needed now: the clock follows a time server on the internet, so the Pi does not take a time set by hand.
+          </p>
+        ) : null}
       </div>
     </section>
   );

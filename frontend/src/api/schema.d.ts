@@ -235,6 +235,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/marks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Marks
+         * @description The sequences' marks (`mark "…"` lines, events sequence.mark) in [t0, t1], for the plots:
+         *     [{t, text, sequence}], the last MAX_MARKS of them.
+         */
+        get: operations["marks_api_marks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/stats": {
         parameters: {
             query?: never;
@@ -1777,7 +1798,7 @@ export interface components {
             /** Ssid */
             ssid: string;
             /** Psk */
-            psk: string;
+            psk?: string | null;
             /**
              * Channel
              * @default 6
@@ -2903,6 +2924,40 @@ export interface operations {
                 t0: number;
                 t1: number;
                 points?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    marks_api_marks_get: {
+        parameters: {
+            query: {
+                t0: number;
+                t1: number;
             };
             header?: never;
             path?: never;

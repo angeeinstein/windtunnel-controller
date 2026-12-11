@@ -239,6 +239,8 @@ class SimulatedAgent:
                 raise AgentError("only reading a node's console can be stopped")
             j["lines"] = j["lines"][: int((time.monotonic() - j["started"]) / 0.5)]  # ends now
             return {"stopping": True}
+        if action == "time.status":  # a demo has no time server: the clock can be set by hand
+            return {"synced": False}
         if action == "time.set":
             return {"time": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}
         if action in ("system.reboot", "system.shutdown"):

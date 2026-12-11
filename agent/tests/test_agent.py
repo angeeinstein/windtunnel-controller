@@ -105,7 +105,7 @@ class ProtocolTest(AgentTest):
             "ping", "update.check", "update.install", "apply", "rollback",
             "uplink.list", "uplink.join", "uplink.forget", "uplink.status",
             "ap.get", "ap.set", "ap.confirm", "usb.list", "usb.mount", "usb.eject",
-            "serial.list", "serial.detect", "serial.flash", "time.set", "system.reboot", "system.shutdown",
+            "serial.list", "serial.detect", "serial.flash", "time.status", "time.set", "system.reboot", "system.shutdown",
             "job.status", "job.log", "job.stop", "serial.monitor", "system.button", "system.button.cancel",
         }
         self.assertLessEqual(expected, set(agent.ACTIONS))
@@ -193,6 +193,7 @@ class ValidationTest(AgentTest):
         with mock.patch.object(agent, "clock_synced", lambda: True):
             reply = self.request("time.set", {"iso": "2026-12-02T10:00:00+01:00"})
             self.assertEqual(reply["code"], "busy")
+            self.assertEqual(self.request("time.status")["result"], {"synced": True})
 
     def test_clock_synced_ignores_chronys_local_reference(self):
         """`local stratum 10` makes chrony report "Normal" without any real source."""

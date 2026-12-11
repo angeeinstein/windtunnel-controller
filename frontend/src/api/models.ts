@@ -212,6 +212,9 @@ export interface NodeSummary {
   ota?: { percent: number | null; state: string } | null;
   /** the node rejected its stored config (it keeps running the previous one) */
   config_error?: string | null;
+  /** what the node remarked when it took its configuration (it runs it all the same), e.g. a
+      component on the status LED's pin; field "pins.<name>" for a pin */
+  config_warnings?: { component: string | null; field: string; msg: string }[];
   /** the node crashed (3 times) or lost power (brownout, 5 times) in a row soon after starting
       and started without its config; `reason` is the firmware's sentence, e.g. "3 crashes in a
       row (panic)" or "the node lost power 5 times in a row soon after starting (brownout)";
@@ -287,7 +290,8 @@ export interface Run {
   t0: number;
   t1: number | null;
   keep: boolean;
-  meta: { constants?: Partial<Constants>; sequence?: string };
+  /** sequence: a sequence's run; tuning: the controller tuning's (its length) */
+  meta: { constants?: Partial<Constants>; sequence?: string; tuning?: string };
 }
 
 // ---------------------------------------------------------------- sequences (D63)
@@ -617,6 +621,8 @@ export interface SystemFlags {
   /** Why samples could not be stored (disk full, I/O error), or null */
   writer_error: string | null;
   clock_ok: boolean;
+  /** the clock follows a time server (internet): it is not set by hand then */
+  clock_synced: boolean;
 }
 
 export interface LastJob {

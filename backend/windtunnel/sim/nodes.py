@@ -30,6 +30,10 @@ CATALOG_HASH = "sha256:" + hashlib.sha256(CATALOG_TEXT.encode()).hexdigest()
 # The pins each chip allows per role, as the firmware reports them (`tests --pins <chip>`).
 PINS: dict[str, dict[str, Any]] = {chip: json.loads((Path(__file__).parent / f"pins_{chip}.json").read_text())
                                    for chip in ("esp32", "esp32s3")}
+# The status LED's GPIO the firmware is built with per chip (firmware/src/Kconfig.projbuild); the
+# node lists it with its pins' remarks and warns when a component takes it over.
+STATUS_LED = {"esp32": 2, "esp32s3": 38}
+LED_NOTE = "is the status LED; the LED is disabled while this config runs"
 CHIP = {"balance6": "esp32s3"}  # the 6-component balance's node is an ESP32-S3 (its datasheet); the others ESP32s
 
 
@@ -78,7 +82,7 @@ class SimNode:
         await ws.send(json.dumps({
             "t": "hello", "proto": 1, "device_id": self.device_id, "token": self.token,
             "fw": {"version": self.fw, "build": "simulated", "idf": "sim", "partition": "ota_0"},
-            "hw": {"chip": self.chip, "cores": 2, "rev": 3, "flash_mb": 4, "board": "simulated", "pins": PINS[self.chip]},
+            "hw": {"chip": self.chip, "cores": 2, "rev": 3, "flash_mb": 4, "board": "simulated", "pins": self.pins()},
             "encodings": ["json"], "catalog_hash": CATALOG_HASH, "config_hash": config_hash(self.config),
             "reset_reason": "poweron", "time_synced": True, "simulated": True,
         }))
@@ -110,10 +114,23 @@ class SimNode:
             for t in tasks:
                 t.cancel()
 
+    def pins(self) -> dict[str, Any]:
+        """hw.pins as the firmware sends it: the chip's pins, and its status LED with the remarks."""
+        pins = PINS[self.chip]
+        return {**pins, "notes": [*pins["notes"], {"pins": [STATUS_LED[self.chip]], "text": LED_NOTE}]}
+
+    def warnings(self, cfg: dict) -> list[dict]:
+        """The firmware's remark about a component on the status LED's pin (core/config.cpp)."""
+        led = STATUS_LED[self.chip]
+        return [{"component": c.get("id"), "field": f"pins.{name}",
+                 "msg": f"GPIO {led} {LED_NOTE}"}
+                for c in cfg.get("components", []) for name, g in (c.get("pins") or {}).items() if g == led]
+
     async def apply_config(self, ws: Any, cfg: dict) -> None:
         self.config = cfg
         await ws.send(json.dumps({"t": "event", "kind": "config.applied",
-                                  "data": {"ok": True, "config_hash": config_hash(cfg), "changed": True, "warnings": []}}))
+                                  "data": {"ok": True, "config_hash": config_hash(cfg), "changed": True,
+                                           "warnings": self.warnings(cfg)}}))
 
     def components(self, driver: str) -> list[dict]:
         return [c for c in (self.config or {}).get("components", []) if c.get("driver") == driver]
@@ -143,7 +160,7 @@ class SimNode:
                 return
             self.config = cfg
             self.adopted = True
-            await reply(result={"hash": config_hash(cfg)})
+            await reply(result={"config_hash": config_hash(cfg), "changed": True, "warnings": self.warnings(cfg)})
         elif op == "catalog.get":
             await reply(result={"hash": CATALOG_HASH, "drivers": CATALOG})
         elif op == "component.action":

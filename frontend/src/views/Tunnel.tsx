@@ -9,13 +9,13 @@ import { useNow } from '../lib/hooks';
 import { Icon } from '../lib/icons';
 import { durText, isSequenceRun, pauseSequence, progressOf, stopSequence } from '../lib/sequences';
 import { connection } from '../store/connection';
-import { noteStop, serverNow, setLive, stopsSoFar, useLive } from '../store/live';
+import { newestJob, noteStop, serverNow, setLive, stopsSoFar, useLive } from '../store/live';
 import { confirmDialog, keypad, requireAdmin } from '../ui/dialogs';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
 import { OutputCards } from '../ui/OutputControl';
 import { useMeasuredAoa } from '../lib/measured';
-import { useOutputs } from '../lib/outputs';
+import { aoaRange, useOutputs } from '../lib/outputs';
 import { modelTitle } from '../lib/model';
 import { HelpButton } from '../ui/HelpButton';
 
@@ -396,9 +396,7 @@ function NowPanel() {
                   title: aoaOut ? 'Angle of attack' : 'Angle of attack (set by hand)',
                   unit: '°',
                   value: constants?.aoa ?? 0,
-                  // the servo's range, within what an AoA can be (the server takes ±90°)
-                  min: Math.max(-90, aoaOut?.min ?? -15),
-                  max: Math.min(90, aoaOut?.max ?? 25),
+                  ...aoaRange(aoaOut),
                   dig: 1,
                   hint: aoaOut
                     ? `The servo ${aoaOut.component} on ${aoaOut.node_name} moves the model to this angle. It is stored with the data and used for the coefficients.`
@@ -452,11 +450,14 @@ function Measurement() {
   const sequence = useLive((s) => s.sequence);
   const control = useLive((s) => s.control)!;
   const aoa = useLive((s) => s.constants?.aoa);
+  // the controller tuning records into a run of its own and ends it itself, like a sequence
+  const tuning = useLive((s) => newestJob(s.jobs, ['tuning'])?.state === 'running');
   const now = useNow(1000);
   const [busy, setBusy] = useState<'' | 'zero' | 'tare'>('');
-  const flowOk = () => control.mode === 'stopped' && !((useLive.getState().values.airspeed?.v ?? 0) > 1.5);
+  // The Pi checks the still air itself (its limit is higher before the very first zero, when the
+  // sensor's offset alone can read about 2 m/s) and says why it refuses.
   const still = (what: 'zero' | 'tare') => {
-    if (!flowOk()) {
+    if (control.mode !== 'stopped') {
       toast('Stop the fan and wait for still air first');
       return;
     }
@@ -490,12 +491,12 @@ function Measurement() {
                   since {time(run.t0 / 1e6)} · {dur((now + useLive.getState().clockOffset) / 1000 - run.t0 / 1e6)}
                 </div>
               </div>
-              {isSequenceRun(run, sequence) ? (
-                // the sequence's own run: it ends with the sequence (Stop sequence above)
+              {isSequenceRun(run, sequence) || (tuning && run.meta?.tuning !== undefined) ? (
+                // a program's own run: it ends with the sequence (Stop sequence above) or the tuning
                 <span className="muted" style={{ fontSize: 14, textAlign: 'right' }}>
                   Ends with
                   <br />
-                  the sequence
+                  {isSequenceRun(run, sequence) ? 'the sequence' : 'the tuning'}
                 </span>
               ) : (
                 <button

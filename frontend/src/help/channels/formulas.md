@@ -14,7 +14,7 @@ cannot be saved. Formulas are recorded like every other channel.
    * *unit checked*, *Result in m/s*: it works, and its value now shows on the right of
      **2 Output**;
    * *Not possible: …*: what is wrong (see [Errors](#errors)).
-4. Under *Appearance*: the **Name** (for example *C_L*), the **Key, used in formulas** (`cl`),
+4. Under *Appearance*: the **Label** (for example *C_L*), the **Name, used in formulas** (`cl`),
    the **Unit**, the **Decimals** and the **Colour**.
 5. Tap **Add** (or **Save**).
 
@@ -48,7 +48,7 @@ Tap a name to put it into the formula where the cursor is.
 
 | Name | What | Unit |
 |---|---|---|
-| a channel's key | every channel, by its *Key, used in formulas*: node channels such as `pitot.sdp.dp`, built-in values, scaled sensors, other formulas | its unit |
+| a channel's name | every channel, by its *Name, used in formulas*: node channels such as `pitot.sdp.dp`, built-in values, scaled sensors, other formulas | its unit |
 | `airspeed`, `q` | airspeed and dynamic pressure | m/s, Pa |
 | `rho`, `tair` | air density and the air temperature it uses | kg/m³, °C |
 | `lift`, `drag`, `moment` (`side`, `roll`, `yaw`) | the force balance | N, N·m |
@@ -58,8 +58,8 @@ Tap a name to put it into the formula where the cursor is.
 | `p_amb` | the ambient pressure: measured, if a sensor is chosen for it, else typed in | hPa |
 
 The model's values come from the [Model](app:model) screen; `aoa` and `p_amb` from the
-*Constants* panel. A formula is stored with the channels' fixed identities and shown with
-their keys: if you change a channel's key, its formulas follow by themselves.
+*Constants* panel. A formula is stored with the channels' fixed keys and shown with their
+names: if you change a channel's name, its formulas follow by themselves.
 
 ## Units {#units}
 
@@ -86,7 +86,7 @@ formula must give that unit itself, for example `q / 100` for hPa.
 
 A new installation starts with these. They can be changed or deleted like your own.
 
-| Name | Key | Formula |
+| Label | Name | Formula |
 |---|---|---|
 | L/D | `ld` | `lift / drag` |
 | C_L | `cl` | `lift / (q * area)` |
@@ -115,7 +115,7 @@ current value*), or when the result is not a number (a division by 0).
 
 | *Not possible:* … | What to do |
 |---|---|
-| *Unknown name 'x'* | No channel or constant has that key: check the spelling, or pick it from the list of names. |
+| *Unknown name 'x'* | No channel or constant has that name: check the spelling, or pick it from the list of names. |
 | *Unknown function 'x'* | Only the functions in the table above exist. |
 | *'…' is not allowed. Use numbers, names, + - * / ^ and parentheses.* | A character that formulas do not use, such as `=` or `%`. |
 | *Expected ')'*, *The formula ends too early*, *Unexpected '…'* | A parenthesis or a value is missing. |
@@ -123,7 +123,7 @@ current value*), or when the result is not a number (a division by 0).
 | *cannot add N and Pa* | The inputs are not the same quantity (see [Units](#units)). |
 | *sin() takes radians, not °* | Use `radians(…)` around an angle in degrees. |
 | *A formula cannot use itself*, *Circular reference through '…'* | Formulas that use each other in a circle: break the circle. |
-| *'x' is the name of several channels (…): rename one.* | Give one of them another key. |
+| *'x' is the name of several channels (…): rename one.* | Give one of them another name. |
 | *The formula gives Pa, not N.* | The unit chosen is not the formula's quantity. |
 
 A formula saved earlier whose inputs changed their unit shows *not computed* in the list and,

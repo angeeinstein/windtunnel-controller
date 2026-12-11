@@ -81,7 +81,7 @@ The file:
 
 | Line | What it holds |
 |---|---|
-| 1: names | `t`, then the loop values, the outputs set (`set_airspeed`, `set_aoa`), then for each channel its mean and spread: `lift`, `lift_std`, `cl`, `cl_std` … |
+| 1: names | `t`, then the loop values, the outputs set (`set_airspeed`, `set_aoa`), then for each channel its mean, its spread and its number of samples: `lift`, `lift_std`, `lift_n`, `cl`, `cl_std`, `cl_n` … |
 | 2: units | `s`, `m/s`, `°`, `N` … (empty for a value without a unit) |
 | 3 and on | one row per capture |
 
@@ -91,8 +91,8 @@ The file:
   A loop variable named like a channel gets `_loop` (`airspeed_loop`).
 * Columns are always separated by commas and use a decimal point, whatever the decimal
   separator chosen under System → Display. Numbers have up to 10 significant digits.
-* An empty cell means the channel had no good samples during that capture.
-* The number of samples is stored with each row but is not in the CSV.
+* An empty cell means the channel had no good samples during that capture. The `_n` column
+  (no unit) says how many good samples each mean is made of.
 
 ## Read it in MATLAB or Python {#matlab-python}
 

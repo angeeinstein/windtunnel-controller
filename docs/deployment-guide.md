@@ -92,13 +92,15 @@ try a development branch on the tunnel.
   for the nodes and for laptops or phones. The Pi is always `10.42.0.1`, also reachable
   as `http://windtunnel/` and `http://windtunnel.local/` on it. It hands out addresses
   `10.42.0.10–250`, and tells the nodes to take their time from the Pi.
-* Its name, passphrase and channel are changed in the UI (Admin → Network). The change
+* Its name, passphrase and channel are changed in the UI (System → *Tunnel network* →
+  **Change network**, admin PIN). The change
   takes effect at once and is **undone after 3 minutes unless it is confirmed** from
   the UI, so a typo cannot lock everyone out.
 * Devices on the access point get **no internet** through the Pi. To let laptops use
   the Pi's uplink, set `wt_ap_share_internet: true` and apply.
 * The **uplink** (internet for updates and time only) is a USB Wi-Fi stick that joins
-  saved networks (the phone hotspot; saved from the UI, Admin → Network), or USB
+  saved networks (the phone hotspot; saved from the UI, System → *Tunnel network* →
+  **Internet uplink networks**), or USB
   tethering, or a cable. Whichever is plugged in is used; the access point is never
   the way out.
 * **The UI on the uplink's network too.** A laptop or phone on the same network as the
@@ -203,8 +205,9 @@ so they join its access point.
 
 ## Updating
 
-* **From the UI:** Admin → System → Update shows the uplink, the current version and
-  the new commits; *Install* runs the update as a job and shows its log. The UI
+* **From the UI:** System → *Software update* shows the uplink, the current version and,
+  after **Check for updates**, the new commits; **Install update** runs the update as a
+  job and shows its log. The UI
   reconnects after the backend restarted.
 * **From a terminal:** `cd ~/windtunnel-controller && ./windtunnel update`. It gets the
   newest version (`git pull --ff-only` of the tracked branch), remembers the version it
@@ -294,7 +297,7 @@ next apply.
 | Problem | What to do |
 |---|---|
 | Something is wrong, no idea what | `./windtunnel apply` repairs whatever this repository describes. `./windtunnel info` shows the state. |
-| The UI does not load | `./windtunnel logs` (backend log), `systemctl status windtunnel`. The backend reports itself ready to systemd; if it does not within 60 s, systemd restarts it. |
+| The UI does not load | `./windtunnel logs` (backend log), `systemctl status windtunnel`. The backend reports itself ready to systemd. A start may take up to 20 min (an update copies the database first); a backend that stops, or whose control loop stalls for 5 s (watchdog), is restarted after 2 s. |
 | "already running" | An update, repair or setup runs (maybe from the UI). Wait for it; the UI shows its log, or `journalctl -u 'windtunnel-job-*'`. |
 | An update from the UI failed | Its log: in the UI, or `/var/lib/windtunnel-agent/jobs/<id>.log`. Fix the cause (often: no internet), then Repair. |
 | `./windtunnel update` says "local changes" | Someone edited files in the checkout. `git status` shows them; `git stash` (or `git checkout -- <file>`) and update again. |
@@ -303,7 +306,7 @@ next apply.
 | Devices on the access point have no internet | Intended (`wt_ap_share_internet: false`). |
 | `windtunnel.local` does not open on a laptop | Use `http://10.42.0.1/` or `http://windtunnel/`. |
 | The fan does not react (hardware mode) | Restarted after the first install? `pinctrl get 12` must show `PWM0_CHAN0`; `ls -l /sys/class/pwm/`. The backend's log says which `pwmchip` it found. Check the module's output with a multimeter. |
-| The clock is wrong | The RTC battery may be empty and there was no internet. Connect the uplink (chrony syncs), or set the time in the UI (Admin → System). |
+| The clock is wrong | The RTC battery may be empty and there was no internet. Connect the uplink (chrony syncs), or set the time in the UI (System → *Time* → **Set time by hand**, offered while the clock is not synced). |
 | The node firmware is missing | Apply needs internet once to download it; `./windtunnel info` shows whether it is there. |
 | The touchscreen shows the desktop instead of the UI | `wt_kiosk` must be true; apply, then restart. `./windtunnel logs kiosk`. |
 | The checkout is broken beyond repair | Data is outside it: `mv ~/windtunnel-controller ~/windtunnel-controller.old` and run the installer again (keep `config/local.yml` from the old one). Reflashing the SSD and installing again is supported too; copy `/var/lib/windtunnel/` and `/etc/windtunnel/` first to keep the data and the secrets. |

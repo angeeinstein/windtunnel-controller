@@ -277,16 +277,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
   const program = useLive((s) => s.sequence?.name ?? null);
   // The reading belongs to the power the fan has reached, not to one it is still ramping to.
   const reached = mode === 'manual' && output >= 1 && Math.abs(output - manual) < 0.5;
-  // The wizard started the fan: closing it stops the fan again.
-  const startedFan = useRef(false);
-  useEffect(
-    () => () => {
-      // also when a start is still on its way: fanAt(0) counts as a STOP, which that start checks
-      // A sequence started from elsewhere meanwhile is not the wizard's to stop.
-      if (startedFan.current && !useLive.getState().sequence) fanAt(0);
-    },
-    [],
-  );
+  const runFan = useWizardFan();
   const save = (points: [number, number][] | null) =>
     adminAction(async () => {
       // stopped first: the backend refuses a new correction while the fan runs (its duty would jump)
@@ -344,10 +335,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
               key={u}
               className={`btn sm ${mode === 'manual' && Math.abs(output - u) < 0.5 ? 'pri' : ''}`}
               disabled={!!program}
-              onClick={() => {
-                startedFan.current = true;
-                fanAt(u);
-              }}
+              onClick={() => runFan(u)}
             >
               Fan {u} %
             </button>
@@ -544,6 +532,23 @@ function fanAt(u: number): void {
   })();
 }
 
+/** fanAt for a wizard: once the wizard has started the fan, closing it stops the fan again. */
+function useWizardFan(): (u: number) => void {
+  const started = useRef(false);
+  useEffect(
+    () => () => {
+      // also when a start is still on its way: fanAt(0) counts as a STOP, which that start checks
+      // A sequence started from elsewhere meanwhile is not the wizard's to stop.
+      if (started.current && !useLive.getState().sequence) fanAt(0);
+    },
+    [],
+  );
+  return (u: number) => {
+    if (u > 0) started.current = true;
+    fanAt(u);
+  };
+}
+
 /** Captures pitot readings; `sensors` is the pitot sensor the first one was read from (the Pi
     refuses a curve when it was changed before saving). */
 function useCapture() {
@@ -570,6 +575,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
   const output = useLive((s) => s.control?.output ?? 0);
   const program = useLive((s) => s.sequence?.name ?? null);
   const { busy, capture, sensors } = useCapture();
+  const runFan = useWizardFan();
   const z = cal.airspeed.zero_offset;
   const fit = pts.length >= 3 ? fitQuad(pts.map(([s, p]) => [s - z, p])) : null;
   const maxRes = fit ? Math.max(...pts.map(([s, p]) => Math.abs(p - (fit[0] * (s - z) + fit[1] * (s - z) ** 2)))) : null;
@@ -614,7 +620,7 @@ function AirspeedWizard({ close, cal, onSaved }: { close: Close; cal: Calibratio
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {[20, 35, 50, 65, 80].map((u) => (
-            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => fanAt(u)}>
+            <button key={u} className={`btn sm ${Math.abs(output - u) < 0.5 ? 'pri' : ''}`} disabled={!!program} onClick={() => runFan(u)}>
               Fan {u} %
             </button>
           ))}

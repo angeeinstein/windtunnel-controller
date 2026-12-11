@@ -44,8 +44,8 @@ A change takes effect at once and is **undone after 3 minutes unless you confirm
 typo cannot lock everyone out.
 
 1. [System](app:system) → **Tunnel network** → **Change network** (admin PIN).
-2. Enter the **Network name**, the **Password (8 to 63 characters)** (type it again even if
-   it stays the same) and the **Channel** (1 to 11).
+2. Enter the **Network name**, a **New password** (8 to 63 characters; leave it empty to keep
+   the current one) and the **Channel** (1 to 11).
 3. Tap **Apply**. The nodes are told the new settings first, so they follow by themselves.
 4. The dialog says *New settings are active* and counts down. Laptops and phones on the
    access point lose it now: join the new network with them.

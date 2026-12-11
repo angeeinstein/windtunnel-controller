@@ -11,7 +11,8 @@ import { Icon } from '../lib/icons';
 import { KIND_NAME, modelTitle, reference } from '../lib/model';
 import { onEvent, useLive } from '../store/live';
 import { confirmDialog } from '../ui/dialogs';
-import { MAX_A, MIN_A, ModelStage } from '../ui/ModelStage';
+import { ModelStage } from '../ui/ModelStage';
+import { useAoa } from '../lib/outputs';
 import { toast } from '../ui/overlay-store';
 import { ValueCards, type Card } from '../ui/ValueCards';
 import { NOMINAL_TEXT, nominalChannels, useBalance } from '../lib/balance';
@@ -60,7 +61,7 @@ function ModelPanel({ M }: { M: Constants }) {
   const { values } = useLive.getState();
   const control = useLive((s) => s.control);
   const nominal = useBalance((s) => nominalChannels(s.info).some((k) => k === 'lift' || k === 'drag'));
-  const servo = useLive((s) => s.nodes.find((n) => n.online && n.components.some((c) => c.driver === 'servo_pwm')));
+  const { servo, min: minA, max: maxA } = useAoa();
   const [lib, reload] = useLoad(() => api.get('/api/models'));
   useEffect(() => onEvent('models.changed', reload), [reload]);
   // While the model is dragged the drawing follows the finger; the angle is saved when it is let
@@ -69,7 +70,7 @@ function ModelPanel({ M }: { M: Constants }) {
   const pending = useRef(0);
   const aoa = shown ?? M.aoa;
   const setAngle = (a: number) => {
-    const next = Math.max(MIN_A, Math.min(MAX_A, Math.round(a * 10) / 10));
+    const next = Math.max(minA, Math.min(maxA, Math.round(a * 10) / 10));
     if (Math.abs(next - M.aoa) < 1e-9 && pending.current === 0) {
       setShown(null);
       return;
@@ -95,8 +96,8 @@ function ModelPanel({ M }: { M: Constants }) {
   };
   const addToLibrary = () => openEditor({ mode: 'new', draft: { ...dims, tag: lib?.next_tag ?? '', note: '' }, putInTunnel: true });
   const tare = () => {
-    const still = control?.mode === 'stopped' && !((values.airspeed?.v ?? 0) > 1.5);
-    if (!still) {
+    // the Pi checks the still air itself and says why it refuses
+    if (control?.mode !== 'stopped') {
       toast('Stop the fan and wait for still air first');
       return;
     }
@@ -146,9 +147,10 @@ function ModelPanel({ M }: { M: Constants }) {
               +0.5°
             </button>
             <p className="hint">
-              Angle of attack, set by hand: turn the model in the tunnel, then drag the drawing (or tap ±0.5°) to the same angle. It is stored with the data and used
-              for the coefficients.
-              {servo ? ` ${servo.name} is connected; turning the model with it comes later.` : ''}
+              {servo
+                ? `Angle of attack: drag the drawing (or tap ±0.5°) and the servo ${servo.component} on ${servo.node_name} turns the model to it (${fmt(minA, 0)} to ${fmt(maxA, 0)}°).`
+                : `Angle of attack, set by hand: turn the model in the tunnel, then drag the drawing (or tap ±0.5°) to the same angle (${fmt(minA, 0)} to ${fmt(maxA, 0)}°).`}{' '}
+              It is stored with the data and used for the coefficients.
             </p>
           </div>
           <ModelStage

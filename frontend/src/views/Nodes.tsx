@@ -9,7 +9,7 @@ import { Icon } from '../lib/icons';
 import { useLive } from '../store/live';
 import { ConsoleWatch, diagnosis, type StepState } from '../lib/nodeconsole';
 import { BrowserConsole, flashFromBrowser, webSerialProblem, type FlashedBoard } from '../lib/webflash';
-import { adminAction, confirmDialog, promptText, requireAdmin } from '../ui/dialogs';
+import { adminAction, confirmDialog, infoDialog, promptText, requireAdmin } from '../ui/dialogs';
 import { LogBox } from '../ui/LogBox';
 import { OutputControl } from '../ui/OutputControl';
 import { LIGHT_PARTS, controlsOf, useOutputs } from '../lib/outputs';
@@ -37,7 +37,20 @@ const ROLE_TEXT: Record<PinRole, string> = { input: 'an input', output: 'an outp
 const allowed = (pins: PinMap, role: string): number[] => pins[(role in ROLE_TEXT ? role : 'io') as PinRole];
 /** A short form of a remark: "strapping pin", "serial console", "wired inside WROVER and PICO modules". */
 const shortNote = (text: string) => text.split(/[;:(]/)[0].replace(/^is (a |an |the )?/, '').trim();
-const noteOf = (pins: PinMap | null | undefined, g: number) => pins?.notes.find((n) => n.pins.includes(g));
+/** The remarks about a GPIO, short ("strapping pin, status LED"). */
+const notesOf = (pins: PinMap | null | undefined, g: number) =>
+  (pins?.notes ?? [])
+    .filter((n) => n.pins.includes(g))
+    .map((n) => shortNote(n.text))
+    .join(', ');
+
+/** a newer than b, for versions such as "1.0.10" (numbers compared part by part, as the Pi does). */
+const newerThan = (a: string, b: string): boolean => {
+  const pa = a.split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = b.split('.').map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  return false;
+};
 
 /** A parameter that holds an I²C address (shown in hex, as datasheets write it). */
 const isAddress = (name: string) => /(^|_)addr(ess)?$/.test(name);
@@ -51,6 +64,45 @@ const parseAddress = (t: string): number | null => {
   if (m) return parseInt(m[1], 16);
   return /^\d+$/.test(s) ? parseInt(s, 10) : null;
 };
+
+/** Runs a component's action (the node's catalog lists them). An I²C bus scan answers with the
+    addresses that answered: shown with the sensors of the node's catalog that use each one. */
+function runAction(n: NodeSummary, component: string, action: string): void {
+  api
+    .post('/api/nodes/{device_id}/action', { path: { device_id: n.device_id }, body: { component, action, args: {} } })
+    .then(async (r: { addresses?: unknown }) => {
+      if (!Array.isArray(r?.addresses)) {
+        toast(`${n.name}: ${action} ${component} done`);
+        return;
+      }
+      const found = r.addresses.filter((a): a is number => typeof a === 'number');
+      const drivers = await api
+        .get('/api/nodes/{device_id}/catalog', { path: { device_id: n.device_id } })
+        .then((c) => c.drivers)
+        .catch(() => [] as DriverDesc[]);
+      const sensorsAt = (a: number) =>
+        drivers.filter((d) => d.params.some((p) => isAddress(p.name) && p.values?.includes(a))).map((d) => d.title.replace(/ \(I2C\)$/, ''));
+      infoDialog(
+        `I²C scan of ${component}`,
+        found.length ? (
+          <>
+            {found.length === 1 ? 'One device answered:' : `${found.length} devices answered:`}
+            {found.map((a) => {
+              const s = sensorsAt(a);
+              return (
+                <span key={a} style={{ display: 'block' }}>
+                  <b className="mono">{hex(a)}</b>
+                  {s.length ? <span className="muted"> · maybe {s.join(' or ')}</span> : null}
+                </span>
+              );
+            })}
+          </>
+        ) : (
+          'No device answered. Check the wiring (SDA, SCL, 3.3 V, GND) and that the sensor has power.'
+        ),
+      );
+    }, fail);
+}
 
 const pinsText = (c: NodeComponent) => {
   const p = Object.entries(c.pins ?? {}).map(([k, v]) => `${k.toUpperCase()} ${v}`);
@@ -77,6 +129,11 @@ const pinNotes = (c: { pins?: Record<string, number> }, pins: PinMap | null | un
     if (!used.length) return [];
     return [short ? `GPIO ${used.join(', ')}: ${shortNote(n.text)}` : `GPIO ${used.join(', ')} ${n.text}`];
   });
+
+/** The pin remarks of the node's pin list for a component's pins, as the node words them when it
+    takes a configuration ("GPIO 2 is the status LED; …"). */
+const pinRemarks = (c: { pins?: Record<string, number> }, pins: PinMap | null | undefined): Set<string> =>
+  new Set(Object.values(c.pins ?? {}).flatMap((g) => (pins?.notes ?? []).filter((n) => n.pins.includes(g)).map((n) => `GPIO ${g} ${n.text}`)));
 
 /** What the node would refuse in this configuration, found while editing: keyed by
     "<component index>.pins.<pin>" or "<component index>.params.<param>". The pin rules are the
@@ -152,7 +209,7 @@ export function NodesView() {
         {outdated.length ? (
           <button className="btn" onClick={() => requireAdmin(() => openOta(outdated, info!), 'Firmware updates need the admin PIN.')}>
             <Icon name="refresh" />
-            Update all nodes
+            {outdated.some((n) => newerThan(n.fw!, fw!)) ? `Install ${fw} on all nodes` : 'Update all nodes'}
           </button>
         ) : null}
         <button className="btn pri" onClick={() => requireAdmin(() => openOverlay((c) => <AddNode close={c} info={info} onDone={reload} />), 'Adding a node needs the admin PIN.')}>
@@ -242,9 +299,14 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
             {n.ota ? (
               <span className="pill acc">updating {fmt(n.ota.percent, 0)} %</span>
             ) : fw && n.fw && n.fw !== fw && n.adopted ? (
-              <button className="btn sm" disabled={!n.online} onClick={() => requireAdmin(() => openOta([n], info!), 'Firmware updates need the admin PIN.')}>
+              <button
+                className="btn sm"
+                disabled={!n.online}
+                title={newerThan(n.fw, fw) ? `The node runs a newer firmware than the Pi has (${fw}): this goes back to ${fw}.` : undefined}
+                onClick={() => requireAdmin(() => openOta([n], info!), 'Firmware updates need the admin PIN.')}
+              >
                 <Icon name="lock" />
-                Update to {fw}
+                {newerThan(n.fw, fw) ? `Install ${fw} (older)` : `Update to ${fw}`}
               </button>
             ) : fw && n.fw === fw ? (
               <span className="pill ok">current</span>
@@ -290,6 +352,15 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
               configuration to fix it.
             </div>
           ) : null}
+          {n.config_warnings?.some((w) => !w.component) ? (
+            <div className="note warn">
+              The node runs its configuration with remarks:{' '}
+              {n.config_warnings
+                .filter((w) => !w.component)
+                .map((w) => w.msg)
+                .join(' · ')}
+            </div>
+          ) : null}
           {n.adopted ? <NodeOutputs n={n} /> : null}
           <div className="tw">
             {n.components.length ? (
@@ -316,6 +387,14 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
                           </div>
                         ) : null}
                         {c.note && n.online ? <div className="muted" style={{ fontSize: 13 }}>{c.note}</div> : null}
+                        {/* without the pins' remarks of the node's pin list: those are under its settings */}
+                        {(n.config_warnings ?? [])
+                          .filter((w) => w.component === c.id && !pinRemarks(c, n.pins).has(w.msg))
+                          .map((w, i) => (
+                            <div key={i} style={{ color: 'var(--warn)', fontSize: 13 }}>
+                              {w.msg}
+                            </div>
+                          ))}
                       </td>
                       <td className="mono">{c.driver}</td>
                       <td className="num">{pinsText(c)}</td>
@@ -343,11 +422,7 @@ function NodeCard({ n, info, reload }: { n: NodeSummary; info: NodesResponse | n
                             key={a}
                             className="btn sm"
                             disabled={!n.online}
-                            onClick={() =>
-                              void api
-                                .post('/api/nodes/{device_id}/action', { path: { device_id: n.device_id }, body: { component: c.id, action: a, args: {} } })
-                                .then(() => toast(`${n.name}: ${a} ${c.id} done`), fail)
-                            }
+                            onClick={() => runAction(n, c.id, a)}
                           >
                             {a.charAt(0).toUpperCase() + a.slice(1)}
                           </button>
@@ -392,6 +467,8 @@ function OtaDialog({ close, ids, info }: { close: Close; ids: string[]; info: No
   const [jobId, setJobId] = useState<string | null>(null);
   const job = jobId ? jobs[jobId] : null;
   const fw = info.firmware.version;
+  // nodes with a newer firmware than the Pi's: this takes them back to the Pi's (e.g. after a rollback)
+  const newer = fw ? nodes.filter((n) => n.fw && newerThan(n.fw, fw)) : [];
   const start = () =>
     adminAction(async () => {
       const j = await api.post('/api/nodes/ota', { body: { ids } });
@@ -420,6 +497,12 @@ function OtaDialog({ close, ids, info }: { close: Close; ids: string[]; info: No
         <p style={{ margin: 0 }}>
           Firmware {fw}. Each node downloads the image from the Pi, restarts, and goes back to the old version by itself if the new one does not come up.
         </p>
+        {newer.length ? (
+          <div className="note warn">
+            {newer.map((n) => `${n.name} (${n.fw})`).join(', ')} {newer.length === 1 ? 'runs a newer firmware' : 'run a newer firmware'} than the Pi has: this
+            installs the older {fw}, the version this software comes with.
+          </div>
+        ) : null}
         {nodes.map((n) => (
           <OtaSteps key={n.device_id} n={n} fw={fw ?? ''} started={!!job} />
         ))}
@@ -810,11 +893,11 @@ function ConfigDialog({
                               {[...new Set([...allowed(n.pins, p.role), ...(c.pins[p.name] === undefined ? [] : [c.pins[p.name]])])]
                                 .sort((a, b) => a - b)
                                 .map((g) => {
-                                  const nt = noteOf(n.pins, g);
+                                  const nt = notesOf(n.pins, g);
                                   return (
                                     <option key={g} value={g}>
                                       {g}
-                                      {nt ? ` (${shortNote(nt.text)})` : ''}
+                                      {nt ? ` (${nt})` : ''}
                                     </option>
                                   );
                                 })}

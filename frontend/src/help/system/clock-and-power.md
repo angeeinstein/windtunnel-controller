@@ -10,8 +10,9 @@ off the tunnel computer safely: from the System screen or with its power button.
 [System](app:system) → **Time** shows:
 
 * **Now:** the tunnel computer's date and time.
-* **Clock:** *Set (battery-backed clock, synced from the internet when available)*, or in
-  red *Not set: set the time by hand*.
+* **Clock:** *Synced from the internet* while the Pi follows a time server, else *Set
+  (battery-backed clock, synced from the internet when available)*, or in red *Not set: set
+  the time by hand*.
 * **Nodes:** *get their time from the Pi*, or in red the nodes that are *not synced yet*.
 
 How the time is kept:
@@ -34,8 +35,8 @@ Only needed without internet and with an empty clock battery.
 3. Tap **Set time**. *Time set.*
 
 * Recorded data keeps the times it was stored with.
-* While the clock is synchronised from the internet, it is not set by hand: the Pi refuses
-  (*the clock is synchronised over the internet; it is not set by hand*).
+* While the clock is synced from the internet, it is not set by hand: **Set time by hand** is
+  greyed out, with the reason under it (the Pi checks this every 10 s).
 * Simpler, if a phone is at hand: turn on USB tethering or the hotspot for a minute; the
   clock sets itself.
 

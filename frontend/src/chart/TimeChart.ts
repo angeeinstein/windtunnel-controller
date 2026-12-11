@@ -1,12 +1,14 @@
 /* Canvas time-series chart, ported from the mockup (wt-chart.js): live follow, pan (drag),
    zoom (pinch / wheel / buttons), tap or hover readout, double-tap back to live, min/max
-   decimation per pixel column, up to two y axes grouped by unit.
+   decimation per pixel column, up to two y axes grouped by unit, and the sequences' marks as
+   thin lines (their text in the readout).
 
    Data comes from the shared series buffers (store/series.ts). Long ranges are drawn from the
    per-chunk min/max summaries, so one hour of a 100 Hz channel stays cheap on a Raspberry Pi. */
 import { CHUNK, seriesStore, type Block } from '../store/series';
 import { serverNow } from '../store/live';
 import { cssVar } from '../lib/format';
+import { ensureMarks, marksIn, marksVersion } from './marks';
 
 const STEPS = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600];
 const MIN_SPAN = 2;
@@ -86,6 +88,7 @@ export class TimeChart {
   private lastDraw = 0;
   private lastEnsure = 0;
   private seenVersion = -1;
+  private seenMarks = -1;
   private ensureTimer: number | undefined;
   private lastTap = 0;
   decimal: string;
@@ -108,8 +111,9 @@ export class TimeChart {
     this.requestData();
     const loop = () => {
       if (this.dead) return;
-      if (seriesStore.version !== this.seenVersion) {
+      if (seriesStore.version !== this.seenVersion || marksVersion !== this.seenMarks) {
         this.seenVersion = seriesStore.version;
+        this.seenMarks = marksVersion;
         this.dirty = true;
       }
       if (this.dirty || this.live) this.draw();
@@ -128,7 +132,7 @@ export class TimeChart {
 
   /** Theme changed: re-read the CSS colours. */
   readColors(): void {
-    const names = ['--fg', '--muted', '--line', '--line-2', '--panel', '--accent-soft', ...this.series.map((s) => s.color)];
+    const names = ['--fg', '--muted', '--line', '--line-2', '--panel', '--accent', '--accent-soft', ...this.series.map((s) => s.color)];
     for (const n of names) this.colors[n] = cssVar(n);
     this.dirty = true;
   }
@@ -222,6 +226,7 @@ export class TimeChart {
         t1,
         this.span / pw,
       );
+      ensureMarks(t0 - this.span * 0.25, t1);
     }, 150);
   }
 
@@ -581,6 +586,24 @@ export class TimeChart {
       ctx.stroke();
     }
     ctx.restore();
+    // the sequences' marks: a thin dashed line with a small flag at the top
+    const marks = marksIn(t0, t1);
+    ctx.strokeStyle = C['--accent'];
+    ctx.fillStyle = C['--accent'];
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    for (const m of marks) {
+      const x = Math.round(this.xOf(m.t)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, T);
+      ctx.lineTo(x, T + ph);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x, T);
+      ctx.lineTo(x + 7, T + 4);
+      ctx.lineTo(x, T + 8);
+      ctx.fill();
+    }
     ctx.setLineDash([]);
     // readout
     if (this.cursor !== null && this.cursor > t0 && this.cursor < t1) {
@@ -593,7 +616,9 @@ export class TimeChart {
       ctx.stroke();
       ctx.globalAlpha = 1;
       const tol = Math.max(2, (this.span / pw) * 6);
-      const rows = [tlabel(this.cursor, 1)].concat(
+      // a mark within a few pixels of the cursor: its text first
+      const near = marks.filter((m) => Math.abs(this.xOf(m.t) - x) <= 6).map((m) => `▸ ${m.text}`);
+      const rows = [tlabel(this.cursor, 1), ...near].concat(
         ser.map((s) => {
           const v = s.data.valueAt(this.cursor!, tol);
           const txt = Number.isFinite(v) ? (v * s.s.factor).toFixed(s.s.digits) : '—';
@@ -612,7 +637,7 @@ export class TimeChart {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       rows.forEach((r, i) => {
-        ctx.fillStyle = i === 0 ? muted : ser[i - 1].col;
+        ctx.fillStyle = i === 0 ? muted : i <= near.length ? C['--accent'] : ser[i - 1 - near.length].col;
         ctx.fillText(r, bx + 10, T + 14 + i * 18);
       });
     }

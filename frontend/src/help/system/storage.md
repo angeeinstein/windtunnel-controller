@@ -37,7 +37,7 @@ is lost while the tunnel is in use. While it is idle, the [Data](app:data) scree
 | The bar and **Disk** | How much of the SSD is used, e.g. *48 GB of 470 GB used* |
 | **Measurement data** | The size of the recording, and about how much one hour of recording takes on average |
 | **Retention** | *Keep everything; the oldest data is deleted only when less than 10 % of the disk is free* |
-| **Idle** | Only while the tunnel is idle (above) |
+| **Idle** | Only while the tunnel is idle (above): *Nothing running for 10 min: every channel is stored as 1 s means* |
 | **Lost** | Only if samples could not be written (shown in red) |
 
 ## When old data is deleted {#retention}
@@ -46,8 +46,12 @@ Nothing is deleted while there is room. Once an hour the tunnel computer checks 
 space; when **less than 10 % of the disk is free**, it deletes the **oldest day of samples**,
 then checks again, until 10 % is free.
 
-* Samples inside a run marked **Keep** are not deleted (see below).
+* Samples inside a run marked **Keep** are never deleted to free space (see below).
 * Only samples are deleted: runs, results tables, calibrations and settings stay.
+* If kept runs fill the disk, nothing more can be deleted and the disk fills up. Then new
+  samples cannot be stored: the chip at the top turns red, *Recording error*, and the Data
+  screen counts them as **Lost**. Export the kept runs you have saved elsewhere, un-tick
+  **Keep** on them, and the next hourly check frees the space.
 
 ## Keep a run {#keep}
 

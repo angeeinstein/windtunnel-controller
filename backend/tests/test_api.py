@@ -815,6 +815,12 @@ def test_ap_unchanged_does_not_disturb_the_nodes(client):
     ap = c.agent.ap
     r = client.put("/api/system/ap", json={"ssid": ap["ssid"], "psk": ap["psk"], "channel": ap["channel"]}).json()
     assert r == {"changed": False} and staged == []
+    # No passphrase given: the current one is kept, so only the channel changes; the nodes are
+    # told the whole network, with the passphrase they have.
+    r = client.put("/api/system/ap", json={"ssid": ap["ssid"], "channel": 11}).json()
+    assert r["changed"] and staged == [(ap["ssid"], "demo-passphrase")]
+    assert c.agent.ap["psk"] == "demo-passphrase" and c.agent.ap["channel"] == 11
+    assert client.put("/api/system/ap", json={"ssid": ap["ssid"], "psk": "short", "channel": 6}).status_code == 422
 
 
 def test_node_restore_survives_a_backend_restart(tmp_path: Path):
@@ -1263,7 +1269,7 @@ def test_a_template_for_another_chip_comes_as_a_draft_without_pins(tmp_path):
     hub = core.hub
     did = "wt-0000000000s3"
     hub.sessions[did] = SimpleNamespace(hello={"fw": {"version": "1.0.5"}, "hw": {"chip": "esp32s3"}}, adopted=False, state={},
-                                      ws=SimpleNamespace(client=None), ota=None, config_error=None, drops=0, shift_us=0)
+                                      ws=SimpleNamespace(client=None), ota=None, config_error=None, config_warnings=[], drops=0, shift_us=0)
     sent: list = []
 
     async def command(device_id, op, args=None, timeout=5.0):
@@ -1711,6 +1717,10 @@ def test_a_scaled_sensor_can_feed_the_airspeed_and_the_controller_follows_its_ro
     # An airspeed curve is fitted only to points of the pitot sensor chosen now (Codex P2).
     z = c.deriver.air_cal.zero_offset
     pts = [[z + x, x * 10] for x in (10, 20, 30)]
+    # Three points at least, as the calibration dialog asks: two always fit the curve exactly.
+    r = client.post("/api/calibrations", json={"kind": "airspeed", "points": pts[:2], "sensors": c.deriver.sensors("airspeed")})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "too_few_points"
+    assert "at least 3 points" in r.json()["error"]["message"]
     r = client.post("/api/calibrations", json={"kind": "airspeed", "points": pts, "sensors": "pitot.sdp.dp"})
     assert r.status_code == 409 and r.json()["error"]["code"] == "sensors_changed"
     r = client.post("/api/calibrations", json={"kind": "airspeed", "points": pts, "sensors": c.deriver.sensors("airspeed")})
@@ -1773,7 +1783,7 @@ def test_rgb_leds_are_one_light_set_in_one_message(client):
         sent.append(msg)
 
     c.hub.sessions["wt-led"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None), ota=None,
-                                               config_error=None, drops=0, shift_us=0, adopted=True)
+                                               config_error=None, config_warnings=[], drops=0, shift_us=0, adopted=True)
     outs = {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}
     assert {k: (o["kind"], o["unit"], o["min"], o["max"]) for k, o in outs.items()} == {
         "bench.led.level": ("level", "%", 0, 100), "bench.led.hue": ("hue", "°", 0, 360), "bench.led.sat": ("sat", "%", 0, 100)}
@@ -1806,7 +1816,7 @@ def test_outputs_are_set_repeated_and_move_the_aoa(client):
         sent.append(msg)
 
     c.hub.sessions["wt-out"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None), ota=None,
-                                               config_error=None, drops=0, shift_us=0, adopted=True)
+                                               config_error=None, config_warnings=[], drops=0, shift_us=0, adopted=True)
     outs = {o["key"]: o for o in client.get("/api/outputs").json()["outputs"]}
     assert outs["aoa.aoa.angle"]["kind"] == "angle" and (outs["aoa.aoa.angle"]["min"], outs["aoa.aoa.angle"]["max"]) == (-15, 25)
     assert outs["aoa.light.state"]["kind"] == "switch" and outs["aoa.light.state"]["value"] is None
@@ -1882,7 +1892,7 @@ def test_a_stuck_node_does_not_hold_up_the_others_outputs(client):
     async def ok(msg):
         sent.append(msg)
 
-    base = {"state": {}, "hello": {"fw": {}}, "ws": SimpleNamespace(client=None), "ota": None, "config_error": None,
+    base = {"state": {}, "hello": {"fw": {}}, "ws": SimpleNamespace(client=None), "ota": None, "config_error": None, "config_warnings": [],
             "drops": 0, "shift_us": 0, "adopted": True}
     c.hub.sessions["wt-stuck"] = SimpleNamespace(send=stuck, **base)
     c.hub.sessions["wt-ok"] = SimpleNamespace(send=ok, **base)
@@ -1908,3 +1918,65 @@ def test_the_power_button_asks_before_the_pi_shuts_down(client):
     r = post("shutdown")
     assert r.status_code == 200 and r.json()["open"] is False
     assert c.control.mode == "stopped"
+
+
+def test_the_nodes_remarks_on_its_config_reach_the_nodes_card(tmp_path):
+    """A node runs a config with remarks (e.g. a component on the status LED's pin): they come
+    with the config.set reply and the config.applied event, and the node's summary shows them."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from windtunnel.app import Core
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    hub = core.hub
+    did = "wt-000000000led"
+    hub.sessions[did] = SimpleNamespace(device_id=did, hello={"fw": {"version": "1.0.5"}, "hw": {"chip": "esp32"}}, adopted=False, state={},
+                                      ws=SimpleNamespace(client=None), ota=None, config_error=None, config_warnings=[],
+                                      drops=0, shift_us=0)
+    led = {"component": "lamp", "field": "pins.pin", "msg": "GPIO 2 is the status LED; the LED is disabled while this config runs"}
+
+    async def command(device_id, op, args=None, timeout=5.0):
+        if op == "config.set":
+            return {"config_hash": "sha256:x", "changed": True, "warnings": [led, {"field": "x"}, "junk"]}
+        return {}
+
+    hub.command = command
+    asyncio.run(hub.adopt(did, "Lamp", "pitot"))
+    comps = [{"id": "lamp", "driver": "digital_out", "pins": {"pin": 2}, "params": {},
+              "failsafe": {"timeout_ms": 1000, "action": "hold"}}]
+    assert asyncio.run(hub.set_config(did, {"schema": 1, "batch_ms": 100, "components": comps}))
+
+    def card() -> dict:
+        return next(n for n in hub.summary() if n["device_id"] == did)
+
+    assert card()["config_warnings"] == [led]  # the malformed ones are left out
+    # A config the node takes when it connects reports its remarks in config.applied.
+    asyncio.run(hub._dispatch(hub.sessions[did], {"t": "event", "kind": "config.applied",
+                                                  "data": {"ok": True, "warnings": []}}))
+    assert card()["config_warnings"] == []
+
+
+def test_the_screens_know_when_the_clock_is_synced_and_not_set_by_hand(tmp_path):
+    """The agent refuses time.set while the clock follows a time server: the System screen asks
+    time.status (through the flags) and does not offer it then."""
+    import asyncio
+
+    from windtunnel.app import Core
+    from windtunnel.system import SimulatedAgent
+
+    core = Core(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)
+    assert asyncio.run(SimulatedAgent(tmp_path).call("time.status")) == {"synced": False}
+    assert core.system_flags()["clock_synced"] is False  # not asked yet, or the agent did not answer
+    core.flags["time"] = {"synced": True}
+    assert core.system_flags()["clock_synced"] is True
+
+
+def test_marks_of_sequences_are_listed_for_the_plots(client):
+    """`mark "…"` lines are events (sequence.mark); the plots ask for those in their time range."""
+    c = client.app.state.core
+    c.db.event("sequence.mark", {"text": "smoke on", "sequence": "Polar", "line": 3, "run_id": 1}, t=2_000_000)
+    c.db.event("sequence.mark", {"text": "later", "sequence": "Polar", "line": 5, "run_id": 1}, t=9_000_000)
+    c.db.event("sequence.capture", {"table": "polar"}, t=2_500_000)
+    r = client.get("/api/marks", params={"t0": 1_000_000, "t1": 5_000_000}).json()
+    assert r == {"marks": [{"t": 2_000_000, "text": "smoke on", "sequence": "Polar"}]}

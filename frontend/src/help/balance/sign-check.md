@@ -46,12 +46,10 @@ capacity and rated output, so only roughly), with ▲ or ▼ once it moves clear
 
 ## What each push should do {#rules}
 
-The push along z is always **towards the base** of the balance, which is easier than lifting:
-
-| Mounting | z push | Cells along +z |
-|---|---|---|
-| Platform up | **Down (−z)**: press the platform down | should fall |
-| Platform down (on the ceiling) | **Up, towards the ceiling (−z)**: push the platform up | should fall |
+The push along z is always **Towards its base (−z)**, which is easier than lifting: press the
+platform down when the balance stands on its base (on a desk, or platform up in the tunnel), up
+when it hangs from it (platform down on the ceiling). It is the same push for the balance
+however it stands now, so the check works on a desk too. The cells along +z should fall.
 
 They fall because a cell's direction is the way the platform pushes it for a *rising*
 reading, and pressing towards the base pushes the +z cells the other way. Along x and y the
@@ -65,10 +63,6 @@ For the presets:
 | Downstream (+x) | cell 4 rises | the drag cell rises |
 | Towards +y | cells 5 and 6 rise | (no cell along y) |
 | Towards the base (−z) | cells 1, 2 and 3 fall | both lift cells fall |
-
-> **Tip:** The words of the z push follow the **mounting in the setup**. If a balance set up as
-> *Platform down* stands on a desk for now, "up, towards the ceiling" means towards its base:
-> press it down.
 
 ## Good to know {#notes}
 

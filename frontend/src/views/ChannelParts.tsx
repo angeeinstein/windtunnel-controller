@@ -180,7 +180,7 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
     <div className="cs-look">
       <div className="cs-sh" style={{ margin: 0 }}>
         <span>
-          <span className="cs-layer">Appearance</span> <b>Name, key, unit, colour</b>
+          <span className="cs-layer">Appearance</span> <b>Label, name, unit, colour</b>
         </span>
       </div>
       {keys.map((k) => {
@@ -191,11 +191,11 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
         return (
           <div key={k} className="cs-lookrow">
             <div className="field">
-              <label htmlFor={`lk-${k}-label`}>Name</label>
+              <label htmlFor={`lk-${k}-label`}>Label</label>
               <input id={`lk-${k}-label`} value={l.label} maxLength={60} disabled={disabled} onChange={(e) => set(k, { label: e.target.value })} />
             </div>
             <div className={`field ${badName ? 'bad' : ''}`}>
-              <label htmlFor={`lk-${k}-name`}>Key, used in formulas</label>
+              <label htmlFor={`lk-${k}-name`}>Name, used in formulas</label>
               <input
                 id={`lk-${k}-name`}
                 className="mono"
@@ -239,7 +239,7 @@ export function LookSection({ keys, looks, set, disabled, metas, unit }: {
         );
       })}
       <small className="cs-used">
-        Name and key can change at any time: recordings, uses and formulas follow the channel by itself, and formulas show the new key.
+        Label and name can change at any time: recordings, uses and formulas follow the channel by itself, and formulas show the new name.
       </small>
     </div>
   );

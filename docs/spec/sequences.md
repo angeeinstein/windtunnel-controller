@@ -16,7 +16,8 @@ Names are case-sensitive. Numbers are plain (`40`, `-4`, `2.5`, `1e-3`): percent
 without `%`, which starts a comment, as in MATLAB. Limits that keep the server quick whatever is
 typed: a line has at most 300 characters (its comment not counted), blocks go at most 20 deep, a
 value or condition has at most 200 numbers, names and signs, and numbers above 10^15 are refused.
-Times (waits, ramps, captures, limits) are at least 0.1 s: the runner works in steps of 0.1 s.
+Times (waits, ramps, limits) are at least 0.1 s: the runner works in steps of 0.1 s. A capture takes
+1 s to 10 min; a wait is at most 2 h, a ramp and the limit of a `wait until` or `while` at most 1 h.
 
 ```matlab
 % Polar at three speeds
@@ -46,7 +47,7 @@ end
 | `wait until steady` | Until the airspeed controller reports steady; at most 2 min unless `(max …)` says otherwise. Only while the airspeed is controlled. |
 | `wait until <cond> (max <n> s\|min)` | Until the condition is true. The limit is required. When a limit of a `wait until` passes first, the sequence ends as failed, saying so. |
 | `capture <n> s\|min as "<table>"` | Averages every measured channel over that time and adds one row to the results table (below). |
-| `mark "<text>"` | A marker in the recording (an event), shown on the plots. |
+| `mark "<text>"` | A marker in the recording (an event `sequence.mark`), shown on the time plots as a thin line with its text in the readout (`GET /api/marks`, and the `sequence.mark` event with its time `t` for live plots). |
 | `stop "<text>"` / `stop` | Ends the sequence with that message, or a plain one of its own (it ends as stopped, not finished). |
 | `for <var> = [a b c]` / `for <var> = a:step:b` / `for <var> = a:b` | A loop; at most 1000 values. |
 | `repeat <n> times` | A loop, n ≤ 1000. |
@@ -215,8 +216,8 @@ capture, append-only, never changed or deleted by the program: they are measurem
 `GET /api/sequences/results?run=<id>` lists a run's tables with their columns and rows (each column
 `{key, name, group: "vars" | "set" | "values", unit}`; keys never collide: a loop variable called
 like a channel is `<name>_loop`, a value set `set_<name>`);
-`GET /api/sequences/results/export?run=<id>&table=<t>` gives CSV (one column per value, plus
-`_std` columns; `t` in s from the run's start; text cells never start like a formula; a second header line with the units: MATLAB reads it
+`GET /api/sequences/results/export?run=<id>&table=<t>` gives CSV (one column per value, each followed by
+its `_std` (standard deviation, same unit) and `_n` (number of samples, no unit) columns; `t` in s from the run's start; text cells never start like a formula; a second header line with the units: MATLAB reads it
 with `readtable(file, "VariableUnitsLine", 2)`). The results
 screen plots any two columns, one line per value of the outer loop variable, with presets
 C_L vs α, C_D vs α, C_L vs C_D (drag polar) and lift vs α when those columns exist.

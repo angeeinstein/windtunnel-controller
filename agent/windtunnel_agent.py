@@ -1256,6 +1256,12 @@ def clock_synced():
     return code == 0 and output.strip() == "yes"
 
 
+@action("time.status")
+def time_status(_args):
+    """Whether the clock follows a time server: then it is not set by hand (time.set refuses)."""
+    return {"synced": clock_synced()}
+
+
 @action("time.set", required=("iso",))
 def time_set(args):
     """Sets the clock by hand, only while it is not synchronised (RTC battery empty and no

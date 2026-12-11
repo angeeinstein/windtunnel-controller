@@ -54,8 +54,10 @@ need the admin PIN and the drive on external setpoint.
 7. Enter the **Reference instrument** and the **Tubing** (for example *PCE-PDA, own Prandtl
    tube side by side* and the tube lengths): they are shown with the calibration.
 8. Tap **Save calibration**. The message gives the largest residual in Pa.
-9. Tap **Stop** in the dialog (or STOP) when you are done: closing the dialog does not stop the
-   fan.
+
+Closing the dialog (after saving, or with **Cancel**) stops the fan if you set it with the
+dialog's **Fan … %** buttons. A fan set only on the Tunnel screen keeps running: stop it there,
+or with **Stop** in the dialog.
 
 A wrong point is removed with its **×** in the table before saving.
 

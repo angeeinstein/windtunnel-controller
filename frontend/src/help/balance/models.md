@@ -100,11 +100,12 @@ angle the model really has:
 * **By hand:** turn the model in the tunnel, then on the Model screen drag the drawing to the
   same angle, or tap **−0.5°** and **+0.5°**. The big number shows the angle (−20° to 25°).
   On the [Tunnel](app:tunnel) screen, the **AoA** button under *Now* takes the angle on a
-  keypad.
+  keypad, and the *Constants* panel of the [Channels](app:channels) screen too.
 * **By a servo:** if a node has a servo that turns the model, choose it on the Tunnel screen
-  under *Now* → **AoA moved by** (admin PIN). From then on, setting the angle (on either
-  screen) moves the servo there first. An angle the servo cannot reach is refused and not
-  stored. Choose *Set by hand* to go back.
+  under *Now* → **AoA moved by** (admin PIN). From then on, setting the angle (on any of these
+  screens) moves the servo there at once, within the servo's own limits (set on its node)
+  instead of −20° to 25°; the Model screen says which servo turns it. Choose *Set by hand* to
+  go back.
 
 If a sensor on the model measures its angle (chosen on the [Channels](app:channels) screen as
 *Model angle, measured*), the Tunnel screen shows *measured …°* beside the AoA, in yellow when
@@ -140,5 +141,6 @@ wrong rod position or chord gives a wrong moment, even with a perfect balance.
 | *NACA … cannot be drawn: a stand-in shape is shown* | The code is not a 4- or 5-digit section the program can draw: check the digits. |
 | *Not readable yet* under the coordinates | The file needs a name line and then 8 to 400 lines of two numbers, x from 0 to 1. |
 | The yellow note *A different model is mounted* stays | Tap **Tare balance** in it with the fan stopped and the air still. |
-| *Stop the fan and wait for still air first* | The tare needs the fan stopped and the airspeed below 1.5 m/s. |
+| *Stop the fan and wait for still air first* | The tare needs the fan stopped. |
+| *There is still flow in the tunnel* | The airspeed is still above 1.5 m/s: wait until the fan has run down and the air is still. |
 | The servo angle is refused | The angle is outside what the servo can reach (its limits are set on its node). |

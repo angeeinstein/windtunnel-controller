@@ -21,8 +21,9 @@ Each node has a card on the [Nodes](app:nodes) screen:
 * **The components table**: each component (one sensor or output), its driver, its pins, its
   settings and its channels with their units. A component with a problem shows it in amber
   under its name, for example *in failsafe: no command arrived in time* or the sensor's own
-  error (*no ADS1115 answers at 0x48 (is it plugged in?)*). Remarks about its pins are in amber
-  under its settings (*GPIO 5: strapping pin*). Some drivers have a button at the end of the
+  error (*no ADS1115 answers at 0x48 (is it plugged in?)*), and remarks the node made when it
+  took the configuration (it runs it all the same). Remarks about its pins are in amber under
+  its settings (*GPIO 5: strapping pin*, *GPIO 2: status LED*). Some drivers have a button at the end of the
   row, such as **Scan** for an I²C bus.
 
 ![The pitot node's card: its state on the left, its I²C bus and SDP8xx sensor in the table](img/nodes-card.webp "A node's card on the Nodes screen")
@@ -50,7 +51,8 @@ I²C bus. A node can have up to 16.
    [Sensors and outputs](help:nodes/drivers) describes each one.
 3. Check the **Name**. It is filled in from the driver (`hx711`, `hx7112` …); change it to
    something that says what it is, such as `lift_front` or `aoa`. Use small letters, digits
-   and `_`, starting with a letter. The name becomes part of its channels' names:
+   and `_`, starting with a letter, at most 32 characters (the dialog says when a name does
+   not fit, and **Add** waits until it does). The name becomes part of its channels' names:
    `aoa` on the node *aoa* gives `aoa.aoa.angle`.
 4. Tap **Add**. The new component appears at the end of the list, marked, with its pins still
    empty.
@@ -191,7 +193,7 @@ components. The card shows *safe mode* and why, for example *Safe mode: 3 crashe
 | *Loading the driver list…* stays | The node has not reported its drivers yet: wait until it is online. |
 | **Send to node** stays grey | A setting is marked in red (see [What the dialog marks](#marks)), or a pin is still empty. |
 | The node refuses the configuration | Read the message: it names the component and the setting. Typical: too many servos and PWM outputs for the chip, more than 4 different PWM frequencies, two devices at one I²C address, an I²C bus too busy (lower *rate hz* or *avg*). |
-| A component shows *no … answers at 0x..* | Check its wiring, its address and its **bus**. **Scan** on the bus's row asks which addresses answer. |
+| A component shows *no … answers at 0x..* | Check its wiring, its address and its **bus**. **Scan** on the bus's row lists the addresses that answer. |
 | A sensor stays flat or shows a timeout | Check the pins against the wiring. HX711 boards go on 3.3 V. See [Sensors and outputs](help:nodes/drivers). |
 | *safe mode* | See [Safe mode](#safe-mode). |
 | A template's pins do not fit the board | The built-in templates are for the ESP32-WROOM-32. On other boards choose the pins again. |

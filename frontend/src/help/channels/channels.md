@@ -19,7 +19,7 @@ worked out from it.
 | | **Formulas**: worked out from other channels and the model's constants. | C_L, L/D |
 | **Fan controller** | Set by the controller itself. | the fan output (%), the airspeed setpoint |
 
-The columns: **Channel** (its name, and below it its key for formulas), **Now** (its value),
+The columns: **Channel** (its label, and below it its name for formulas), **Now** (its value),
 **Unit**, **Built from** (what it is made from: the channels it uses are in bold) and **Used
 by** (what uses it: the fan controller, the air density, a formula …). A pill beside a name
 says *not computed* (a formula whose units no longer fit), *calibrate again* (its calibration
@@ -32,22 +32,22 @@ To make a new one, tap **New channel** (admin PIN) and choose **Scaled sensor** 
 **Formula**: see [Scaled sensors](help:channels/scaled-sensors) and
 [Formulas](help:channels/formulas).
 
-## Name, key, unit and colour {#names}
+## Label, name, unit and colour {#names}
 
 Every channel's dialog ends with *Appearance*:
 
 | Field | Meaning |
 |---|---|
-| **Name** | What the screens, plots and exports call it, for example *Pressure tap 1*. Any words. |
-| **Key, used in formulas** | How formulas write it, for example `tap1`: letters, digits and `_`, starting with a letter, at most 64. It must not be taken by another channel (also one whose node is offline, or one that is only in the recordings), a model constant or a function. A new channel's key follows its name until you change it. |
+| **Label** | What the screens, plots and exports call it, for example *Pressure tap 1*. Any words. |
+| **Name, used in formulas** | How formulas write it, for example `tap1`: letters, digits and `_`, starting with a letter, at most 64. It must not be taken by another channel (also one whose node is offline, or one that is only in the recordings), a model constant or a function. A new channel's name follows its label until you change it. |
 | **Unit** / **Shown in** | A node channel's unit is the sensor's. Speeds follow System → *Display*. Other channels can be shown in another unit of the same quantity (hPa instead of Pa): *Stored in …* says what is recorded. |
 | **Decimals** | How many decimals the screens show. |
 | **Colour** | Its colour in plots and lists. *Chosen automatically until you pick one.* |
 
-Name and key can change at any time. Inside, every channel also has a fixed identity that
+Label and name can change at any time. Inside, every channel also has a fixed key that
 never changes: the recordings, the tunnel's uses and the formulas refer to that, so they
-follow the channel by themselves, and formulas show the new key. A node channel's identity
-and key is `<node>.<component>.<channel>` (`pitot.sdp.dp`), made from the node's short name
+follow the channel by themselves, and formulas show the new name. A node channel's key (and
+its first name) is `<node>.<component>.<channel>` (`pitot.sdp.dp`), made from the node's short name
 from its template, not the name you gave the node.
 
 > **Note:** A channel that already has recorded values keeps their unit: *… already has
@@ -144,4 +144,4 @@ removed from the node; built-in values cannot be deleted.
 | *calibrate again* | The airspeed's or the balance's calibration was made with other sensors: calibrate again on the Calibration screen. |
 | *(not available now)* in a dropdown | The chosen channel is not there now, for example its node has not connected since the Pi started. |
 | A change is refused while the fan runs | The fan controller holds an airspeed made from it: stop the fan or switch to fan power. |
-| *'…' is already the name of …* | Another channel has that key: choose another. |
+| *'…' is already the name of …* | Another channel has that name: choose another. |
