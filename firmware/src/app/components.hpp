@@ -60,8 +60,11 @@ void restart(const char* why);
 // drives one sets it to 0 V now (Driver::off_before_removal). Returns the
 // outputs no running component drives and whose bus pins no running
 // component uses (in safe mode, all): the caller sets those through a bus of
-// its own (config_service).
-std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>& outs);
+// its own (config_service). Adds to *failed those it could not set: the
+// component's write failed, or no component drives it and its pins are in
+// use.
+std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>& outs,
+                                              std::vector<gp8403::BootBus>* failed);
 
 // component.action; runs on the command worker.
 Status action(const std::string& component, const std::string& action, const cJSON* args, cJSON* result);

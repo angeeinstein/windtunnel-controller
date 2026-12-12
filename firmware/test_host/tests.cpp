@@ -1607,6 +1607,62 @@ static void test_gp8403_boot() {
   r = removed_outputs(outs(two), outs(""));
   CHECK(r.size() == 1 && r[0].outputs.size() == 2);
   CHECK(removed_outputs({}, outs(two)).empty());
+
+  // The list of outputs still to set to 0 V
+  auto one = [](int sda, int scl, int address, int output, uint32_t freq = 400000, bool pullup = true) {
+    BootBus b{sda, scl, freq, pullup, {}};
+    b.outputs.push_back({uint8_t(address), output});
+    return std::vector<BootBus>{b};
+  };
+  auto count = [](const std::vector<BootBus>& v) {
+    size_t n = 0;
+    for (const BootBus& b : v) n += b.outputs.size();
+    return n;
+  };
+  // merging: one bus by its pins (its clock the newer one), each output once
+  std::vector<BootBus> m = merge_outputs(one(21, 22, 88, 0), one(21, 22, 88, 1, 100000, false));
+  CHECK(m.size() == 1 && m[0].outputs.size() == 2 && m[0].freq_hz == 100000 && !m[0].pullup);
+  m = merge_outputs(m, one(21, 22, 88, 0));
+  CHECK_EQ(count(m), size_t(2));
+  m = merge_outputs(m, one(25, 26, 95, 1));
+  CHECK(m.size() == 2 && count(m) == 3);
+  CHECK_EQ(count(merge_outputs({}, m)), size_t(3));
+  CHECK_EQ(count(common_outputs(m, one(21, 22, 88, 1))), size_t(1));
+  CHECK(common_outputs(m, one(21, 23, 88, 1)).empty());  // other pins: another bus
+  // after a round of writes: the failed ones stay, unless the stored config names them
+  std::vector<BootBus> list = m;  // 0x58/0 and 0x58/1 on 21/22, 0x5F/1 on 25/26
+  std::vector<BootBus> failed = merge_outputs(one(21, 22, 88, 1), one(25, 26, 95, 1));
+  std::vector<BootBus> next = still_to_zero(list, failed, {});
+  CHECK(count(next) == 2 && count(common_outputs(next, one(21, 22, 88, 0))) == 0);  // 0x58/0 was set
+  next = still_to_zero(list, failed, one(25, 26, 95, 1));  // named again: its component sets it
+  CHECK(count(next) == 1 && next[0].sda == 21 && next[0].outputs[0].output == 1);
+  CHECK(still_to_zero(list, {}, {}).empty());  // all set
+  // failures of outputs that are not on the list (the stored config's own) do not join it
+  CHECK(still_to_zero({}, failed, {}).empty());
+  CHECK_EQ(count(still_to_zero(one(21, 22, 88, 0), merge_outputs(failed, one(21, 22, 88, 0)), {})), size_t(1));
+
+  // stored in NVS and read back
+  CHECK_EQ(list_json({}), std::string(""));
+  std::string text = list_json(list);
+  std::vector<BootBus> back = list_from_json(text, chip("esp32"));
+  CHECK_EQ(list_json(back), text);
+  CHECK(back.size() == 2 && back[0].freq_hz == 100000 && !back[0].pullup && count(back) == 3);
+  CHECK(list_from_json("", chip("esp32")).empty());
+  CHECK(list_from_json("not json", chip("esp32")).empty());
+  CHECK(list_from_json("{}", chip("esp32")).empty());
+  // read leniently: what is not usable on this chip is left out, the rest kept
+  std::vector<BootBus> lenient = list_from_json(
+      R"([{"sda":21,"scl":22,"outputs":[[88,0],[87,0],[88,2],[89.5,1],"x",[90,1,0]]},)"
+      R"({"sda":34,"scl":22,"outputs":[[88,0]]},{"sda":6,"scl":7,"outputs":[[88,0]]},{"sda":21,"scl":21,"outputs":[[88,0]]},)"
+      R"({"sda":40,"scl":41,"outputs":[[88,0]]},{"sda":25,"scl":26,"freq_hz":3,"outputs":[]}])",
+      chip("esp32"));
+  CHECK(lenient.size() == 1 && lenient[0].outputs.size() == 1 && lenient[0].outputs[0].address == 88 &&
+        lenient[0].freq_hz == 400000 && lenient[0].pullup);
+  CHECK_EQ(list_from_json(R"([{"sda":40,"scl":41,"outputs":[[88,0]]}])", chip("esp32s3")).size(), size_t(1));
+  // its warning, in plain words
+  std::string w = not_zeroed_msg(one(21, 22, 88, 1)[0], {88, 1});
+  CHECK(w.find("GP8403 at 0x58, output 1 (SDA 21 / SCL 22), removed from the config, could not be set to 0 V") == 0);
+  CHECK(w.find("the node tries again at every start") != std::string::npos);
 }
 
 static void test_pulse_counter() {

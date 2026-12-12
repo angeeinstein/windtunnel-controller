@@ -189,7 +189,8 @@ void apply(const NodeConfig& cfg) {
   status::mark_dirty();
 }
 
-std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>& outs) {
+std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>& outs,
+                                              std::vector<gp8403::BootBus>* failed) {
   xSemaphoreTake(g_poll_lock, portMAX_DELAY);
   xSemaphoreTake(g_lock, portMAX_DELAY);
   auto pin = [](const Component& c, const char* name) {
@@ -198,8 +199,9 @@ std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>
   };
   std::vector<gp8403::BootBus> rest;
   for (const gp8403::BootBus& b : outs) {
-    gp8403::BootBus r = b;
+    gp8403::BootBus r = b, bad = b;
     r.outputs.clear();
+    bad.outputs.clear();
     for (const gp8403::BootOutput& o : b.outputs) {
       bool found = false;
       for (auto& c : g_list) {
@@ -212,12 +214,15 @@ std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>
               pin(*bus, "scl") == b.scl)
             found = true;
         if (!found) continue;
-        if (!c->drv->off_before_removal())
+        if (!c->drv->off_before_removal()) {
           ESP_LOGE(TAG, "%s: could not set its output to 0 V before the new config", c->cfg.id.c_str());
+          bad.outputs.push_back(o);
+        }
         break;
       }
       if (!found) r.outputs.push_back(o);
     }
+    if (!bad.outputs.empty()) failed->push_back(bad);
     if (r.outputs.empty()) continue;
     // Not driven by a running component (in safe mode none runs): through a
     // bus of the caller's own, unless a running component uses those pins.
@@ -226,10 +231,11 @@ std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>
       if (c->running())
         for (const auto& p : c->cfg.pins)
           if (p.second == b.sda || p.second == b.scl) pins_used = true;
-    if (pins_used)
+    if (pins_used) {
       ESP_LOGE(TAG, "GP8403 outputs on SDA %d / SCL %d not set to 0 V before the new config: their pins are in use",
                b.sda, b.scl);
-    else
+      failed->push_back(r);
+    } else
       rest.push_back(r);
   }
   xSemaphoreGive(g_lock);

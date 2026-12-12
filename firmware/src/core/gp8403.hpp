@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "board.hpp"
@@ -87,5 +88,29 @@ std::vector<BootBus> boot_outputs(const cJSON* cfg, const board::Chip& chip);
 // config is about to be stored: these are set to 0 V first, as no boot will
 // set them again.
 std::vector<BootBus> removed_outputs(const std::vector<BootBus>& before, const std::vector<BootBus>& after);
+
+// ---- Outputs still to be set to 0 V -------------------------------------------
+// An output a new config no longer names, whose 0 V write failed (the chip
+// unplugged, a stuck bus, its pins in use), would be reached by nothing
+// once that config is stored. Such outputs are kept in a list in NVS
+// (app/config_service.cpp): tried again at every boot and every config
+// change, dropped once set to 0 V or named by the stored config again (its
+// component then sets it), and reported as a config warning meanwhile.
+
+// `a` with the outputs of `b` added (a bus is the same by its pins; its clock
+// and pull-ups are then b's).
+std::vector<BootBus> merge_outputs(std::vector<BootBus> a, const std::vector<BootBus>& b);
+// The outputs of `a` that `b` has too.
+std::vector<BootBus> common_outputs(const std::vector<BootBus>& a, const std::vector<BootBus>& b);
+// The list after a round of 0 V writes: the entries of `list` whose write
+// failed (`failed`), less those the stored config names (`named`).
+std::vector<BootBus> still_to_zero(const std::vector<BootBus>& list, const std::vector<BootBus>& failed,
+                                   const std::vector<BootBus>& named);
+// The list as stored in NVS, and read back (leniently, as boot_outputs: an
+// entry that is not usable on this chip is left out). "" for none.
+std::string list_json(const std::vector<BootBus>& list);
+std::vector<BootBus> list_from_json(const std::string& text, const board::Chip& chip);
+// The config warning of one entry, in plain words.
+std::string not_zeroed_msg(const BootBus& bus, const BootOutput& o);
 
 }  // namespace wt::gp8403
