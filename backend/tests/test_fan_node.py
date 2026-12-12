@@ -217,3 +217,44 @@ async def test_a_dac_output_can_drive_the_fan_but_a_light_cannot(tmp_path):
         o.set_role("fan", "dacnode.strip.level")
     o.set_role("fan", "dacnode.dac.level")
     assert fan.problem() is None
+
+
+async def test_a_quick_reconnect_of_the_fan_node_stops_the_fan_and_sends_it_nothing_above_0(tmp_path):
+    """The node restarted or its link dropped and came back before a control tick saw it gone:
+    the old value must not reach the new connection (Codex P1)."""
+    t = Tunnel(tmp_path)
+    c = t.core.control
+    o = t.core.outputs
+    fan = node_fan(t)
+    sent = add_fan_node(t)
+    o.set_role("fan", KEY)
+    c.manual = 50.0
+    c.start("manual")
+    c.tick(0.5)
+    await settle()
+    assert o.values[KEY] > 0
+    for fn in t.core.hub.on_session:  # the new connection, before it gets anything
+        fn("wt-fan")
+    assert o.values[KEY] == 0.0
+    n = len(sent)
+    c.tick(0.05)
+    await settle()
+    assert c.mode == "stopped" and "connected again" in c.alarm["message"]
+    assert all(m["v"]["drive.duty"] == 0.0 for m in sent[n:])
+    assert fan.problem() is None  # stopped: it may be started again
+
+
+async def test_a_role_change_is_seen_at_once_despite_the_check_cache(tmp_path):
+    t = Tunnel(tmp_path)
+    c = t.core.control
+    o = t.core.outputs
+    fan = node_fan(t)
+    fan.CHECK_S = 60.0  # the cache would hide a change for a minute
+    add_fan_node(t)
+    o.set_role("fan", KEY)
+    assert fan.problem() is None
+    o.set_role("fan", None)
+    with pytest.raises(ValueError, match="No output is chosen"):
+        c.start("manual")
+    o.set_role("fan", "fannode.lamp.duty")  # not set up for the fan: refused at once too
+    assert "failsafe" in (fan.problem() or "")

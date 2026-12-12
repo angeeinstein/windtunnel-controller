@@ -607,20 +607,36 @@ class NodeFan:
     def __init__(self, outputs: Outputs, linearisation: list[tuple[float, float]] | None = None) -> None:
         self.outputs = outputs
         self.lin = linearisation
-        self._checked: tuple[float, str | None, dict | None] = (-1.0, None, None)
-        self.tripped: str | None = None  # the node's failsafe acted while the fan ran
+        self._checked: tuple[float, str | None, str | None, dict | None] = (-1.0, None, None, None)
+        # Why the fan was stopped from here (its node's failsafe acted, or the node connected again
+        # while it ran): until the next 0 % nothing above 0 % is written, and the control loop stops.
+        self.tripped: str | None = None
         outputs.hub.on_failsafe.append(self._failsafe)
-        outputs.hub.on_session.append(lambda _did: self._forget())
+        outputs.hub.on_session.append(self._connected)
 
     def _forget(self) -> None:
-        self._checked = (-1.0, None, None)
+        self._checked = (-1.0, None, None, None)
+
+    def _connected(self, device_id: str) -> None:
+        """The fan's node connected again (it restarted, or its link dropped and came back, maybe
+        before the control loop saw it gone): its value goes to 0 % before anything is sent to it,
+        and a running fan stops. Called before the node gets anything."""
+        self._forget()
+        key = self.outputs.roles.get("fan")
+        alias = self.outputs.hub.alias_of(device_id)
+        if not key or not alias or not key.startswith(f"{alias}."):
+            return
+        if (self.outputs.values.get(key) or 0.0) > 0:
+            self.tripped = ("The fan's node connected again (it restarted, or its Wi-Fi link dropped): the fan was "
+                            "stopped. Start it again.")
+        self.outputs.values[key] = 0.0
 
     def _check(self) -> tuple[str | None, dict | None]:
         now = time.monotonic()
-        at, problem, entry = self._checked
-        if 0 <= now - at < self.CHECK_S:
-            return problem, entry
         key = self.outputs.roles.get("fan")
+        at, problem, checked_key, entry = self._checked
+        if checked_key == key and 0 <= now - at < self.CHECK_S:  # a role changed: checked afresh
+            return problem, entry
         entry = next((e for e in self.outputs.entries() if e["key"] == key), None) if key else None
         if not key:
             problem = "No output is chosen for the fan: Nodes → the fan node's output → Drives the fan."
@@ -630,7 +646,7 @@ class NodeFan:
             problem = f"The fan's output ({entry['component']} on {entry['node_name']}): {entry['fan_note']}"
         else:
             problem = None
-        self._checked = (now, problem, entry)
+        self._checked = (now, problem, key, entry)
         return problem, entry
 
     def problem(self) -> str | None:
@@ -652,6 +668,8 @@ class NodeFan:
         duty = 0.0 if p <= 0 else (interp(self.lin, p) if self.lin else p)
         if p <= 0:
             self.tripped = None
+        elif self.tripped:
+            duty = 0.0  # stopped from here: the loop stops on its next check, nothing above 0 % goes out
         _, e = self._check()
         if e is None:
             return
