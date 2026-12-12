@@ -220,7 +220,7 @@ class SimNode:
     def rates(self, comp: dict) -> dict[str, float]:
         """Effective rate per input channel, as the firmware reports it (all simulated inputs run at `period`)."""
         names = {"sdp8xx": ["dp", "temp"], "hx711": ["raw"], "servo_pwm": ["angle_cmd"], "sim": ["value"],
-                 "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"], "rgb_led": ["level_cmd", "hue_cmd", "sat_cmd"],
+                 "gpio_out": ["state_cmd"], "pwm_out": ["duty_cmd"], "gp8403": ["level_cmd"], "rgb_led": ["level_cmd", "hue_cmd", "sat_cmd"],
                  "ads1115": ["mv"], "bme280": ["pressure", "temp", "humidity"], "as5600": ["angle", "raw"],
                  "pulse_counter": ["rpm"]}
         return {n: 1 / self.period for n in names.get(comp.get("driver", ""), [])}
@@ -279,7 +279,7 @@ class SimNode:
             out.append((f"{c['id']}.rpm", max(0.0, 15.0 * self.plant.drive * (1 + 0.002 * g()))))
         for c in self.components("sim"):
             out.append((f"{c['id']}.value", math.sin(time.time() * 2 * math.pi / 10)))
-        for drv, ch, start in (("gpio_out", "state", "initial"), ("pwm_out", "duty", "initial")):
+        for drv, ch, start in (("gpio_out", "state", "initial"), ("pwm_out", "duty", "initial"), ("gp8403", "level", "initial")):
             for c in self.components(drv):
                 key = f"{c['id']}.{ch}"
                 v = self.levels.get(key, float((c.get("params") or {}).get(start, 0)))

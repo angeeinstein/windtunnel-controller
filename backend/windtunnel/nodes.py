@@ -84,6 +84,15 @@ TEMPLATES: dict[str, dict[str, Any]] = {
              "failsafe": {"timeout_ms": 500, "action": "value", "value": 0}},
         ]},
     },
+    "fan_dac": {
+        "title": "Fan node (GP8403 0–10 V converter)", "alias": "fan", "chips": ["esp32"],
+        "config": {"schema": 1, "batch_ms": 100, "components": [
+            {"id": "i2c0", "driver": "i2c_bus", "pins": {"sda": 21, "scl": 22}, "params": {"freq_hz": 100000}},
+            {"id": "drive", "driver": "gp8403", "pins": {}, "uses": {"bus": "i2c0"},
+             "params": {"address": 88, "output": 0, "range_v": 10, "initial": 0, "max_rate_pct_s": 0},
+             "failsafe": {"timeout_ms": 500, "action": "value", "value": 0}},
+        ]},
+    },
     "empty": {"title": "Empty (configure later)", "alias": "node", "config": {"schema": 1, "batch_ms": 100, "components": []}},
 }
 

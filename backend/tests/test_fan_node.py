@@ -193,3 +193,27 @@ def test_the_fan_node_is_not_set_up_again_while_the_fan_runs(tmp_path):
                   client.put("/api/nodes/wt-fan/config", json={"config": {"schema": 1, "components": []}})):
             assert r.status_code == 409 and "drives the fan" in r.json()["error"]["message"]
         core.control.stop("user")
+
+
+async def test_a_dac_output_can_drive_the_fan_but_a_light_cannot(tmp_path):
+    t = Tunnel(tmp_path)
+    fan = node_fan(t)
+    comps = [{"id": "i2c0", "driver": "i2c_bus", "pins": {"sda": 21, "scl": 22}},
+             {"id": "dac", "driver": "gp8403", "pins": {}, "uses": {"bus": "i2c0"},
+              "params": {"address": 88, "output": 0, "range_v": 10, "initial": 0, "max_rate_pct_s": 0}, "failsafe": FAILSAFE_0},
+             {"id": "strip", "driver": "rgb_led", "pins": {"data": 27}, "failsafe": FAILSAFE_0}]
+    cfg = {"schema": 1, "batch_ms": 100, "components": comps}
+    t.core.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                      ("wt-dac", "DAC node", "dacnode", "", json.dumps(cfg), config_hash(cfg), "h-sim"))
+
+    async def send(msg):
+        pass
+
+    t.core.hub.sessions["wt-dac"] = SimpleNamespace(send=send, state={}, hello={"fw": {}}, ws=SimpleNamespace(client=None),
+                                                    ota=None, config_error=None, config_warnings=[], drops=0, shift_us=0,
+                                                    adopted=True, running_hash=config_hash(cfg))
+    o = t.core.outputs
+    with pytest.raises(OutputError, match="output in %"):
+        o.set_role("fan", "dacnode.strip.level")
+    o.set_role("fan", "dacnode.dac.level")
+    assert fan.problem() is None

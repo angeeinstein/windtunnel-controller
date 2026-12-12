@@ -21,8 +21,8 @@ Either of these gives the 0–10 V:
 * **A GP8403 0–10 V converter** (for example DFRobot DFR0971) on the node's I²C pins: a clean,
   linear voltage without a potentiometer. See [Drivers](help:nodes/drivers).
 
-1. Add the node: [Nodes](app:nodes) → **Add node**, template **Fan node (PWM → 0–10 V module)**,
-   or **Empty** and add the converter's components yourself. See
+1. Add the node: [Nodes](app:nodes) → **Add node**, template **Fan node (PWM → 0–10 V module)**
+   (its output on GPIO 25) or **Fan node (GP8403 0–10 V converter)** (I²C on GPIO 21 and 22). See
    [Adding a node](help:nodes/adding-a-node).
 2. Nodes → the fan node → **Configure** (admin PIN). At its output, tick **Drives the fan**. This
    also sets what the fan needs: the output starts at 0 %, follows at once (no fade), and goes
