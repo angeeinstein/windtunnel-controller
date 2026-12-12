@@ -237,7 +237,18 @@ active before the last update and applies it. The checkout is then not on a bran
 * `./windtunnel update` returns to the newest version of the branch;
 * `./windtunnel rollback` again returns to where the rollback started.
 
-Rolling back changes the software only. Recorded data stays. If the newer version
+Rolling back changes the software only. Recorded data stays. To roll back to a version
+from before the backend's account was renamed to `wt-backend` (D68, December 2026), first
+give the account its old name back, then roll back:
+
+```bash
+sudo systemctl stop windtunnel
+sudo usermod --login windtunnel wt-backend
+sudo groupmod --new-name windtunnel wt-backend
+./windtunnel rollback
+```
+
+The older version's login user must then not be called `windtunnel`. If the newer version
 had already changed the database layout, the older backend refuses to start on it
 rather than write into a layout it does not know: the System screen is then not
 reachable, `./windtunnel logs` says so, and `./windtunnel update` brings the newer
