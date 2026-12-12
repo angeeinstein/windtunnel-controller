@@ -11,6 +11,9 @@ wt_profile: tunnel
 # The administrator account: the desktop user made in Raspberry Pi Imager (it owns the
 # checkout and is logged in on the touchscreen). ./windtunnel setup fills it in.
 wt_user: ""
+# The backend's own system account and group (no login). Not windtunnel, which is the name
+# people give the Pi's login user (D68).
+wt_backend_account: wt-backend
 
 # This repository on the machine. The agent runs <checkout>/windtunnel for updates.
 wt_checkout: "{{ playbook_dir | dirname }}"

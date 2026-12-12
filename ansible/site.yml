@@ -25,15 +25,15 @@
         quiet: true
       tags: always
 
-    # The backend's own system account is windtunnel: a login user of that name would be turned
-    # into it (no shell, its home moved) and the desktop could no longer log in.
-    - name: Check that the login user is not called windtunnel
+    # The backend's own system account: a login user of that name would be turned into it (no
+    # shell, its home moved) and the desktop could no longer log in.
+    - name: Check that the login user is not the backend's account
       ansible.builtin.assert:
-        that: wt_user != 'windtunnel'
+        that: wt_user != wt_backend_account
         fail_msg: >-
-          Your user is called windtunnel, the name of the backend's own system account. Nothing
-          was changed. Flash the SSD again with another user name in Raspberry Pi Imager (your
-          name, for example), then run the installer.
+          Your user is called {{ wt_backend_account }}, the name of the backend's own system
+          account. Nothing was changed. Flash the SSD again with another user name in Raspberry
+          Pi Imager (windtunnel, for example), then run the installer.
         quiet: true
       tags: always
 

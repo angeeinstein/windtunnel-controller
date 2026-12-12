@@ -14,7 +14,7 @@ reduced to what the wind tunnel needs.
 
 ## Base installation
 
-1. Flash **Raspberry Pi OS (64-bit) with desktop**, current release (Trixie), onto the **NVMe SSD** with Raspberry Pi Imager. Set the user (any name but `windtunnel`, the backend's system account), password and SSH key in Imager. Leave WiFi empty: the built-in radio becomes the AP.
+1. Flash **Raspberry Pi OS (64-bit) with desktop**, current release (Trixie), onto the **NVMe SSD** with Raspberry Pi Imager. Set the user (e.g. `windtunnel`; not `wt-backend`, the backend's system account), password and SSH key in Imager. Leave WiFi empty: the built-in radio becomes the AP.
 2. Boot, connect the internet uplink (USB WiFi stick on the phone hotspot, or USB tethering), log in on the touchscreen or over SSH, and run:
    ```bash
    curl -fsSL https://raw.githubusercontent.com/angeeinstein/windtunnel-controller/main/install.sh | bash

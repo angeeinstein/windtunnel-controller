@@ -44,7 +44,7 @@ The **system user** `windtunnel` (no login) runs the backend. Its groups are
 * Environment overrides: `WT_CONFIG` (path), `WT_MODE`, `WT_DATA_DIR`, `WT_PORT`.
 * Simulated nodes standalone: `python -m windtunnel.sim.nodes --server ws://host/api/nodes/ws --token <token>`.
 * systemd unit `windtunnel.service`:
-  * `Type=notify`, `WatchdogSec=5`, `User=windtunnel`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`;
+  * `Type=notify`, `WatchdogSec=5`, `User=wt-backend` (D68), `AmbientCapabilities=CAP_NET_BIND_SERVICE`;
   * `ExecStopPost=/opt/windtunnel/bin/pwm-off` (hardware only);
   * `Restart=always`.
 

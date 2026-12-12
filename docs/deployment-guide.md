@@ -53,9 +53,8 @@ brown out. `./windtunnel info` shows whether the Pi has seen undervoltage.
    * Device *Raspberry Pi 5*, operating system *Raspberry Pi OS (64-bit)* (the one
      **with desktop**, current release, Debian 13 "Trixie"), storage: the SSD.
    * In the customisation ("Edit settings"): host name `windtunnel`; a user name and
-     password (this is your account on the Pi; the touchscreen logs in as this user). The
-     user name must **not** be `windtunnel`: that is the backend's own system account, and
-     the installer stops when your user has that name;
+     password (this is your account on the Pi; the touchscreen logs in as this user),
+     for example `windtunnel` and a real password (SSH is on);
      time zone `Europe/Vienna` and your keyboard layout; under *Services* enable SSH.
    * **Leave Wi-Fi empty.** The built-in Wi-Fi becomes the tunnel's access point. (If
      you set it anyway, the Pi uses it for the installation; at the next restart the
@@ -252,7 +251,7 @@ update is then lost from the database, so export it first:
 
 ```bash
 sudo systemctl stop windtunnel
-sudo -u windtunnel cp /var/lib/windtunnel/backups/windtunnel_before-*.db /var/lib/windtunnel/windtunnel.db
+sudo -u wt-backend cp /var/lib/windtunnel/backups/windtunnel_before-*.db /var/lib/windtunnel/windtunnel.db
 sudo rm -f /var/lib/windtunnel/windtunnel.db-wal /var/lib/windtunnel/windtunnel.db-shm
 sudo systemctl start windtunnel
 ``` Older node firmware versions are kept in

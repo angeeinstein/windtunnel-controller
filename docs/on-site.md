@@ -8,7 +8,7 @@ the full list of what has not been tried on the hardware yet is in [07-status.md
 ## Before the visit (at home)
 
 * **Flash the SSD** with Raspberry Pi Imager (deployment guide, step 1): desktop OS, host
-  name `windtunnel`, your user (any name but `windtunnel`), SSH on, **Wi-Fi left empty**. This saves 10 minutes on site.
+  name `windtunnel`, your user (e.g. `windtunnel`), SSH on, **Wi-Fi left empty**. This saves 10 minutes on site.
 * If the Pi can come home: **run the whole install there** (installer, restart, touchscreen,
   access point, both nodes flashed through the Pi's USB, the PWM checked with a multimeter).
   On site only the sensors, the fan drive and the calibration are left.

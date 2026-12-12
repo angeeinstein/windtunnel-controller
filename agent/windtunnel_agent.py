@@ -2,7 +2,7 @@
 """Wind tunnel agent: the backend's hands for the few things that need root.
 
 Runs as root under systemd (windtunnel-agent.service) and answers on a Unix socket that
-only the group windtunnel can open (docs/spec/conventions.md, agent protocol):
+only the backend's group (wt-backend) can open (docs/spec/conventions.md, agent protocol):
 
   request:  one JSON line   {"action": "<name>", "args": {...}}
   response: one JSON line   {"ok": true, "result": ...}
@@ -56,11 +56,11 @@ ADMIN_USER = os.environ.get("WT_ADMIN_USER", "")
 PROFILE = os.environ.get("WT_PROFILE", "tunnel")
 ESPTOOL = os.environ.get("WT_ESPTOOL", "/opt/windtunnel/agent/venv/bin/esptool")
 SOCKET = os.environ.get("WT_AGENT_SOCKET", "/run/windtunnel-agent/agent.sock")
-SOCKET_GROUP = os.environ.get("WT_AGENT_GROUP", "windtunnel")
+SOCKET_GROUP = os.environ.get("WT_AGENT_GROUP", "wt-backend")
 STATE = os.environ.get("WT_AGENT_STATE", "/var/lib/windtunnel-agent")
 DATA_DIR = os.environ.get("WT_DATA_DIR", "/var/lib/windtunnel")
 FIRMWARE_DIR = os.environ.get("WT_FIRMWARE_DIR", "/var/lib/windtunnel-firmware")
-APP_USER = os.environ.get("WT_APP_USER", "windtunnel")
+APP_USER = os.environ.get("WT_APP_USER", "wt-backend")
 USB_ROOT = os.environ.get("WT_USB_ROOT", "/run/windtunnel/usb")
 AP_SETTINGS = os.environ.get("WT_AP_SETTINGS", "/etc/windtunnel/ap.json")
 AP_PSK = os.environ.get("WT_AP_PSK", "/etc/windtunnel/secrets/ap_psk")
