@@ -943,7 +943,19 @@ Driver behaviour:
   those outputs is set to 0 V: by its running component
   (`off_before_removal`), or, with none running (safe mode), through a bus
   of the node's own as at boot, unless a running component uses those pins.
-  `config.clear` stops every component (0 V) before it erases the config.
+  `config.clear` does the same for all of them before it erases the config.
+  An output whose 0 V write fails there (the chip unplugged, a stuck bus,
+  its pins in use) goes into a list in NVS (`dac_zero`: address, output,
+  bus pins, clock, pull-ups) before the config is stored, so the config can
+  still change while nothing is left that would never be reached. The boot
+  pass sets the listed outputs to 0 V as well (same rules), and every config
+  change tries them again; an entry leaves the list once set to 0 V, or
+  once the stored config names that output again (its component then sets
+  it). While the list is not empty, each entry is a config warning
+  (`config_warnings` in `hello`, `warnings` of `config.set`): "GP8403 at
+  0x58, output 0 (SDA 21 / SCL 22), removed from the config, could not be
+  set to 0 V: it may still give a voltage. …". A factory reset keeps the
+  list.
   A restart the node is told to make (`node.reboot`, `node.factory_reset`,
   the reboot after an update and the update's rollback, and the restart
   when no network socket is left) stops every component first

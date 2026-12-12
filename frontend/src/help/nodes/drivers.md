@@ -374,6 +374,9 @@ set in steps of 0.025 % (2.4 mV at 10 V).
   sets what the fan needs: start at 0 %, no fade, 0 % when no command arrives.
 * When you remove the component or change its settings, the node sets the output to 0 V first.
   So it does before it restarts when it is told to (a restart from the Pi, a firmware update).
+  If the board does not answer then, the node remembers that output and tries again at every
+  start and every change of its setup. Meanwhile its card shows *GP8403 at 0x58, output 0 …
+  could not be set to 0 V: it may still give a voltage*: check the board's wiring and power.
 
 * **When the node restarts by itself** (a crash, or a power dip of the node alone) the board
   keeps its voltage. So the first thing the node does when it starts, before Wi-Fi, is to set

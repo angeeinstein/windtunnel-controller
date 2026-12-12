@@ -1646,7 +1646,9 @@ static void test_gp8403_boot() {
   std::string text = list_json(list);
   std::vector<BootBus> back = list_from_json(text, chip("esp32"));
   CHECK_EQ(list_json(back), text);
-  CHECK(back.size() == 2 && back[0].freq_hz == 100000 && !back[0].pullup && count(back) == 3);
+  CHECK(back.size() == 2 && back[0].freq_hz == 400000 && back[0].pullup && count(back) == 3);  // the last merge's
+  back = list_from_json(list_json(one(21, 22, 88, 0, 100000, false)), chip("esp32"));
+  CHECK(back.size() == 1 && back[0].freq_hz == 100000 && !back[0].pullup);
   CHECK(list_from_json("", chip("esp32")).empty());
   CHECK(list_from_json("not json", chip("esp32")).empty());
   CHECK(list_from_json("{}", chip("esp32")).empty());

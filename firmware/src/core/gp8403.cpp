@@ -161,8 +161,9 @@ std::string list_json(const std::vector<BootBus>& list) {
 std::vector<BootBus> list_from_json(const std::string& text, const board::Chip& chip) {
   std::vector<BootBus> list;
   cJSON* arr = cJSON_ParseWithLength(text.data(), text.size());
+  const cJSON* entries = cJSON_IsArray(arr) ? arr : nullptr;
   const cJSON* b;
-  cJSON_ArrayForEach(b, cJSON_IsArray(arr) ? arr : nullptr) {
+  cJSON_ArrayForEach(b, entries) {
     BootBus bb;
     double freq;
     if (!i2c_pin(b, "sda", chip, &bb.sda) || !i2c_pin(b, "scl", chip, &bb.scl) || bb.sda == bb.scl) continue;
