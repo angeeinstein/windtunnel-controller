@@ -22,6 +22,7 @@
 #include "cJSON.h"
 #include "config.hpp"
 #include "driver.hpp"
+#include "gp8403.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -45,6 +46,22 @@ void init();  // the locks and the acq_poll task
 // stopped and built anew.
 void apply(const NodeConfig& cfg);
 void stop_all();
+
+// Restarts the node, stopping every component first, so each output goes to
+// its stopped state at once (a GP8403 to 0 V) rather than after the restart.
+// Runs in a task of its own and returns at once, so any task may call it,
+// an esp_timer callback too; later calls do nothing. Should stopping hang,
+// the node restarts after kRestartFallbackUs anyway.
+constexpr int64_t kRestartFallbackUs = 2000000;
+void restart(const char* why);
+
+// A new config is about to be stored that no longer names the GP8403
+// outputs `outs` (gp8403::removed_outputs): each running component that
+// drives one sets it to 0 V now (Driver::off_before_removal). Returns the
+// outputs no running component drives and whose bus pins no running
+// component uses (in safe mode, all): the caller sets those through a bus of
+// its own (config_service).
+std::vector<gp8403::BootBus> off_removed_dacs(const std::vector<gp8403::BootBus>& outs);
 
 // component.action; runs on the command worker.
 Status action(const std::string& component, const std::string& action, const cJSON* args, cJSON* result);

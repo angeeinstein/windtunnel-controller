@@ -71,8 +71,10 @@ and AS5600 are all I²C devices, and so is the GP8403 0–10 V output. Add the b
   different address settings (where the chip has them) or two buses. The inputs of one ADS1115
   and the two outputs of one GP8403 share their chip's address.
 * The ESP32, S2 and S3 have 2 I²C buses, the C3, C5 and C6 one.
-* All devices on one bus together may keep it busy at most 60 % of the time. If the node
-  refuses a configuration for this, lower their *rate hz* or *avg*, or raise *freq hz*.
+* All devices on one bus together may keep it busy at most 60 % of the time; a GP8403 output
+  counts as 100 writes a second. If the node refuses a configuration for this (the message is at
+  the bus's *freq hz*), raise *freq hz*, lower the sensors' *rate hz* or *avg*, or move devices
+  to the other bus.
 
 ## Differential pressure, SDP8xx / SDP3x (`sdp8xx`) {#sdp8xx}
 
@@ -371,17 +373,19 @@ set in steps of 0.025 % (2.4 mV at 10 V).
   a value goes there at the fade's speed (at once with *max rate pct s* 0). **Drives the fan**
   sets what the fan needs: start at 0 %, no fade, 0 % when no command arrives.
 * When you remove the component or change its settings, the node sets the output to 0 V first.
+  So it does before it restarts when it is told to (a restart from the Pi, a firmware update).
 
-* **When the node restarts** (after an update, a crash or a power dip of the node alone) the
-  board itself keeps its voltage. So the first thing the node does when it starts, before Wi-Fi,
-  is to set every GP8403 output of its stored setup to 0 V: also in safe mode, and also when it
-  will not run that setup. That is about half a second after the restart, or 1–2 s after a crash.
-  If the board does not answer then (unplugged, a stuck bus), the node goes on starting and the
-  output keeps its voltage.
+* **When the node restarts by itself** (a crash, or a power dip of the node alone) the board
+  keeps its voltage. So the first thing the node does when it starts, before Wi-Fi, is to set
+  every GP8403 output of its stored setup to 0 V: also in safe mode, and also when it will not
+  run that setup. That is about half a second after the restart, or 1–2 s after a crash.
+* After a stop, the tunnel computer checks that the fan node reports its output at 0 % within
+  2 s. If it does not, it raises an alarm: see [Fan output failed](help:tunnel/alarms#fan-output).
 
-> **Warning:** Until then, and when the node itself hangs without restarting, the voltage stays
-> as it was. Do not rely on this signal alone to stop the fan: the drive's own stop or enable
-> input has to stop it too.
+> **Warning:** The software is not a safety device. In danger, press the **NOT-AUS** on the drive
+> cabinet. The voltage can stay as it was in a few cases: while the node hangs without
+> restarting (its watchdog restarts it within 10 s), and when the board does not answer as the
+> node starts (unplugged, or a stuck bus): the node then goes on starting without it.
 
 ## Servo (`servo_pwm`) {#servo-pwm}
 

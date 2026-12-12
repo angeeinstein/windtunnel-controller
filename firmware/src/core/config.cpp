@@ -444,8 +444,8 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
   };
   double as5600_share = 0;  // of the polling task, all AS5600s together (as5600.hpp)
   // Clock cycles per second each bus carries (9 a byte, address and register
-  // bytes included), and its last device, which gets the error.
-  std::map<std::string, std::pair<double, std::string>> bus_clocks;
+  // bytes included).
+  std::map<std::string, double> bus_clocks;
   std::string as5600_last;
   std::map<std::pair<std::string, int>, AdsChip> ads_chips;
   std::map<std::pair<std::string, int>, std::vector<const ComponentConfig*>> dac_chips;  // gp8403 outputs
@@ -503,9 +503,7 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
       }
       auto hz = bus_hz.find(bus->second);
       if (double clocks = bus_clocks_per_s(cc); clocks > 0) {
-        auto& b = bus_clocks[bus->second];
-        b.first += clocks;
-        b.second = cc.id;
+        bus_clocks[bus->second] += clocks;
       }
       if (cc.driver == "ads1115" && hz != bus_hz.end()) {
         AdsChip& ads = ads_chips[key];
@@ -542,15 +540,17 @@ ValidationResult validate_config(const cJSON* root, const ValidateOptions& opt) 
                   unsigned(key.second), key.first.c_str(), load * 100, ads1115::kMaxLoad * 100);
     errors.push_back({ads.inputs.back()->id, "params.rate_hz", msg});
   }
-  for (const auto& [bus, use] : bus_clocks) {
+  // On the bus, whose clock is the one setting every device has a part in.
+  for (const auto& [bus, clocks] : bus_clocks) {
     auto hz = bus_hz.find(bus);
-    if (hz == bus_hz.end() || use.first <= kMaxBusShare * hz->second) continue;
-    char msg[256];
+    if (hz == bus_hz.end() || clocks <= kMaxBusShare * hz->second) continue;
+    char msg[320];
     std::snprintf(msg, sizeof msg,
-                  "the devices on bus '%s' together would keep it busy %.0f %% of the time at %u kHz, at most "
-                  "%.0f %% leaves room for retries; raise its freq_hz or lower rate_hz or avg",
-                  bus.c_str(), use.first / hz->second * 100, unsigned(hz->second / 1000), kMaxBusShare * 100);
-    errors.push_back({use.second, "params.rate_hz", msg});
+                  "the devices on this bus together would keep it busy %.0f %% of the time at %u kHz, at most %.0f %% "
+                  "leaves room for retries; raise freq_hz, lower rate_hz or avg of its sensors, or move devices to "
+                  "another bus (a gp8403 output counts as 100 writes a second)",
+                  clocks / hz->second * 100, unsigned(hz->second / 1000), kMaxBusShare * 100);
+    errors.push_back({bus, "params.freq_hz", msg});
   }
   if (as5600_share > as5600::kMaxShare) {
     char msg[256];

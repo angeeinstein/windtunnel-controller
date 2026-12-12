@@ -8,13 +8,20 @@
 // max_rate_pct_s on the actuator tick, like pwm_out. The I2C writes run in
 // poll() on acq_poll (every 10 ms), not on the actuator task, so a stuck bus
 // never holds up the failsafe checks of the other outputs. A write goes out
-// when the 12-bit code changes, and the value and the range once a second
+// when the 12-bit code changes, and the range and the value once a second
 // anyway: a chip that lost power for a moment comes back at 0 V with its
 // default range, and is set again within a second.
 //
+// When the chip's state is not known (at start, and after failed writes) it
+// is set in three steps: 0 V, the range, the value. A chip still at its
+// other range (10 V where the config says 5) so never shows twice the level,
+// whatever code it held. The once-a-second refresh writes the range before
+// the value: the same range again changes nothing, and a chip that restarted
+// is at 0 V until the value comes.
+//
 // A failed write is retried at the next poll; after 3 in a row the
 // component reports the error in plain words, level_cmd is null and the chip
-// is tried every 200 ms (value and range) until a write goes through.
+// is tried every 200 ms (all three steps) until a write goes through.
 // level_cmd reports what the chip took: on change (at most every 100 ms
 // while fading, the end value at once) and once a second.
 //
@@ -30,6 +37,7 @@
 #include "actuator.hpp"
 #include "clock.hpp"
 #include "drivers.hpp"
+#include "esp_log.h"
 #include "gp8403.hpp"
 #include "i2c_bus.hpp"
 
@@ -42,6 +50,12 @@ constexpr int kErrorsBeforeReport = 3;      // failed writes in a row before the
 constexpr int64_t kRetryUs = 200000;        // then the chip is tried this often
 constexpr int64_t kReportUs = 1000000;      // level_cmd at least once a second
 constexpr int64_t kFadeReportUs = 100000;   // and at most 10 times a second while it fades
+constexpr int kStopTries = 3;               // the 0 V write when the component stops
+
+const char* TAG = "gp8403";
+
+// What a write sets (Gp8403::write).
+enum class Write { Value, Refresh, Reset };  // the value; the range, then the value; 0 V, the range, the value
 
 class Gp8403 : public Driver {
  public:
@@ -65,13 +79,12 @@ class Gp8403 : public Driver {
     return Status::Ok();
   }
 
-  // The initial level, before the first setpoint: the value, then the range
-  // (in this order a chip still at its other range never goes above it).
+  // The initial level, before the first setpoint (0 V, the range, the value).
   Status start() override {
     int64_t mono = clock::mono_us();
     float want = want_.load();
     uint16_t c = gp8403::code(want);
-    if (!write(c, true)) {  // polls go on: the next try is in 200 ms
+    if (!write(c, Write::Reset)) {  // polls go on: the next try is in 200 ms
       I2cFailure f = failure();
       errors_ = kErrorsBeforeReport;
       next_try_ = mono + kRetryUs;
@@ -85,15 +98,29 @@ class Gp8403 : public Driver {
     return Status::Ok();
   }
 
+  // 0 V first: nothing drives the output any more. Tried kStopTries times,
+  // each bounded by the transfer timeout.
   void stop() override {
     if (dev_) {
-      uint8_t b[3];
-      gp8403::output_bytes(output_, 0, b);  // 0 V: nothing drives it any more
-      i2c_master_transmit(dev_, b, sizeof b, i2c_timeout_ms(bus_hz_, sizeof b + 1));
+      if (!zero()) ESP_LOGE(TAG, "%s: could not set the GP8403 at 0x%02x, output %d to 0 V while stopping",
+                            id_.c_str(), unsigned(address_), output_);
       i2c_master_bus_rm_device(dev_);
       dev_ = nullptr;
     }
     report_stopped();
+  }
+
+  // A config without this output is about to be stored: 0 V now. Setpoints
+  // that still come before the new config is applied may raise it again for
+  // those few milliseconds; stop() then sets 0 V once more.
+  bool off_before_removal() override {
+    pos_ = target_ = 0;
+    want_ = 0;
+    settled_ = true;
+    if (!dev_ || !zero()) return false;
+    written_ = 0;  // the poll lock is held: poll() is not running
+    level_ = 0;
+    return true;
   }
 
   int64_t poll_period_us() const override { return kPollUs; }
@@ -105,9 +132,9 @@ class Gp8403 : public Driver {
     bool due = errors_ == 0 ? int(c) != written_ || mono >= next_refresh_
                             : errors_ < kErrorsBeforeReport || mono >= next_try_;
     if (due) {
-      bool full = errors_ > 0 || mono >= next_refresh_;  // the range too
-      if (write(c, full)) {
-        took(c, want, mono, full);
+      Write w = errors_ > 0 ? Write::Reset : mono >= next_refresh_ ? Write::Refresh : Write::Value;
+      if (write(c, w)) {
+        took(c, want, mono, w != Write::Value);
         report_ok();
       } else if (++errors_ >= kErrorsBeforeReport) {
         errors_ = kErrorsBeforeReport;
@@ -177,14 +204,26 @@ class Gp8403 : public Driver {
   }
 
  private:
-  // Sets the output to code `c`, and with `range` the range after it.
-  bool write(uint16_t c, bool range) {
+  // Sets the output to code `c` (Write says in which steps).
+  bool write(uint16_t c, Write w) {
+    if (w == Write::Reset && !write_code(0)) return false;
+    if (w != Write::Value) {
+      const uint8_t r[2] = {gp8403::kRegRange, gp8403::range_byte(range_v_)};
+      if (i2c_master_transmit(dev_, r, sizeof r, i2c_timeout_ms(bus_hz_, sizeof r + 1)) != ESP_OK) return false;
+    }
+    return write_code(c);
+  }
+
+  bool write_code(uint16_t c) {
     uint8_t b[3];
     gp8403::output_bytes(output_, c, b);
-    if (i2c_master_transmit(dev_, b, sizeof b, i2c_timeout_ms(bus_hz_, sizeof b + 1)) != ESP_OK) return false;
-    if (!range) return true;
-    const uint8_t r[2] = {gp8403::kRegRange, gp8403::range_byte(range_v_)};
-    return i2c_master_transmit(dev_, r, sizeof r, i2c_timeout_ms(bus_hz_, sizeof r + 1)) == ESP_OK;
+    return i2c_master_transmit(dev_, b, sizeof b, i2c_timeout_ms(bus_hz_, sizeof b + 1)) == ESP_OK;
+  }
+
+  bool zero() {
+    for (int i = 0; i < kStopTries; ++i)
+      if (write_code(0)) return true;
+    return false;
   }
 
   // The chip took code `c` (level `want`).

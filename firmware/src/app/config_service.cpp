@@ -61,19 +61,22 @@ const char* TAG = "config";
 
 // A GP8403 (0-10 V output, e.g. the fan drive's setpoint) keeps its last
 // voltage while the node restarts: the I2C chip is not reset with the CPU.
-// So every GP8403 output the stored config names is set to 0 V here, at
-// every boot, before the config is checked (and also when it is then not
-// applied: safe mode, a config this firmware refuses). Only the output's
-// value is written, never the range or the chip's non-volatile store. The
-// component, once running, sets its own `initial`. Each output is tried
-// twice; the writes stop after kDacBudgetUs (a stuck bus times out each
-// write), so this never holds up the boot for long.
-constexpr int64_t kDacBudgetUs = 100000;
+// So every GP8403 output the stored config names is set to 0 V at every
+// boot, before the config is checked (and also when it is then not applied:
+// safe mode, a config this firmware refuses); the component, once running,
+// sets its own `initial`. Outputs that a new config no longer names are set
+// to 0 V before it is stored (apply), as no boot would reach them then.
+// Only the output's value is written, never the range or the chip's
+// non-volatile store. Each bus gets kDacBusBudgetUs: every output is tried
+// once, and once more if the first try failed and there is time left; an
+// output reached only after the time is used up (a stuck bus times out
+// every write) is skipped, so a bus never holds up the boot for long.
+constexpr int64_t kDacBusBudgetUs = 100000;
 
-void zero_dac_outputs(const cJSON* cfg) {
+void zero_dac_outputs(const std::vector<gp8403::BootBus>& buses, const char* when) {
   int64_t start = esp_timer_get_time();
-  std::vector<gp8403::BootBus> buses = gp8403::boot_outputs(cfg, device::chip());
   for (const gp8403::BootBus& b : buses) {
+    int64_t bus_start = esp_timer_get_time();
     i2c_master_bus_config_t bc = {};
     bc.i2c_port = -1;
     bc.sda_io_num = static_cast<gpio_num_t>(b.sda);
@@ -84,11 +87,17 @@ void zero_dac_outputs(const cJSON* cfg) {
     i2c_master_bus_handle_t bus = nullptr;
     esp_err_t e = i2c_new_master_bus(&bc, &bus);
     if (e != ESP_OK) {
-      ESP_LOGE(TAG, "GP8403 outputs on SDA %d / SCL %d not set to 0 V: no I2C bus (%s)", b.sda, b.scl,
+      ESP_LOGE(TAG, "%s: GP8403 outputs on SDA %d / SCL %d not set to 0 V: no I2C bus (%s)", when, b.sda, b.scl,
                esp_err_to_name(e));
       continue;
     }
     for (const gp8403::BootOutput& o : b.outputs) {
+      if (esp_timer_get_time() - bus_start > kDacBusBudgetUs) {
+        ESP_LOGE(TAG, "%s: GP8403 at 0x%02x, output %d (SDA %d / SCL %d) skipped: the bus used up its %d ms "
+                 "(stuck?); it keeps its voltage",
+                 when, unsigned(o.address), o.output, b.sda, b.scl, int(kDacBusBudgetUs / 1000));
+        continue;
+      }
       i2c_device_config_t dc = {};
       dc.dev_addr_length = I2C_ADDR_BIT_LEN_7;
       dc.device_address = o.address;
@@ -98,23 +107,25 @@ void zero_dac_outputs(const cJSON* cfg) {
       if (e == ESP_OK) {
         uint8_t w[3];
         gp8403::output_bytes(o.output, 0, w);
-        e = ESP_ERR_TIMEOUT;  // stays so when the time is used up
-        for (int t = 0; t < 2 && e != ESP_OK && esp_timer_get_time() - start <= kDacBudgetUs; ++t)
-          e = i2c_master_transmit(dev, w, sizeof w, i2c_timeout_ms(b.freq_hz, sizeof w + 1));
+        int timeout = i2c_timeout_ms(b.freq_hz, sizeof w + 1);
+        e = i2c_master_transmit(dev, w, sizeof w, timeout);
+        if (e != ESP_OK && esp_timer_get_time() - bus_start <= kDacBusBudgetUs)
+          e = i2c_master_transmit(dev, w, sizeof w, timeout);
         i2c_master_bus_rm_device(dev);
       }
       if (e == ESP_OK)
-        ESP_LOGI(TAG, "GP8403 at 0x%02x, output %d: 0 V", unsigned(o.address), o.output);
+        ESP_LOGI(TAG, "%s: GP8403 at 0x%02x, output %d: 0 V", when, unsigned(o.address), o.output);
       else
-        ESP_LOGE(TAG, "GP8403 at 0x%02x, output %d (SDA %d / SCL %d): could not set 0 V (%s); it keeps its voltage",
-                 unsigned(o.address), o.output, b.sda, b.scl, esp_err_to_name(e));
+        ESP_LOGE(TAG, "%s: GP8403 at 0x%02x, output %d (SDA %d / SCL %d): could not set 0 V (%s); it keeps its "
+                 "voltage",
+                 when, unsigned(o.address), o.output, b.sda, b.scl, esp_err_to_name(e));
     }
     i2c_del_master_bus(bus);
     release_pin(b.sda);
     release_pin(b.scl);
   }
   if (!buses.empty())
-    ESP_LOGI(TAG, "GP8403 outputs done %lld ms after start (took %lld ms)",
+    ESP_LOGI(TAG, "%s: GP8403 outputs done %lld ms after start (took %lld ms)", when,
              static_cast<long long>(esp_timer_get_time() / 1000),
              static_cast<long long>((esp_timer_get_time() - start) / 1000));
 }
@@ -162,6 +173,21 @@ Outcome apply(const cJSON* cfg, bool retry) {
   // is being applied, is then the one the node boots with, so the boot-loop
   // guard counts its crashes and stops them in safe mode, and the node
   // reports its hash, so the server does not send it again and again.
+  // GP8403 outputs the stored config names but this one does not: 0 V
+  // before it is stored (zero_dac_outputs).
+  std::string before;
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    before = g_canonical;
+  }
+  cJSON* old_cfg = before.empty() ? nullptr : cJSON_ParseWithLength(before.data(), before.size());
+  if (old_cfg) {
+    std::vector<gp8403::BootBus> gone = gp8403::removed_outputs(gp8403::boot_outputs(old_cfg, device::chip()),
+                                                                gp8403::boot_outputs(cfg, device::chip()));
+    cJSON_Delete(old_cfg);
+    if (!gone.empty()) zero_dac_outputs(components::off_removed_dacs(gone), "new config");
+  }
+
   Status s = store::save_config(canon);
   if (!s.ok()) {
     // Not stored, not applied: a config the node would not boot with could
@@ -226,7 +252,7 @@ void boot() {
   cJSON* cfg = cJSON_ParseWithLength(stored.data(), stored.size());
   if (cfg) {
     release_config_pins(cfg);
-    zero_dac_outputs(cfg);
+    zero_dac_outputs(gp8403::boot_outputs(cfg, device::chip()), "boot");
   }
   ValidationResult v = validate_config(cfg, options());
   if (!cfg || !v.ok()) {

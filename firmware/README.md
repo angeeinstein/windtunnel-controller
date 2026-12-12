@@ -802,7 +802,8 @@ Driver behaviour:
   counted with its wait, 10 % for a slow chip clock, and its three transfers
   at the bus clock). At 400 kHz that is four inputs at 100 Hz, or eight at
   10 Hz. All devices on one bus together may keep it busy at most 60 % of
-  the time (counted in clock cycles: 9 a byte); long reads get a timeout
+  the time (counted in clock cycles: 9 a byte; the error is on the bus's
+  `freq_hz`); long reads get a timeout
   that grows with their length and the bus clock. `mv` = the mean of `avg` conversions × `range_v` / 32768, signed for
   a difference, stamped at the middle of the conversions; the ends of the
   scale (±32767 counts) are sent with `st` 5.
@@ -900,16 +901,21 @@ Driver behaviour:
   ESPHome's driver do). `level` 0–100 % of `range_v` gives code 0–4095
   (steps of 2.4 mV at 10 V). Faded on the actuator tick, written in the
   polling task (every 10 ms) when the code changes, so a stuck bus never
-  holds up the actuators; the value and the range again once a second, so a
-  chip that lost power for a moment (it comes back at 0 V) is set again. The
-  value goes before the range, so a chip still at its other range never
-  goes above the level. A failed write is tried again at the next poll;
-  after 3 in a row the component reports the error ("no GP8403 answers at
-  0x58 (is it plugged in?)", the bus stuck), `level_cmd` is `null` with `st`
-  3 or 2, and the chip is tried every 200 ms until a write goes through. The
-  chip's non-volatile store (its value at power-up) is never written. Its
-  state has `level` (what the chip took, `null` while failing), `volts` and
-  `target`. Counted on its bus as 100 writes a second.
+  holds up the actuators; the range and the value again once a second (in
+  this order: the same range changes nothing, and a chip that lost power for
+  a moment comes back at 0 V until the value comes). Where the chip's state
+  is not known, at start and after failed writes, it is set in three steps:
+  0 V, the range, the value, so a chip still at its other range (10 V where
+  the config says 5) never shows twice the level. A failed write is tried
+  again at the next poll; after 3 in a row the component reports the error
+  ("no GP8403 answers at 0x58 (is it plugged in?)", the bus stuck),
+  `level_cmd` is `null` with `st` 3 or 2, and the chip is tried every 200 ms
+  until a write goes through. When the component stops, 0 V is tried 3
+  times (each bounded by the transfer timeout, about 11 ms at 400 kHz), and
+  a failure is logged. The chip's non-volatile store (its value at
+  power-up) is never written. Its state has `level` (what the chip took,
+  `null` while failing), `volts` and `target`. Counted on its bus as 100
+  writes a second.
   **0 V at every boot:** the chip keeps its voltage while the node restarts
   (a crash, a watchdog, an update, `node.reboot`). So the first thing the
   node does with its stored config, before WiFi and before checking it
@@ -919,15 +925,30 @@ Driver behaviour:
   this firmware refuses, and also in safe mode); outputs whose bus is
   missing, or whose pins are not I²C pins on this chip, are left out
   (`core/gp8403.cpp`, host-tested). Only the data register is written, not
-  the range nor the non-volatile store. Each output is tried twice, and the
-  writes stop after 100 ms in all, so a stuck bus or a missing chip delays
-  the boot by about 0.1 s at most; a failure is logged ("could not set
-  0 V") and the boot goes on. The log line "GP8403 outputs done … ms after
+  the range nor the non-volatile store. Each bus has 100 ms: every output is
+  tried once, and once more if that failed and time is left; an output
+  reached after the bus has used up its time (a stuck bus times out every
+  write) is skipped. So a stuck bus or a missing chip delays the boot by
+  about 0.1 s a bus at most; a failure ("could not set 0 V") and a skipped
+  output ("skipped: the bus used up its 100 ms") are logged, and the boot
+  goes on. The log line "GP8403 outputs done … ms after
   start" says when. From the reset that is the boot itself, roughly 0.3–0.5
   s (bootloader, which checks the image, then the app's start), and after a
   crash also the panic handler and the core dump written to flash, about
   1–2 s in all. Then, unless in safe mode, the component starts at
   `initial`.
+  **Never left behind:** a new config that no longer names an output (it
+  was removed, or moved to another address, output or bus) would leave it
+  out of the next boot's pass. So before such a config is stored, each of
+  those outputs is set to 0 V: by its running component
+  (`off_before_removal`), or, with none running (safe mode), through a bus
+  of the node's own as at boot, unless a running component uses those pins.
+  `config.clear` stops every component (0 V) before it erases the config.
+  A restart the node is told to make (`node.reboot`, `node.factory_reset`,
+  the reboot after an update and the update's rollback, and the restart
+  when no network socket is left) stops every component first
+  (`components::restart`), so the output is at 0 V at once, not only after
+  the boot; should stopping hang, the node restarts 2 s later anyway.
 * **rgb_led**: WS2812, WS2812B and SK6812 (RGB) LEDs on one data line, sent
   by an RMT channel at 0.1 µs steps (a 0 bit 0.3 µs high and 0.9 µs low, a 1
   bit 0.9 µs high and 0.3 µs low, then 280 µs low so the LEDs take the

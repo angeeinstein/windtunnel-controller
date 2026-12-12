@@ -84,4 +84,22 @@ std::vector<BootBus> boot_outputs(const cJSON* cfg, const board::Chip& chip) {
   return buses;
 }
 
+std::vector<BootBus> removed_outputs(const std::vector<BootBus>& before, const std::vector<BootBus>& after) {
+  std::vector<BootBus> out;
+  for (const BootBus& b : before) {
+    BootBus r = b;
+    r.outputs.clear();
+    for (const BootOutput& o : b.outputs) {
+      bool kept = false;
+      for (const BootBus& a : after)
+        if (a.sda == b.sda && a.scl == b.scl)
+          for (const BootOutput& x : a.outputs)
+            if (x.address == o.address && x.output == o.output) kept = true;
+      if (!kept) r.outputs.push_back(o);
+    }
+    if (!r.outputs.empty()) out.push_back(r);
+  }
+  return out;
+}
+
 }  // namespace wt::gp8403

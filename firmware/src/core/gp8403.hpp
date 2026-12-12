@@ -82,4 +82,10 @@ struct BootBus {
 };
 std::vector<BootBus> boot_outputs(const cJSON* cfg, const board::Chip& chip);
 
+// The outputs of `before` that `after` no longer has (on the same bus pins,
+// at the same address and output), grouped by bus as in `before`. A new
+// config is about to be stored: these are set to 0 V first, as no boot will
+// set them again.
+std::vector<BootBus> removed_outputs(const std::vector<BootBus>& before, const std::vector<BootBus>& after);
+
 }  // namespace wt::gp8403

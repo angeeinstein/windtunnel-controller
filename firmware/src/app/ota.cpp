@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 
+#include "components.hpp"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 #include "esp_log.h"
@@ -52,7 +53,8 @@ void confirm_tick(void*) {
   if (now >= kConfirmLimitUs) {
     ESP_LOGE(TAG, "no stable session with the server within %d s: rebooting to roll back",
              int(kConfirmLimitUs / 1000000));
-    esp_restart();
+    esp_timer_stop(g_confirm_timer);
+    components::restart("rolling the update back");
   }
 }
 
@@ -167,7 +169,7 @@ void task(void* arg) {
     link::reply_ok(j->re, r);
     ESP_LOGW(TAG, "update written and verified, rebooting");
     vTaskDelay(pdMS_TO_TICKS(1000));  // let the reply and event go out
-    esp_restart();
+    components::restart("firmware update");
   }
   delete j;
   vTaskDelete(nullptr);

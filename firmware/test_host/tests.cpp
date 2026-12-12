@@ -866,7 +866,8 @@ static void test_config_i2c() {
                 ads((std::string("c") + std::to_string(chip) + in).c_str(), in, 100, 72 + chip);
   CHECK(on(twelve).ok());
   ValidationResult slow_bus = on(twelve, 120000);
-  CHECK(has_issue(slow_bus.errors, "c3a2", "params.rate_hz", "the devices on bus 'b' together"));
+  CHECK(has_issue(slow_bus.errors, "b", "params.freq_hz", "the devices on this bus together"));
+  CHECK(has_issue(slow_bus.errors, "b", "params.freq_hz", "raise freq_hz, lower rate_hz or avg of its sensors"));
   CHECK(!has_issue(slow_bus.errors, "c0a2", "params.rate_hz", "cannot convert that fast"));
 
   // Other devices need addresses of their own
@@ -935,13 +936,14 @@ static void test_config_i2c() {
                   "a", "failsafe.value", "0..100"));
   // Bus time: at most 100 writes a second each; one fits even at 10 kHz, two do not
   CHECK(on(dac("a", 0), 10000).ok());
-  CHECK(has_issue(on(dac("a", 0) + "," + dac("c", 1), 10000).errors, "c", "params.rate_hz", "the devices on bus 'b' together"));
+  CHECK(has_issue(on(dac("a", 0) + "," + dac("c", 1), 10000).errors, "b", "params.freq_hz",
+                  "(a gp8403 output counts as 100 writes a second)"));
   std::string many;
   for (int a = 88; a <= 90; ++a)
     for (int o = 0; o < 2; ++o)
       many += std::string(many.empty() ? "" : ",") + dac(("d" + std::to_string(a) + std::to_string(o)).c_str(), o, 10, a);
   CHECK(on(many).ok());
-  CHECK(has_issue(on(many, 10000).errors, "d901", "params.rate_hz", "the devices on bus 'b' together"));
+  CHECK(has_issue(on(many, 10000).errors, "b", "params.freq_hz", "the devices on this bus together"));
 }
 
 // Applying a config keeps components whose own config compares equal.
@@ -1581,6 +1583,30 @@ static void test_gp8403_boot() {
   Json not_cfg("[1,2]");
   CHECK(boot_outputs(not_cfg.p, chip("esp32")).empty());
   CHECK(boot_outputs(nullptr, chip("esp32")).empty());
+
+  // Outputs a new config no longer names: set to 0 V before it is stored
+  const std::string two = bus + R"(,{"id":"a","driver":"gp8403","uses":{"bus":"b"}},)"
+                                R"({"id":"c","driver":"gp8403","uses":{"bus":"b"},"params":{"output":1}})";
+  CHECK(removed_outputs(outs(two), outs(two)).empty());
+  // the same outputs under other names, with other settings: still named
+  CHECK(removed_outputs(outs(two), outs(bus + R"(,{"id":"x","driver":"gp8403","uses":{"bus":"b"},"params":{"range_v":5}},)"
+                                               R"({"id":"y","driver":"gp8403","uses":{"bus":"b"},"params":{"output":1}})"))
+            .empty());
+  // one removed
+  std::vector<BootBus> r = removed_outputs(outs(two), outs(bus + R"(,{"id":"a","driver":"gp8403","uses":{"bus":"b"}})"));
+  CHECK(r.size() == 1 && r[0].sda == 21 && r[0].outputs.size() == 1 && r[0].outputs[0].output == 1);
+  // moved to another address: the old one goes to 0 V
+  r = removed_outputs(outs(two), outs(bus + R"(,{"id":"a","driver":"gp8403","uses":{"bus":"b"},"params":{"address":89}},)"
+                                           R"({"id":"c","driver":"gp8403","uses":{"bus":"b"},"params":{"output":1}})"));
+  CHECK(r.size() == 1 && r[0].outputs.size() == 1 && r[0].outputs[0].address == 88 && r[0].outputs[0].output == 0);
+  // the bus on other pins: both, with the old pins and clock
+  r = removed_outputs(outs(two), outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":25,"scl":26}},)"
+                                      R"({"id":"a","driver":"gp8403","uses":{"bus":"b"}})"));
+  CHECK(r.size() == 1 && r[0].sda == 21 && r[0].scl == 22 && r[0].freq_hz == 400000 && r[0].outputs.size() == 2);
+  // all of them: an empty config (and config.clear stops the components first)
+  r = removed_outputs(outs(two), outs(""));
+  CHECK(r.size() == 1 && r[0].outputs.size() == 2);
+  CHECK(removed_outputs({}, outs(two)).empty());
 }
 
 static void test_pulse_counter() {
