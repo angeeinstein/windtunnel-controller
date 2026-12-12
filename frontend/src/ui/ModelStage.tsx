@@ -4,7 +4,7 @@
    gets the angle while dragging, and once more, rounded to 0.5°, with done when it is let go
    after a real move; a tap, or a cancelled touch, gives null (no change). The moment is not
    drawn: the balance measures it only roughly so far (see docs/hardware/force-balance.md). */
-import { useRef, type PointerEvent as RPointerEvent } from 'react';
+import { useEffect, useRef, type PointerEvent as RPointerEvent } from 'react';
 import type { ModelDims } from '../api/models';
 import { fmt } from '../lib/format';
 import { HAND_AOA } from '../lib/outputs';
@@ -75,6 +75,20 @@ export function ModelStage({ m, aoa, lift, drag, onTurn }: Props) {
   const on = lift !== null && drag !== null;
   const L = Math.max(-110, Math.min(125, (lift ?? 0) * N_PX));
   const D = Math.max(0, Math.min(300, (drag ?? 0) * N_PX * 10));
+
+  // A touch on the model turns it, not the page. CSS touch-action does not apply to the shapes
+  // inside an SVG in Chromium (the drawing's own pan-y would win: a vertical move scrolled the page
+  // and cancelled the turn), so a touch that starts on them is kept from scrolling here (a
+  // listener that may cancel, which React's are not). Elsewhere the drawing scrolls the page.
+  useEffect(() => {
+    const el = svg.current;
+    if (!el || !onTurn) return;
+    const keep = (e: TouchEvent) => {
+      if ((e.target as Element).closest?.('.section, .grip')) e.preventDefault();
+    };
+    el.addEventListener('touchstart', keep, { passive: false });
+    return () => el.removeEventListener('touchstart', keep);
+  }, [onTurn]);
 
   const pt = (e: RPointerEvent): [number, number] => {
     const b = svg.current!.getBoundingClientRect();
