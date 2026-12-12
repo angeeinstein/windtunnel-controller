@@ -51,6 +51,7 @@
     key: windtunnel
     fail_key: false
   register: base_old_account
+  tags: always
 
 - name: Look up the backend's account
   ansible.builtin.getent:
@@ -58,14 +59,46 @@
     key: "{{ wt_backend_account }}"
     fail_key: false
   register: base_backend_account
+  tags: always
 
+- name: Look up the old backend group
+  ansible.builtin.getent:
+    database: group
+    key: windtunnel
+    fail_key: false
+  register: base_old_group
+  tags: always
+
+- name: Look up the backend's group
+  ansible.builtin.getent:
+    database: group
+    key: "{{ wt_backend_account }}"
+    fail_key: false
+  register: base_backend_group
+  tags: always
+
+- name: Look for the backend's unit and the agent's settings
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/etc/systemd/system/windtunnel.service, /etc/windtunnel/agent.env]
+  register: base_installed
+  tags: always
+
+# Only when everything is as an earlier version left it: the old account and its group (the
+# account's own group number), and nothing called wt-backend yet. Runs with any tags (apply
+# agent too), so nothing is set to the new name before it exists.
 - name: Rename the old backend account
   when:
     - (base_old_account.ansible_facts['getent_passwd']['windtunnel'] | default(none)) is not none
     - base_old_account.ansible_facts['getent_passwd']['windtunnel'][1] | int < 1000
     - base_old_account.ansible_facts['getent_passwd']['windtunnel'][4] == '/var/lib/windtunnel'
+    - (base_old_group.ansible_facts['getent_group']['windtunnel'] | default(none)) is not none
+    - base_old_group.ansible_facts['getent_group']['windtunnel'][1]
+      == base_old_account.ansible_facts['getent_passwd']['windtunnel'][2]
     - (base_backend_account.ansible_facts['getent_passwd'][wt_backend_account] | default(none)) is none
+    - (base_backend_group.ansible_facts['getent_group'][wt_backend_account] | default(none)) is none
     - not ansible_check_mode
+  tags: always
   block:
     - name: Stop the backend (its account cannot be renamed while it runs)
       ansible.builtin.systemd_service:
@@ -86,34 +119,32 @@
         path: /etc/systemd/system/windtunnel.service
         regexp: '^(User|Group)=windtunnel$'
         replace: '\1={{ wt_backend_account }}'
-
-    - name: Start the backend again
-      ansible.builtin.systemd_service:
-        name: windtunnel
-        state: started
-        daemon_reload: true
-      failed_when: false
+      when: base_installed.results[0].stat.exists
 
     # The agent finds the backend's account and group by name: it follows at once too (its
     # jobs, this update among them, run in units of their own and go on).
-    - name: Look for the agent's settings
-      ansible.builtin.stat:
-        path: /etc/windtunnel/agent.env
-      register: base_agent_env
-
     - name: Tell the agent the backend's new name
       ansible.builtin.lineinfile:
         path: /etc/windtunnel/agent.env
         regexp: "^{{ item }}="
         line: "{{ item }}={{ wt_backend_account }}"
       loop: [WT_APP_USER, WT_AGENT_GROUP]
-      when: base_agent_env.stat.exists
+      when: base_installed.results[1].stat.exists
 
     - name: Restart the agent with it
       ansible.builtin.systemd_service:
         name: windtunnel-agent
         state: restarted
-      when: base_agent_env.stat.exists
+      when: base_installed.results[1].stat.exists
+      failed_when: false
+  always:
+    # whatever happened above, the backend is not left stopped
+    - name: Start the backend again
+      ansible.builtin.systemd_service:
+        name: windtunnel
+        state: started
+        daemon_reload: true
+      when: base_installed.results[0].stat.exists
       failed_when: false
 
 - name: Create the group of the wind tunnel services (backend; may use the agent)

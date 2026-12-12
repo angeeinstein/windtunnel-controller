@@ -22,7 +22,7 @@ safe: install, update and repair are the same step. Recorded data lives in
 | Settings for the backend | `/etc/windtunnel/config.toml` | Written by apply; change `config/local.yml` instead |
 | Secrets | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`; made once; `./windtunnel info` shows the passphrase |
 | HTTPS certificate | `/etc/windtunnel/tls/` | `cert.pem`, `key.pem`: self-signed, made once (D54); delete both and apply to make a new one |
-| Data | `/var/lib/windtunnel/` | Database and everything else the backend records. Owner `windtunnel`; nothing running as root writes in there. |
+| Data | `/var/lib/windtunnel/` | Database and everything else the backend records. Owner `wt-backend` (the backend's system account); nothing running as root writes in there. |
 | Node firmware | `/var/lib/windtunnel-firmware/<version>/` | Downloaded by apply (as root); the backend reads and serves it |
 | Agent jobs | `/var/lib/windtunnel-agent/jobs/` | Record and log of every update, repair and flash |
 
@@ -272,7 +272,7 @@ sudo systemctl start windtunnel
 
 The backend runs without root rights. For the few actions that need root it asks the
 agent (`windtunnel-agent.service`, root), through a Unix socket that only the group
-`windtunnel` can open. The agent offers a fixed list of actions and checks every
+`wt-backend` can open. The agent offers a fixed list of actions and checks every
 argument; nothing is passed through a shell.
 
 | Action | What it does |
