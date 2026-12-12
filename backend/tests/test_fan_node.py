@@ -401,3 +401,15 @@ def test_the_dashboard_and_actions_refuse_the_fans_output_in_words(tmp_path):
         r = client.put("/api/output-roles/fan", json={"key": None})
         assert r.status_code == 409
         core.control.stop("user")
+
+
+async def test_a_fan_node_in_safe_mode_cannot_drive_the_fan(tmp_path):
+    """It reports its stored setup but runs no components (Codex P2)."""
+    t = Tunnel(tmp_path)
+    fan = node_fan(t)
+    add_fan_node(t)
+    t.core.outputs.set_role("fan", KEY)
+    t.core.hub.sessions["wt-fan"].state = {"safe_mode": {"reason": "boot loop", "boots": 3}}
+    assert "safe mode" in (fan.problem() or "")
+    with pytest.raises(ValueError, match="safe mode"):
+        t.core.control.start("manual")

@@ -117,6 +117,9 @@ def _fan_not_safe(comp: dict, params: dict, row: dict, session: Any) -> str | No
         return f"Its node did not take its setup ({session.config_error}): fix it in Nodes → Configure."
     if getattr(session, "running_hash", None) != config_hash(row.get("config")):
         return "Its node does not run its stored setup yet: wait until it has taken it."
+    if (getattr(session, "state", None) or {}).get("safe_mode"):
+        # it reports its stored setup but runs no components: nothing would drive the output
+        return "Its node runs in safe mode (it restarted several times): see its card on the Nodes screen."
     cs = ((getattr(session, "state", None) or {}).get("components") or {}).get(comp.get("id"))
     if isinstance(cs, dict) and cs.get("error"):
         return f"It reports an error: {cs['error'] if isinstance(cs['error'], str) else 'see the Nodes screen'}."
