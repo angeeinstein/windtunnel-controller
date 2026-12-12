@@ -72,9 +72,8 @@ brown out. `./windtunnel info` shows whether the Pi has seen undervoltage.
    toolchain into `.venv`, asks for the Wi-Fi country (`AT`) and the time zone
    (`Europe/Vienna`), and applies everything. It asks for your password once (sudo).
    The first run takes a while (packages, the web UI build, the node firmware download).
-5. **Restart** when it says so (`sudo reboot`): the fan PWM and the RTC charging are
-   boot settings. After the restart the backend finds the fan PWM by itself (by its
-   device, not a `pwmchip` number, which can change between boots).
+5. **Restart** when it says so (`sudo reboot`), for example when the RTC charging (a boot
+   setting) changed.
 6. The touchscreen shows the UI. The access point `windtunnel` is up at `10.42.0.1`.
    `./windtunnel info` shows the Wi-Fi passphrase and the admin PIN (4 digits; change it
    in the UI under System, Change PIN).
@@ -317,7 +316,7 @@ next apply.
 | The access point is not visible | `nmcli connection show wt-ap`; `sudo nmcli connection up wt-ap`. Check the Wi-Fi country (`wt_wifi_country`) and `journalctl -u NetworkManager`. |
 | Devices on the access point have no internet | Intended (`wt_ap_share_internet: false`): the access point offers no gateway, so they keep their own (cable, mobile data). |
 | `windtunnel.local` does not open on a laptop | Use `http://10.42.0.1/` or `http://windtunnel/`. |
-| The fan does not react (hardware mode) | Restarted after the first install? `pinctrl get 12` must show `PWM0_CHAN0`; `ls -l /sys/class/pwm/`. The backend's log says which `pwmchip` it found. Check the module's output with a multimeter. |
+| The fan does not react (hardware mode) | The Tunnel screen says why it can't start (no output chosen for the fan, its node offline or not set up safely, D70). Is the fan node online, with *drives the fan* on its output? Check the 0–10 V output at the drive's BNC input with a multimeter. |
 | The clock is wrong | The RTC battery may be empty and there was no internet. Connect the uplink (chrony syncs), or set the time in the UI (System → *Time* → **Set time by hand**, offered while the clock is not synced). |
 | The node firmware is missing | Apply needs internet once to download it; `./windtunnel info` shows whether it is there. |
 | The touchscreen shows the desktop instead of the UI | `wt_kiosk` must be true; apply, then restart. `./windtunnel logs kiosk`. |

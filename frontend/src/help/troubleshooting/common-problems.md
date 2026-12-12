@@ -102,16 +102,15 @@ reads … Check the pitot tubes for a leak or a kink.*
    |---|---|
    | *… is in progress. The fan can start when it is done.* | An update, zero or tare runs. Wait. |
    | *No current airspeed reading …* | Airspeed mode needs the pitot node. Check it, or use fan power mode. |
-   | *The fan output is not ready …* | After the first installation, restart the Pi once. Otherwise see the log. |
+   | *The fan output is not ready …* | It says why: no output is chosen for the fan, the fan node is offline, or its output is not set up safely. See [The fan output and the drive](help:calibration/fan-output#fan-node). |
 
 2. **The screen says it runs, but the fan does not turn:** the drive cabinet must be on
    **external setpoint** and switched on, and the BNC cable plugged in.
 3. **Check the output voltage** (fan off, BNC unplugged from the drive, multimeter on the
    output): System → Calibration → *Fan* → **Measure output voltage**. It should follow the
    fan power: 0 V stopped, 10 V full.
-4. In a terminal: `pinctrl get 12` must show `PWM0_CHAN0`. If not, the Pi was not restarted
-   after the installation: `sudo reboot`. `./windtunnel logs` names the PWM output it
-   found.
+4. On the **Nodes** screen the fan node must be *online*, and its output must say
+   *drives the fan*. Below it, it shows the value it drives now.
 
 ## An alarm stopped the fan {#alarm}
 

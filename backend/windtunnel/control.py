@@ -7,11 +7,9 @@ import logging
 import math
 import os
 import socket
-import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any, Protocol
 
 from .channels import Channel, ChannelStore, St
@@ -42,20 +40,23 @@ def _number(value: Any) -> float:
         return math.nan
 
 class FanOutput(Protocol):
+    """Where the fan's setpoint goes: a node output (outputs.NodeFan, D70) or the simulated
+    plant (a demo)."""
+
     simulated: bool
-    ok: bool  # the output can be written (a PWM channel was found and the last write worked)
+    ok: bool  # the fan can run (its output is there and safe to use)
 
     def set(self, percent: float) -> None: ...
     def safe_off(self) -> None: ...
-    def holding(self) -> bool: ...  # a write failed after a duty other than 0: the pin may keep it
+    def problem(self) -> str | None: ...  # why it can't run, in words (None: it can)
 
 
 class SimulatedFan:
     simulated = True
     ok = True
 
-    def holding(self) -> bool:
-        return False
+    def problem(self) -> str | None:
+        return None
 
     def __init__(self, plant: Plant) -> None:
         self.plant = plant
@@ -65,99 +66,6 @@ class SimulatedFan:
 
     def safe_off(self) -> None:
         self.plant.u = 0.0
-
-
-class PwmSysfs:
-    """Hardware PWM through /sys/class/pwm (GPIO12 = PWM0 ch0 with dtoverlay=pwm,pin=12,func=4).
-
-    `chip` may be "auto": the Raspberry Pi 5 RP1 PWM is found by its device name. Until the chip and
-    its permissions are there (first boot after the overlay, udev rule), init is retried: every
-    0.5 s while the channel is being set up, every 5 s while the chip is missing. Nothing here
-    waits: it runs on the event loop, which must keep serving STOP and the control loop.
-    """
-
-    simulated = False
-    RP1_PWM = "1f00098000.pwm"
-
-    def __init__(self, chip: int | str, channel: int, frequency_hz: int,
-                 linearisation: list[tuple[float, float]] | None = None):
-        self.chip = chip
-        self.channel = channel
-        self.period_ns = int(1e9 / frequency_hz)
-        self.lin = linearisation  # [(percent_of_10V, duty_percent)]
-        self.ok = False
-        self.ch: Path | None = None
-        self._next_try = 0.0
-        self.last_duty = 0  # ns, the last duty written successfully
-        self._denied_since = 0.0  # since when writing the PWM files is refused (0: not refused)
-        self._denied_logged = False
-        self._init()
-
-    def _find_chip(self) -> Path | None:
-        if self.chip != "auto":
-            return Path(f"/sys/class/pwm/pwmchip{int(self.chip)}")
-        for p in sorted(Path("/sys/class/pwm").glob("pwmchip*")):
-            if self.RP1_PWM in str(p.resolve()):
-                return p
-        return None
-
-    @staticmethod
-    def _w(path: Path, value: str) -> None:
-        path.write_text(value)
-
-    def _init(self) -> None:
-        self._next_try = time.monotonic() + 5
-        base = self._find_chip()
-        if base is None or not base.exists():
-            log.error("Fan PWM chip not found (chip=%s); retrying every 5 s", self.chip)
-            return
-        ch = base / f"pwm{self.channel}"
-        try:
-            if not ch.exists():
-                self._w(base / "export", str(self.channel))
-                if not ch.exists():
-                    self._next_try = time.monotonic() + 0.5  # the channel appears in a moment
-                    return
-            self._w(ch / "duty_cycle", "0")
-            self._w(ch / "period", str(self.period_ns))
-            self._w(ch / "duty_cycle", "0")
-            self._w(ch / "enable", "1")
-            self.ch, self.ok, self.last_duty = ch, True, 0
-            log.info("Fan PWM on %s (%s), %d Hz", ch, base.resolve().parent.name, int(1e9 / self.period_ns))
-        except PermissionError:
-            # The udev rule fixes the permissions right after the export: try again shortly. Said
-            # once if it lasts (the rule missing or broken), so "see the log" finds something.
-            now = time.monotonic()
-            self._denied_since = self._denied_since or now
-            if now - self._denied_since > 5 and not self._denied_logged:
-                log.error("No permission to use the fan PWM %s after 5 s: is the udev rule installed? Retrying.", ch)
-                self._denied_logged = True
-            self._next_try = now + 0.5
-        except OSError as e:
-            log.error("PWM init failed (%s); retrying every 5 s", e)
-
-    def set(self, percent: float) -> None:
-        if not self.ok:
-            if time.monotonic() >= self._next_try:
-                self._init()
-            if not self.ok:
-                return
-        p = max(0.0, min(100.0, percent))
-        # 0 % is always duty 0, whatever the linearisation table says.
-        duty = 0.0 if p <= 0 else (interp(self.lin, p) if self.lin else p)
-        ns = int(self.period_ns * duty / 100.0)
-        try:
-            self._w(self.ch / "duty_cycle", str(ns))  # type: ignore[operator]
-            self.last_duty = ns
-        except OSError as e:
-            log.error("PWM write failed: %s", e)
-            self.ok = False
-
-    def safe_off(self) -> None:
-        self.set(0.0)
-
-    def holding(self) -> bool:
-        return not self.ok and self.last_duty > 0
 
 
 # ---------------------------------------------------------------- controller
@@ -481,7 +389,7 @@ class ControlService:
         self.sd = SdNotify()
         self.fan.safe_off()
         store.define(Channel("fan.output", "Fan output", "%", 1, "system", "Control", color="--fan", max_age_ms=500,
-                             description="PWM → 0–10 V → drive setpoint input"))
+                             description="The fan node's output → 0–10 V → the drive's setpoint input"))
         store.define(Channel("control.setpoint", "Airspeed setpoint", "m/s", 2, "system", "Control", color="--set",
                              max_age_ms=500, description="Ramped setpoint of the airspeed controller"))
 
@@ -511,7 +419,7 @@ class ControlService:
     def fan_info(self) -> dict:
         """The fan curve the feedforward uses (fan % → settled airspeed), when it was measured on
         the tunnel (by the controller tuning, D62; None: the model's), and the output linearisation
-        (0–10 V setpoint % → PWM duty %). `linearisation_changed`: the last change of the
+        (0–10 V setpoint % → the fan node's output %, for a PWM-to-0-10 V module). `linearisation_changed`: the last change of the
         correction, a removal included (a fan curve measured before it is out of date)."""
         lin = self.db.get_setting("pwm_linearisation") or []
         return {"curve": [[u, v] for v, u in self.cfg.ff_table], "measured": self.cfg.ff_measured,
@@ -644,10 +552,7 @@ class ControlService:
         if mode == "airspeed" and (self.store.stats(self.airspeed_key(), 2.0).mean or 0.0) * (self._to_ms() or 1.0) < REVERSED_MS:
             raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
         if not self.fan.ok:
-            self.fan.set(0.0)  # try to set the output up again now
-            if not self.fan.ok:
-                raise ValueError("The fan output is not ready: the PWM channel was not found or cannot be written. "
-                                 "After the first install, restart the Pi once; otherwise see the log.")
+            raise ValueError(f"The fan output is not ready. {self.fan.problem()}")
         self.reversed_for = 0.0
         for fn in self.on_start:
             fn()
@@ -736,6 +641,7 @@ class ControlService:
             "steady_for": round(self.ctl.steady_for, 1), "alarm": self.alarm, "max_airspeed": self.cfg.max_airspeed,
             "ramp": self.cfg.ramp, "sequence": self.sequence_owner, "started_at": self.started_at,
             "preferred_mode": self.db.get_setting("preferred_mode", "airspeed"), "hold": self.hold,
+            "fan_problem": self.fan.problem(),  # why the fan can't start (its node output, D70); None: it can
         }
 
     def tick(self, dt: float) -> None:
@@ -792,13 +698,10 @@ class ControlService:
             self.output_held_for += dt
         self.fan.set(self.output)
         if not self.fan.ok and self.mode != "stopped":
-            self.raise_alarm("fan_output", "The fan output could not be written: the fan was stopped. See the log.")
+            # The node's failsafe has the output at 0 % within a second; it must not come back
+            # by itself when the node is there again.
+            self.raise_alarm("fan_output", f"The fan was stopped: {self.fan.problem()}")
             self.stop("fan_output")
-        if self.fan.holding():
-            # The PWM pin may keep the last duty, and it cannot be written: only the service's
-            # stop hook (pwm-off) can switch it off. Exit, so systemd runs it and restarts us.
-            log.critical("fan PWM cannot be written and may still be on: exiting so pwm-off switches it off")
-            os._exit(70)
 
     def _check_plausible(self, dt: float) -> None:
         """Two mild checks, so they do not get in the way:

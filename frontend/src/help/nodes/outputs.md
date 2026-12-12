@@ -18,6 +18,8 @@ component's name, with its control:
 | RGB LEDs (`rgb_led`) | A colour swatch and a brightness slider. | 0–100 %, any colour |
 | Servo (`servo_pwm`) | A button with the angle: tap it and type the angle. | *min deg* … *max deg* |
 | Motor (a servo used as ESC) | A slider, a button to type the throttle, and **Stop**. | 0 % … its highest throttle |
+| The output that drives the fan (*drives the fan*) | No control: only the value it drives. The fan is run from the Tunnel screen. See [The fan output and the drive](help:calibration/fan-output#fan-node). | 0–100 % |
+| 0–10 V converter (`gp8403`) | A slider, with the value in % of its range (100 % = 10 V). | 0–100 % |
 
 Beside a servo's angle, *now …* shows the angle the node reports it is sending (it lags while
 the servo turns at its rate limit); a motor shows it when it differs from what was set.

@@ -16,11 +16,6 @@ NoNewPrivileges=yes
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/var/lib/windtunnel
 ExecStart=/opt/windtunnel/venv/bin/windtunnel-backend serve --config /etc/windtunnel/config.toml
-{% if wt_mode == 'hardware' %}
-# A sysfs PWM keeps running when the process dies: fan to 0 after every stop. "+": as
-# root, so it works even if the PWM's permissions are wrong.
-ExecStopPost=+/opt/windtunnel/bin/pwm-off
-{% endif %}
 Restart=always
 RestartSec=2
 # Long enough for the copy of the database an update makes before it changes the layout (it

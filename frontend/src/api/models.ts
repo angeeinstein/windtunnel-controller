@@ -84,6 +84,9 @@ export interface ControlState {
   started_at: number | null;
   /** Set while still-air readings are taken (zero, tare): the fan cannot start. */
   hold: string | null;
+  /** Why the fan can't start: no output chosen for it, its node offline or not set up safely
+      (D70), in plain words; null: it can. */
+  fan_problem: string | null;
 }
 
 /** The controller's structure (D62): a PI, or a PI with a Smith predictor (a model of the tunnel
@@ -145,6 +148,9 @@ export interface OutputInfo {
   failsafe_ok?: boolean | null;
   /** why a motor can't run (its failsafe, its rate limit, its node offline or not running its setup), in plain words */
   failsafe_note?: string | null;
+  /** an output that can drive the fan (pwm_out, gp8403, D70): why it can't now (its failsafe, its
+      value after start, its fade, its node), or null when it can; undefined for other outputs */
+  fan_note?: string | null;
   /** how fast the node lets it move by itself, per s (a servo's rate limit; a motor's in %/s), or null */
   rate?: number | null;
 }
@@ -1068,7 +1074,7 @@ export interface FanInfo {
   curve: [number, number][];
   /** µs when the curve was measured on the tunnel; null: the model's curve */
   measured: number | null;
-  /** [% of 10 V, PWM duty %]; empty: duty = fan power */
+  /** [% of 10 V, the fan node's output %]; empty: output = fan power */
   linearisation: [number, number][];
   linearisation_measured: number | null;
   /** Last change of the correction, a removal included (µs). */

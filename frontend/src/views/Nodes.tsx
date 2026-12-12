@@ -27,6 +27,10 @@ import {
   motorFailsafeProblem,
   motorMapping,
   openAddComponent,
+  FAN_DRIVERS,
+  FAN_FAILSAFE_MS,
+  FanChoice,
+  fanSetupProblem,
 } from './NodeParts';
 import { HelpButton } from '../ui/HelpButton';
 
@@ -593,9 +597,18 @@ function NodeOutputs({ n }: { n: NodeSummary }) {
           <span>
             <b className="mono">{o.component}</b>
             {roles.aoa === o.key ? <span className="pill">moves the AoA</span> : null}
+            {roles.fan === o.key ? <span className="pill">drives the fan</span> : null}
             {o.dashboard ? <span className="faint"> · on the Tunnel screen</span> : null}
           </span>
-          <OutputControl o={o} />
+          {roles.fan === o.key && 'fan_note' in o ? (
+            // run from the Tunnel screen: here only what it drives, and why the fan can't run on it
+            <span>
+              <span className="num">{fmt(o.reported ?? o.value ?? 0, 0)} %</span>
+              {o.fan_note ? <span className="hint" style={{ color: 'var(--warn)', display: 'block' }}>{o.fan_note}</span> : null}
+            </span>
+          ) : (
+            <OutputControl o={o} />
+          )}
         </div>
       ))}
     </div>
@@ -657,6 +670,18 @@ function ConfigDialog({
     const k = servoKey(c);
     return !!k && motorOf(k).on;
   };
+  // The output that drives the fan (D70), kept on the server: chosen here (undefined: unchanged).
+  const [fanChoice, setFanChoice] = useState<string | null | undefined>(undefined);
+  const fanKey = fanChoice !== undefined ? fanChoice : (roles.fan ?? null);
+  const fanChanged = fanChoice !== undefined && fanChoice !== (roles.fan ?? null);
+  /** The output of a component that can drive the fan (a PWM output or a 0–10 V DAC), or null. */
+  const fanOutKey = (c: EditComp) => {
+    if (!FAN_DRIVERS.includes(c.driver)) return null;
+    const ch = cat(c.driver)?.channels.find((x) => x.dir === 'out');
+    return ch ? outKey(c, ch.name) : null;
+  };
+  const isFan = (c: EditComp) => !!fanKey && fanOutKey(c) === fanKey;
+  const fanElsewhere = roles.fan && !comps.some((c) => fanOutKey(c) === roles.fan) ? outputs?.find((o) => o.key === roles.fan) : undefined;
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   // A component just added: shown and marked, as it lands at the end of the list.
@@ -707,6 +732,7 @@ function ConfigDialog({
           path: { device_id: n.device_id },
           body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } },
         });
+        if (fanChanged) await api.put('/api/output-roles/{role}', { path: { role: 'fan' }, body: { key: fanKey } });
         for (const [key, on] of dashChanged) await api.put('/api/outputs/{key}/dashboard', { path: { key }, body: { on } });
         for (const [key, m] of motorChanged.filter((x) => !first.includes(x)))
           await api.put('/api/outputs/{key}/motor', { path: { key }, body: { on: m.on, max: m.max } });
@@ -779,9 +805,12 @@ function ConfigDialog({
       const k = servoKey(c);
       const m = k ? motorOf(k) : null;
       if (m?.on && !(m.max >= 1 && m.max <= 100)) problems.set(`${i}.motor`, 'The highest throttle must be between 1 and 100 %.');
+      const fanBad = isFan(c) ? fanSetupProblem(c, cat(c.driver)) : null;
+      if (fanBad) problems.set(`${i}.fan`, fanBad);
     });
   const dismiss = useDismiss(close);
-  const changed = name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || dashChanged.length > 0 || motorChanged.length > 0;
+  const changed =
+    name.trim() !== n.name || JSON.stringify(comps) !== JSON.stringify(initial) || dashChanged.length > 0 || motorChanged.length > 0 || fanChanged;
   const unsaved = `Discard your changes to ${n.name}? They have not been sent to the node.`;
   return (
     <Modal
@@ -951,7 +980,7 @@ function ConfigDialog({
                     )}
                     {(desc?.channels ?? [])
                       // RGB LEDs are one light on the screens: one choice for its three outputs
-                      .filter((ch) => ch.dir === 'out' && (c.driver !== 'rgb_led' || ch.name === LIGHT_PARTS[0]))
+                      .filter((ch) => ch.dir === 'out' && (c.driver !== 'rgb_led' || ch.name === LIGHT_PARTS[0]) && !isFan(c))
                       .map((ch) => {
                         const keys = c.driver === 'rgb_led' ? LIGHT_PARTS.map((x) => outKey(c, x)) : [outKey(c, ch.name)];
                         const several = c.driver !== 'rgb_led' && !!desc && desc.channels.filter((x) => x.dir === 'out').length > 1;
@@ -977,6 +1006,26 @@ function ConfigDialog({
                           </label>
                         );
                       })}
+                    {fanOutKey(c) ? (
+                      <FanChoice
+                        on={isFan(c)}
+                        other={isFan(c) ? undefined : fanElsewhere ?? (fanKey && fanKey !== fanOutKey(c) ? null : undefined)}
+                        problem={problems.get(`${i}.fan`)}
+                        onChange={(on) => {
+                          const key = fanOutKey(c)!;
+                          setFanChoice(on ? key : null);
+                          if (on) {
+                            // the fan starts at 0 %, follows at once and goes to 0 % within 1 s without commands
+                            upd(i, (x) => ({
+                              ...x,
+                              params: { ...x.params, initial: 0, max_rate_pct_s: 0 },
+                              failsafe: { timeout_ms: Math.min(failsafeOf(x).timeout_ms, FAN_FAILSAFE_MS), action: 'value', value: 0 },
+                            }));
+                            setDash((d) => ({ ...d, [key]: false }));
+                          }
+                        }}
+                      />
+                    ) : null}
                     {servoKey(c) ? (
                       <MotorEdit
                         id={c.id}

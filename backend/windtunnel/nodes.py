@@ -73,6 +73,17 @@ TEMPLATES: dict[str, dict[str, Any]] = {
              "failsafe": {"timeout_ms": 1000, "action": "hold"}},
         ]},
     },
+    # The fan's setpoint (D70): a node at the drive cabinet whose output goes to its 0–10 V input,
+    # set up as the fan needs it (starts at 0 %, no fade, 0 % within half a second without
+    # commands). "Drives the fan" is then ticked in Configure.
+    "fan_pwm": {
+        "title": "Fan node (PWM → 0–10 V module)", "alias": "fan", "chips": ["esp32"],
+        "config": {"schema": 1, "batch_ms": 100, "components": [
+            {"id": "drive", "driver": "pwm_out", "pins": {"pin": 25},
+             "params": {"freq_hz": 2000, "invert": False, "initial": 0, "max_rate_pct_s": 0},
+             "failsafe": {"timeout_ms": 500, "action": "value", "value": 0}},
+        ]},
+    },
     "empty": {"title": "Empty (configure later)", "alias": "node", "config": {"schema": 1, "batch_ms": 100, "components": []}},
 }
 

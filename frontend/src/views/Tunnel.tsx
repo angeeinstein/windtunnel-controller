@@ -255,8 +255,8 @@ function FanControl() {
         <div className="runrow">
           <button
             className="btn go lg"
-            disabled={running || !!control.hold || !online}
-            title={control.hold ? `${control.hold}…` : undefined}
+            disabled={running || !!control.hold || !!control.fan_problem || !online}
+            title={control.hold ? `${control.hold}…` : (control.fan_problem ?? undefined)}
             onClick={() => {
               const stopsBefore = stopsSoFar();
               void flushSave()
@@ -292,6 +292,8 @@ function FanControl() {
         <div className="muted" style={{ fontSize: 14 }}>
           {control.hold
             ? `${control.hold}: the fan can start when it is done.`
+            : control.fan_problem && !running
+            ? <span style={{ color: 'var(--warn)' }}>The fan can't start. {control.fan_problem}</span>
             : air
             ? `The setpoint is ramped at ${fmt(vconv(control.ramp), 1)} ${vunit()}/s. So far the tunnel has not gone faster than about ${fmt(vconv(20), 0)} ${vunit()}: above ~85 % fan power the speed stopped increasing (0–10 V module or drive current limit, still to be checked).`
             : 'Fan power drives the cabinet input directly, without the airspeed controller. Use it to explore the fan; for measurements prefer airspeed control.'}

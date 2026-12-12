@@ -26,7 +26,6 @@ docs/               Documentation and specs
 | `~<admin>/windtunnel-controller` | The git checkout, owned by the admin user. This is the source of truth. |
 | `/opt/windtunnel/app/` | Deployed copy of `backend/` and `frontend/dist/`, made by the `app` role from the checkout |
 | `/opt/windtunnel/venv/` | Backend virtualenv (`uv sync --frozen` into it) |
-| `/opt/windtunnel/bin/pwm-off` | Script that sets the fan PWM to 0. Used by `ExecStopPost`. |
 | `/etc/windtunnel/config.toml` | Backend configuration (below), written by Ansible |
 | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`. Mode 0640, group `wt-backend`. |
 | `/etc/windtunnel/tls/` | `cert.pem` (0644), `key.pem` (0640, group `wt-backend`): the self-signed HTTPS certificate for `<hostname>.local`, `10.42.0.1` and the machine's address at the install, made once (D54). |
@@ -36,7 +35,7 @@ docs/               Documentation and specs
 | `/run/windtunnel-agent/agent.sock` | Agent socket, group `wt-backend`, mode 0660 |
 
 The **system user** `wt-backend` (no login; D68) runs the backend. Its groups are
-`gpio`, `dialout`, `plugdev` where they exist.
+`dialout` and `plugdev` where they exist (USB serial ports, for flashing nodes).
 
 ## Backend
 
@@ -45,7 +44,6 @@ The **system user** `wt-backend` (no login; D68) runs the backend. Its groups ar
 * Simulated nodes standalone: `python -m windtunnel.sim.nodes --server ws://host/api/nodes/ws --token <token>`.
 * systemd unit `windtunnel.service`:
   * `Type=notify`, `WatchdogSec=5`, `User=wt-backend` (D68), `AmbientCapabilities=CAP_NET_BIND_SERVICE`;
-  * `ExecStopPost=/opt/windtunnel/bin/pwm-off` (hardware only);
   * `Restart=always`.
 
 ### `/etc/windtunnel/config.toml`
@@ -61,11 +59,6 @@ firmware_version = "1.0.0"   # written by apply from firmware/VERSION: OTA and f
 secrets_dir = "/etc/windtunnel/secrets"
 agent_socket = "/run/windtunnel-agent/agent.sock"   # empty = everything simulated (tests, development)
 agent_simulate = ["usb", "ap", "uplink", "time", "system", "serial"]   # a demo: groups simulated; [] on the tunnel
-
-[fan]
-pwm_chip = 0          # /sys/class/pwm/pwmchip<N>
-pwm_channel = 0       # GPIO12 = PWM0 channel 0 with dtoverlay=pwm,pin=12,func=4
-frequency_hz = 2000
 
 [sim]
 nodes = ["pitot", "balance", "balance6"]  # simulated nodes started in demo/dev mode
