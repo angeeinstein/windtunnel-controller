@@ -20,8 +20,9 @@ which addresses to open, and how to change the network.
 The page works there exactly as on the touchscreen: you can run the tunnel, and STOP works
 from there too.
 
-* The access point gives **no internet**. A phone may warn *No internet* and switch back to
-  mobile data: tell it to stay connected.
+* The access point gives **no internet**, and it says so: a laptop that is also on a network
+  cable keeps its internet over the cable, and a phone keeps its mobile data. So you can stay
+  on both at once. A phone may still warn *No internet*: tell it to stay connected.
 * If a name ending in `.local` does not open (some phones and company laptops), use the
   address `10.42.0.1`.
 

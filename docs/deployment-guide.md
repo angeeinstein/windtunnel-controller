@@ -315,7 +315,7 @@ next apply.
 | `./windtunnel update` says "local changes" | Someone edited files in the checkout. `git status` shows them; `git stash` (or `git checkout -- <file>`) and update again. |
 | Wrong version after an experiment | `./windtunnel rollback`, or `./windtunnel update` for the newest. |
 | The access point is not visible | `nmcli connection show wt-ap`; `sudo nmcli connection up wt-ap`. Check the Wi-Fi country (`wt_wifi_country`) and `journalctl -u NetworkManager`. |
-| Devices on the access point have no internet | Intended (`wt_ap_share_internet: false`). |
+| Devices on the access point have no internet | Intended (`wt_ap_share_internet: false`): the access point offers no gateway, so they keep their own (cable, mobile data). |
 | `windtunnel.local` does not open on a laptop | Use `http://10.42.0.1/` or `http://windtunnel/`. |
 | The fan does not react (hardware mode) | Restarted after the first install? `pinctrl get 12` must show `PWM0_CHAN0`; `ls -l /sys/class/pwm/`. The backend's log says which `pwmchip` it found. Check the module's output with a multimeter. |
 | The clock is wrong | The RTC battery may be empty and there was no internet. Connect the uplink (chrony syncs), or set the time in the UI (System → *Time* → **Set time by hand**, offered while the clock is not synced). |

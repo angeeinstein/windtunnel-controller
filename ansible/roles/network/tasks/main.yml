@@ -171,8 +171,26 @@
       changed_when: true
       notify: Restart the access point
 
+    # WPS only gets in the way: Windows then asks for an 8-digit "PIN from the router's
+    # label" instead of the passphrase.
+    - name: Read whether the access point offers WPS
+      ansible.builtin.command: nmcli -g 802-11-wireless-security.wps-method connection show wt-ap
+      register: network_wps
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Switch WPS off on the access point
+      ansible.builtin.command:
+        argv: [nmcli, connection, modify, wt-ap, 802-11-wireless-security.wps-method, disabled]
+      when: network_wps.rc == 0 and 'disabled' not in network_wps.stdout
+      changed_when: true
+      notify: Restart the access point
+
     # Devices on the access point find the Pi as "windtunnel" too (not only by mDNS), and
-    # nodes are told where the time server is.
+    # nodes are told where the time server is. Without wt_ap_share_internet the Pi is not
+    # offered as a gateway: a laptop on a cable as well keeps its internet there, and a phone
+    # keeps mobile data. The nodes need none (the server is on the same network).
     - name: Answer the Pi's names on the access point, and point to its time server
       ansible.builtin.copy:
         dest: /etc/NetworkManager/dnsmasq-shared.d/windtunnel.conf
@@ -181,6 +199,10 @@
           address=/{{ wt_hostname }}/{{ wt_ap_address | regex_replace('/.*$', '') }}
           address=/{{ wt_hostname }}.local/{{ wt_ap_address | regex_replace('/.*$', '') }}
           dhcp-option=option:ntp-server,{{ wt_ap_address | regex_replace('/.*$', '') }}
+          {% if not wt_ap_share_internet | bool %}
+          # No gateway: the access point leads nowhere else (wt_ap_share_internet: false).
+          dhcp-option=option:router
+          {% endif %}
         mode: "0644"
       notify: Restart the access point
 

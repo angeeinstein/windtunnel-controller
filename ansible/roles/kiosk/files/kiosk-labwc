@@ -44,7 +44,7 @@ def clear_power_key(root, ns):
     binds = [b for b in keyboard.findall(q("keybind")) if "poweroff" in (b.get("key") or "").replace("_", "").lower()]
     changed = False
     if not binds:
-        binds = [ET.SubElement(keyboard, q("keybind"), {"key": POWER_KEY})]
+        binds = [ET.SubElement(keyboard, q("keybind"), {"key": POWER_KEY, "onRelease": "yes"})]
         changed = True
     for b in binds:
         actions = list(b)
