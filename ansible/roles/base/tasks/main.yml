@@ -42,7 +42,8 @@
 # user. Such a system account (uid below 1000, home /var/lib/windtunnel) is the old backend's
 # and is renamed in place, with its group: the numbers stay, so every file it owns, the
 # agent's socket and the secrets stay its own, and nothing is copied or changed hands. The
-# backend's unit follows at once, so it runs again even when a later step of this apply fails.
+# backend's unit and the agent's settings follow at once, so both run again even when a later
+# step of this apply fails.
 # A login user called windtunnel is never touched.
 - name: Look up an old backend account
   ansible.builtin.getent:
@@ -91,6 +92,28 @@
         name: windtunnel
         state: started
         daemon_reload: true
+      failed_when: false
+
+    # The agent finds the backend's account and group by name: it follows at once too (its
+    # jobs, this update among them, run in units of their own and go on).
+    - name: Look for the agent's settings
+      ansible.builtin.stat:
+        path: /etc/windtunnel/agent.env
+      register: base_agent_env
+
+    - name: Tell the agent the backend's new name
+      ansible.builtin.lineinfile:
+        path: /etc/windtunnel/agent.env
+        regexp: "^{{ item }}="
+        line: "{{ item }}={{ wt_backend_account }}"
+      loop: [WT_APP_USER, WT_AGENT_GROUP]
+      when: base_agent_env.stat.exists
+
+    - name: Restart the agent with it
+      ansible.builtin.systemd_service:
+        name: windtunnel-agent
+        state: restarted
+      when: base_agent_env.stat.exists
       failed_when: false
 
 - name: Create the group of the wind tunnel services (backend; may use the agent)
