@@ -107,6 +107,11 @@ more under its settings:
 * **Show on the Tunnel screen**: its control (a switch, a slider, the light, a servo's angle,
   a motor's throttle) also appears beside the value cards on the Tunnel screen.
 * A servo has **Use as motor (ESC)**: see [Outputs on a node](help:nodes/outputs#motor).
+* A PWM output or a 0–10 V converter (GP8403) has **Drives the fan**: tick it on the output
+  wired to the drive cabinet's setpoint input. It also sets *initial* and *max rate pct s* to 0
+  and the failsafe to 0 % within half a second, which the fan needs; the output then has no
+  slider, and only one output drives the fan. It can't be changed while the fan runs. See
+  [The fan output and the drive](help:calibration/fan-output#fan-node).
 * **If no command arrives**: what the output does on its own when the node hears nothing from
   the Pi, for example when the Wi-Fi drops. The Pi repeats every value twice a second, so this
   happens only when it is really gone.
@@ -196,4 +201,5 @@ components. The card shows *safe mode* and why, for example *Safe mode: 3 crashe
 | A component shows *no … answers at 0x..* | Check its wiring, its address and its **bus**. **Scan** on the bus's row lists the addresses that answer. |
 | A sensor stays flat or shows a timeout | Check the pins against the wiring. HX711 boards go on 3.3 V. See [Sensors and outputs](help:nodes/drivers). |
 | *safe mode* | See [Safe mode](#safe-mode). |
+| *Stop the fan first: this node drives the fan.* (on **Send to node**, **Restart** or **Remove node**) | The fan node is not changed while the fan runs. Stop the fan on the Tunnel screen first. |
 | A template's pins do not fit the board | The built-in templates are for the ESP32-WROOM-32. On other boards choose the pins again. |

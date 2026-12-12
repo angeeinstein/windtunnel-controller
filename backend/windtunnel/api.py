@@ -1325,6 +1325,7 @@ class ActionBody(Body):
 
 @router.post("/nodes/{device_id}/action")
 async def node_action(device_id: str, body: ActionBody, c: Core = Depends(core)) -> dict:
+    _not_the_running_fan(c, device_id)  # e.g. a bus scan would hold up the fan converter's writes
     return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=45))
 
 
@@ -1498,7 +1499,10 @@ class DashboardBody(Body):
 
 @router.put("/outputs/{key}/dashboard", dependencies=ADMIN)
 def set_output_dashboard(key: str, body: DashboardBody, c: Core = Depends(core)) -> dict:
-    c.outputs.set_dashboard(key, body.on)
+    try:
+        c.outputs.set_dashboard(key, body.on)
+    except OutputError as e:  # the fan's output has no control there (D70)
+        raise fail(400, e.code, e.message) from e
     return {"key": key, "dashboard": body.on}
 
 
@@ -1530,7 +1534,7 @@ def set_output_role(role: str, body: RoleBody, c: Core = Depends(core)) -> dict:
     try:
         c.outputs.set_role(role, body.key)
     except OutputError as e:
-        raise fail(400, e.code, e.message) from e
+        raise fail(409 if e.code == "busy" else 400, e.code, e.message) from e
     chosen = c.outputs.role("aoa") if role == "aoa" else None
     if chosen and chosen["value"] is not None:  # the model is where the servo was sent: not moved now
         c.aoa_follows(chosen["value"])

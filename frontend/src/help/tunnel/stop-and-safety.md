@@ -81,7 +81,12 @@ full; see [The fan output and the drive](help:calibration/fan-output#fan-node)).
   the Wi-Fi is gone, the Pi is off, or the software stopped, crashed or hangs;
 * the software then stops the fan with an alarm, and it never starts again by itself, also
   not when the node is back;
-* after a restart of the software or of the node, the output starts at 0 V.
+* after a restart of the software or of the node, the output starts at 0 V;
+* after a stop, the fan node must report its output at 0 % within 2 s, or an alarm says so.
+
+One case is left: if the fan node itself hangs without restarting, its output can stay until
+its watchdog restarts it (up to 10 s), although the Pi has stopped the fan on its side. This
+is what the cabinet's **NOT-AUS** is for.
 
 To check it on the tunnel (part of the first install): with the BNC cable unplugged from
 the drive and a multimeter on the output, set some fan power, then run

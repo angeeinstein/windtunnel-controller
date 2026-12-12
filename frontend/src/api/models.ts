@@ -149,7 +149,7 @@ export interface OutputInfo {
   /** why a motor can't run (its failsafe, its rate limit, its node offline or not running its setup), in plain words */
   failsafe_note?: string | null;
   /** an output that can drive the fan (pwm_out, gp8403, D70): why it can't now (its failsafe, its
-      value after start, its fade, its node), or null when it can; undefined for other outputs */
+      value after start, its fade, its node), or null when it can (and for any other output) */
   fan_note?: string | null;
   /** how fast the node lets it move by itself, per s (a servo's rate limit; a motor's in %/s), or null */
   rate?: number | null;

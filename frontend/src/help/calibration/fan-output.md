@@ -88,7 +88,9 @@ You need a multimeter (DC volts) and the admin PIN.
 The Fan panel then says *corrected (measured …): x % fan power gives x % of 10 V*. Closing the
 dialog stops the fan if the dialog started it.
 
-To go back to no correction, open the dialog again and tap **Remove correction**.
+To go back to no correction, open the dialog again and tap **Remove correction**. Remove it,
+or measure again, when the converter changes (for example from a PWM module to a GP8403): a
+correction measured for one does not fit the other.
 
 ## What the numbers tell you {#reading}
 
@@ -119,5 +121,6 @@ report made before the correction can no longer be applied.
 | The fan buttons are grey | A sequence is running. Wait until it ends. |
 | *Stop the fan first* | The correction changes the output at once, so it is saved only with the fan stopped. **Save correction** does this itself. |
 | The fan does not turn although the output rises | The drive is not on external setpoint, is off, or the BNC is unplugged. |
-| *The fan output is not ready …* on the Tunnel screen | It says why: no output chosen (tick **Drives the fan**), the fan node offline, or its output not set up as the fan needs (Configure shows what to change). |
+| *The fan can't start. …* under **Start** on the Tunnel screen | It says why: no output chosen (tick **Drives the fan**), the fan node offline, or its output not set up as the fan needs (Configure shows what to change). |
+| *The fan's node did not report its output at 0 % after the stop …* | The converter may still give a voltage (a GP8403 whose I²C wiring came loose). Switch the drive off at the cabinet, then check the fan node's wiring and its card on the Nodes screen. |
 | The fan stopped: *The fan's node set it to 0 % by itself …* | Commands reached the fan node late: a weak Wi-Fi link at the cabinet. Move the node or its antenna closer to the Pi. |

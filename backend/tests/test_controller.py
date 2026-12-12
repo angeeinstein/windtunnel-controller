@@ -180,6 +180,12 @@ def test_fan_output_not_ready_or_failing(tmp_path):
         def problem(self) -> str | None:
             return None if self.ok else "Its node is offline."
 
+        def reset(self) -> None:
+            pass
+
+        def start_problem(self) -> str | None:
+            return self.problem()
+
     core = _core(tmp_path)
     c = core.control
     c.fan = fan = BrokenFan()

@@ -113,6 +113,8 @@ class Core:
         fan = SimulatedFan(self.plant) if self.plant else NodeFan(self.outputs, self.db.get_setting("pwm_linearisation"))
         self.control = ControlService(self.store, self.db, fan, self.ui.event,
                                       airspeed_key=lambda: self.deriver.roles["airspeed"] or "airspeed")
+        if isinstance(fan, NodeFan):  # the node did not report 0 % after a stop (a DAC's bus stuck)
+            fan.on_stuck = lambda msg: self.control.raise_alarm("fan_output", msg)
         self.deriver.holding_airspeed = lambda: self.control.mode == "airspeed"
         self.deriver.warn = self.control.warn
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).

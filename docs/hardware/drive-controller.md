@@ -75,5 +75,5 @@ Set the **setpoint to 0** first (potentiometer to zero, or **0 V on the BNC inpu
   * The status lamps (drive on, zero speed, current limit, fault) could be read through optocouplers.
 
   Both require work inside a 380 V cabinet, so they should only be done by a qualified electrician.
-* **Galvanic isolation.** The BNC reference is the cabinet's control electronics ground. The current PWM→0‑10 V module is optically isolated, which protects the Pi from ground loops and thyristor noise. **Keep isolation** in any replacement (e.g. an isolated DAC or the existing opto module).
+* **Galvanic isolation.** The BNC reference is the cabinet's control electronics ground. The fan node at the cabinet (D70) keeps the Pi isolated: it runs on its own supply and is linked to the Pi only by Wi-Fi, so neither a PWM→0‑10 V module nor a GP8403 converter connects the Pi to that ground. Do not power the fan node from the Pi or from anything grounded to it.
 * The **input impedance** of the BNC setpoint input is not documented. Measure it, or check that the module's output can drive it.

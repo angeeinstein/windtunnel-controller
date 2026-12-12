@@ -142,7 +142,11 @@ async def test_the_nodes_failsafe_stops_the_fan(tmp_path):
         fn("wt-fan", "drive")
     c.tick(0.05)
     assert c.mode == "stopped" and "set it to 0 % by itself" in c.alarm["message"]
-    assert fan.problem() is None  # stopped: it may start again when asked
+    c.tick(0.05)  # an output of 0 does not end the trip: only a start does
+    assert fan.problem() is not None
+    assert c.state_dict()["fan_problem"] is None  # the screens still offer Start
+    c.start("manual")  # started again by hand: checked afresh
+    assert c.mode == "manual" and fan.problem() is None
     for fn in t.core.hub.on_failsafe:  # the lamp's failsafe is not the fan's
         fn("wt-fan", "lamp")
     assert fan.problem() is None
@@ -225,7 +229,7 @@ async def test_a_quick_reconnect_of_the_fan_node_stops_the_fan_and_sends_it_noth
     t = Tunnel(tmp_path)
     c = t.core.control
     o = t.core.outputs
-    fan = node_fan(t)
+    node_fan(t)
     sent = add_fan_node(t)
     o.set_role("fan", KEY)
     c.manual = 50.0
@@ -241,7 +245,8 @@ async def test_a_quick_reconnect_of_the_fan_node_stops_the_fan_and_sends_it_noth
     await settle()
     assert c.mode == "stopped" and "connected again" in c.alarm["message"]
     assert all(m["v"]["drive.duty"] == 0.0 for m in sent[n:])
-    assert fan.problem() is None  # stopped: it may be started again
+    c.start("manual")  # only by hand
+    assert c.mode == "manual"
 
 
 async def test_a_role_change_is_seen_at_once_despite_the_check_cache(tmp_path):
@@ -258,3 +263,141 @@ async def test_a_role_change_is_seen_at_once_despite_the_check_cache(tmp_path):
         c.start("manual")
     o.set_role("fan", "fannode.lamp.duty")  # not set up for the fan: refused at once too
     assert "failsafe" in (fan.problem() or "")
+
+
+async def test_the_fan_role_goes_when_its_component_becomes_another_kind_of_output(tmp_path):
+    """A DAC's "level" given to an LED strip under the same name must not drive the fan."""
+    t = Tunnel(tmp_path)
+    fan = node_fan(t)
+    o = t.core.outputs
+    comps = [{"id": "i2c0", "driver": "i2c_bus", "pins": {"sda": 21, "scl": 22}},
+             {"id": "drive", "driver": "gp8403", "pins": {}, "uses": {"bus": "i2c0"},
+              "params": {"initial": 0, "max_rate_pct_s": 0}, "failsafe": FAILSAFE_0}]
+    cfg = {"schema": 1, "batch_ms": 100, "components": comps}
+    t.core.db.execute("INSERT INTO nodes(device_id,name,alias,template,config,config_hash,catalog_hash) VALUES(?,?,?,?,?,?,?)",
+                      ("wt-dac", "DAC node", "dacnode", "", json.dumps(cfg), config_hash(cfg), "h-sim"))
+    o.set_role("fan", "dacnode.drive.level")
+    cfg2 = {"schema": 1, "batch_ms": 100, "components": [{"id": "drive", "driver": "rgb_led", "pins": {"data": 27},
+                                                          "failsafe": FAILSAFE_0}]}
+    t.core.db.execute("UPDATE nodes SET config=?, config_hash=? WHERE device_id='wt-dac'", (json.dumps(cfg2), config_hash(cfg2)))
+    assert "no longer a PWM output" in (fan.problem() or "")  # even before the prune
+    o.prune()
+    assert "fan" not in o.roles and "No output is chosen" in (fan.problem() or "")
+
+
+async def test_sequences_do_not_see_the_fans_output_by_its_own_name(tmp_path):
+    from windtunnel.sequence_lang import build_context
+
+    t = Tunnel(tmp_path)
+    add_fan_node(t)
+    o = t.core.outputs
+    o.set_role("fan", KEY)
+    ctx = build_context(o.entries(), o.roles, [], 30.0, 2.0)
+    assert not ctx.resolve("drive") and not ctx.resolve(KEY)
+    assert ctx.resolve("lamp")  # the node's other output stays
+
+
+async def test_an_inverted_output_or_one_reporting_an_error_cannot_drive_the_fan(tmp_path):
+    t = Tunnel(tmp_path)
+    fan = node_fan(t)
+    add_fan_node(t, params={"invert": True})
+    t.core.outputs.set_role("fan", KEY)
+    assert "Untick invert" in (fan.problem() or "")
+    t2 = Tunnel(tmp_path / "b")
+    fan2 = node_fan(t2)
+    add_fan_node(t2)
+    t2.core.outputs.set_role("fan", KEY)
+    t2.core.hub.sessions["wt-fan"].state = {"components": {"drive": {"error": "no GP8403 answers at 0x58"}}}
+    assert "no GP8403 answers" in (fan2.problem() or "")
+
+
+async def test_stop_zeroes_the_fan_even_when_its_check_breaks(tmp_path):
+    t = Tunnel(tmp_path)
+    c = t.core.control
+    o = t.core.outputs
+    node_fan(t)
+    add_fan_node(t)
+    o.set_role("fan", KEY)
+    c.manual = 50.0
+    c.start("manual")
+    c.tick(0.5)
+    assert o.values[KEY] > 0
+
+    def broken():
+        raise RuntimeError("database is locked")
+
+    o.entries = broken  # type: ignore[method-assign]
+    c.fan.set(float("nan"))  # never full power, never an exception
+    c.tick(0.05)  # the check fails: a problem, the fan stops
+    assert c.mode == "stopped" and o.values[KEY] == 0.0 and "could not be checked" in c.alarm["message"]
+    c.stop("user")  # and STOP still works
+    assert o.values[KEY] == 0.0
+
+
+async def test_the_fans_lease_is_kept_only_while_the_control_loop_sets_it(tmp_path):
+    t = Tunnel(tmp_path)
+    c = t.core.control
+    o = t.core.outputs
+    fan = node_fan(t)
+    sent = add_fan_node(t)
+    o.set_role("fan", KEY)
+    c.manual = 50.0
+    c.start("manual")
+    c.tick(0.5)
+    await settle()
+    fan.last_set -= 1.0  # the control loop has not set the fan for a second
+    await o._send("wt-fan")
+    assert sent[-1]["v"]["drive.duty"] == 0.0
+
+
+async def test_an_output_that_does_not_report_0_after_a_stop_raises_an_alarm(tmp_path):
+    from windtunnel.channels import Channel
+    from windtunnel.clock import now_us
+
+    t = Tunnel(tmp_path)
+    c = t.core.control
+    fan = node_fan(t)
+    alarms: list[str] = []
+    fan.on_stuck = alarms.append
+    add_fan_node(t)
+    t.core.outputs.set_role("fan", KEY)
+    t.store.define(Channel(f"{KEY}_cmd", "cmd", "%", kind="node"))
+    c.manual = 50.0
+    c.start("manual")
+    c.tick(0.5)
+    c.stop("user")
+    t.store.add(f"{KEY}_cmd", [(now_us(), 25.0, 0)])  # a DAC whose bus is stuck still drives 25 %
+    fan._zero_since -= fan.CONFIRM_S + 0.1  # type: ignore[operator]
+    c.tick(0.05)
+    assert alarms and "did not report its output at 0 %" in alarms[0]
+    # reported at 0 %: no alarm
+    alarms.clear()
+    c.start("manual")
+    c.tick(0.5)
+    c.stop("user")
+    t.store.add(f"{KEY}_cmd", [(now_us(), 0.0, 0)])
+    fan._zero_since -= fan.CONFIRM_S + 0.1  # type: ignore[operator]
+    c.tick(0.05)
+    assert not alarms
+
+
+def test_the_dashboard_and_actions_refuse_the_fans_output_in_words(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from windtunnel.app import create_app
+    from windtunnel.config import Settings
+
+    with TestClient(create_app(Settings(mode="dev", data_dir=tmp_path, port=8765), start_sim=False)) as client:
+        core = client.app.state.core
+        core.hub.catalog_cache["h-sim"] = CATALOG
+        add_fan_node(SimpleNamespace(core=core))  # type: ignore[arg-type]
+        core.outputs.set_role("fan", KEY)
+        client.post("/api/auth/unlock", json={"pin": "1234"})
+        r = client.put(f"/api/outputs/{KEY}/dashboard", json={"on": True})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "fan_output"
+        core.control.mode = "manual"
+        r = client.post("/api/nodes/wt-fan/action", json={"component": "drive", "action": "scan", "args": {}})
+        assert r.status_code == 409
+        r = client.put("/api/output-roles/fan", json={"key": None})
+        assert r.status_code == 409
+        core.control.stop("user")

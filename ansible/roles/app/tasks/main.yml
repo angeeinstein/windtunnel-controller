@@ -43,15 +43,6 @@
     # The node firmware: written by root only (fetch-firmware), read and served by the backend.
     - {path: /var/lib/windtunnel-firmware}
 
-# The fan's setpoint comes from a node now (D70): the Pi's fan PWM and what served it go.
-- name: Remove the fan PWM's switch-off program and permissions
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /opt/windtunnel/bin/pwm-off
-    - /etc/udev/rules.d/99-windtunnel-pwm.rules
-
 # ---- uv (installs the backend's locked dependencies) ----------------------------------------
 
 - name: Read the installed uv version
@@ -383,6 +374,16 @@
     mode: "0644"
   register: app_unit
   notify: Restart the backend
+
+# The fan's setpoint comes from a node now (D70): the Pi's fan PWM and what served it go. After the
+# unit above, so a backend restarted by a failed apply never names the removed stop hook.
+- name: Remove the fan PWM's switch-off program and permissions
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /opt/windtunnel/bin/pwm-off
+    - /etc/udev/rules.d/99-windtunnel-pwm.rules
 
 - name: Check for the installed backend
   ansible.builtin.stat:

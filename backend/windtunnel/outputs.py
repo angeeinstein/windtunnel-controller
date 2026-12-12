@@ -101,9 +101,12 @@ def _fan_not_safe(comp: dict, params: dict, row: dict, session: Any) -> str | No
     stored here."""
     fs = comp.get("failsafe") if isinstance(comp.get("failsafe"), dict) else {}
     t, v = fs.get("timeout_ms"), fs.get("value")
-    if not (fs.get("action") == "value" and isinstance(t, (int, float)) and 0 < t <= FAN_FAILSAFE_MS
-            and isinstance(v, (int, float)) and float(v) == 0.0):
+    if not (fs.get("action") == "value" and isinstance(t, (int, float)) and not isinstance(t, bool)
+            and 0 < t <= FAN_FAILSAFE_MS and isinstance(v, (int, float)) and float(v) == 0.0):
         return FAN_FAILSAFE
+    if params.get("invert"):
+        # 0 % would be a pin held high: full setpoint while stopped, and on the failsafe too
+        return "Untick invert: Nodes → Configure. At 0 % the module must get no signal."
     if float(params.get("initial") or 0) != 0:
         return "Set its value after start to 0 %: Nodes → Configure."
     if float(params.get("max_rate_pct_s") or 0) != 0:
@@ -114,6 +117,9 @@ def _fan_not_safe(comp: dict, params: dict, row: dict, session: Any) -> str | No
         return f"Its node did not take its setup ({session.config_error}): fix it in Nodes → Configure."
     if getattr(session, "running_hash", None) != config_hash(row.get("config")):
         return "Its node does not run its stored setup yet: wait until it has taken it."
+    cs = ((getattr(session, "state", None) or {}).get("components") or {}).get(comp.get("id"))
+    if isinstance(cs, dict) and cs.get("error"):
+        return f"It reports an error: {cs['error'] if isinstance(cs['error'], str) else 'see the Nodes screen'}."
     return None
 
 
@@ -146,6 +152,9 @@ class Outputs:
             self.values[self.roles["fan"]] = 0.0
         self.fan_running: Callable[[], bool] = lambda: False  # the fan runs (Core sets it): its output stays
         self._urgent: dict[str, asyncio.Task] = {}  # a node's send of a new fan value, under way
+        # whether the control loop still sets the fan (NodeFan sets it): when it stops doing so, the
+        # fan's output is sent as 0 %, so the node's lease is not kept up for a value nobody controls
+        self.fan_alive: Callable[[], bool] = lambda: True
         self._again: set[str] = set()  # ... and another one is due after it
         self.dashboard: set[str] = set(db.get_setting("output_dashboard", []) or [])
         self.motors: dict[str, dict] = dict(db.get_setting("output_motors", {}) or {})  # key -> {"max": %}
@@ -522,7 +531,10 @@ class Outputs:
             values[k] = nv
             if nv != v:
                 moved[k] = nv
-        roles = {r: k for r, k in self.roles.items() if k in keys}
+        # A role stays only on an output of its kind: a component given another driver under the
+        # same name (a DAC's "level" becoming an LED strip's) loses it.
+        fits = {"aoa": lambda e: e["kind"] == "angle", "fan": lambda e: e["driver"] in FAN_DRIVERS}
+        roles = {r: k for r, k in self.roles.items() if k in keys and fits.get(r, lambda e: True)(now[k])}
         dashboard = self.dashboard & keys
         motors = {k: m for k, m in self.motors.items() if k in keys and now[k]["driver"] == "servo_pwm"}
         if (values, roles, dashboard, motors) != (self.values, self.roles, self.dashboard, self.motors):
@@ -548,7 +560,9 @@ class Outputs:
             # its angle means a throttle only on the setup stored here: not to a node running another
             # (so its lease runs out and its own failsafe acts)
             mine = {k: n for k, n in mine.items() if k not in motors}
-        v = {name: self.values[key] for key, name in mine.items() if key in self.values}
+        fan = self.roles.get("fan")
+        v = {name: (0.0 if key == fan and not self.fan_alive() else self.values[key])
+             for key, name in mine.items() if key in self.values}
         if v:
             try:
                 await self.hub.set_outputs(device_id, v)
@@ -603,6 +617,8 @@ class NodeFan:
 
     simulated = False
     CHECK_S = 0.25  # how long a check of the output (its node, its setup) is reused
+    ALIVE_S = 0.5  # the control loop set nothing for this long: 0 % goes out
+    CONFIRM_S = 2.0  # after a stop, the node must report 0 % within this long
 
     def __init__(self, outputs: Outputs, linearisation: list[tuple[float, float]] | None = None) -> None:
         self.outputs = outputs
@@ -611,6 +627,10 @@ class NodeFan:
         # Why the fan was stopped from here (its node's failsafe acted, or the node connected again
         # while it ran): until the next 0 % nothing above 0 % is written, and the control loop stops.
         self.tripped: str | None = None
+        self.last_set = time.monotonic()  # the control loop's last set() (20 Hz)
+        self._zero_since: float | None = None  # 0 % set after a value above 0: is it confirmed?
+        self.on_stuck: Callable[[str], None] = lambda _msg: None  # the output did not report 0 % (Core sets it)
+        outputs.fan_alive = lambda: time.monotonic() - self.last_set < self.ALIVE_S
         outputs.hub.on_failsafe.append(self._failsafe)
         outputs.hub.on_session.append(self._connected)
 
@@ -632,6 +652,14 @@ class NodeFan:
         self.outputs.values[key] = 0.0
 
     def _check(self) -> tuple[str | None, dict | None]:
+        try:
+            return self._check_now()
+        except Exception as e:  # noqa: BLE001 - a broken check is a problem, never an exception in STOP
+            log.exception("checking the fan's output")
+            self._forget()
+            return f"The fan's output could not be checked ({e}). See the log.", None
+
+    def _check_now(self) -> tuple[str | None, dict | None]:
         now = time.monotonic()
         key = self.outputs.roles.get("fan")
         at, problem, checked_key, entry = self._checked
@@ -642,6 +670,8 @@ class NodeFan:
             problem = "No output is chosen for the fan: Nodes → the fan node's output → Drives the fan."
         elif entry is None:
             problem = f"The fan's output {key} is not there any more: choose it again on the Nodes screen."
+        elif entry["driver"] not in FAN_DRIVERS:
+            problem = f"The fan's output {key} is no longer a PWM output or a 0–10 V converter: choose it again."
         elif entry["fan_note"]:
             problem = f"The fan's output ({entry['component']} on {entry['node_name']}): {entry['fan_note']}"
         else:
@@ -652,6 +682,10 @@ class NodeFan:
     def problem(self) -> str | None:
         """Why the fan can't run now (None: it can)."""
         return self._check()[0] or self.tripped
+
+    def start_problem(self) -> str | None:
+        """Why a start would be refused (a trip is not: a start ends it)."""
+        return self._check()[0]
 
     @property
     def ok(self) -> bool:
@@ -664,19 +698,57 @@ class NodeFan:
                             "broken Wi-Fi link).")
 
     def set(self, percent: float) -> None:
-        p = max(0.0, min(100.0, percent))
-        duty = 0.0 if p <= 0 else (interp(self.lin, p) if self.lin else p)
+        """The fan's value, from the control loop (every tick). 0 % never needs a check: it is
+        written to the output the role names at once. Above 0 % only while nothing tripped."""
+        now = time.monotonic()
+        self.last_set = now
+        p = max(0.0, min(100.0, percent)) if math.isfinite(percent) else 0.0
+        key = self.outputs.roles.get("fan")
         if p <= 0:
-            self.tripped = None
-        elif self.tripped:
+            if key:
+                before = self.outputs.values.get(key) or 0.0
+                self.outputs.values[key] = 0.0
+                if before > 0:
+                    self._zero_since = now
+                    self._send(key)
+                self._confirm(key, now)
+            return
+        self._zero_since = None
+        duty = interp(self.lin, p) if self.lin else p
+        if self.tripped:
             duty = 0.0  # stopped from here: the loop stops on its next check, nothing above 0 % goes out
         _, e = self._check()
-        if e is None:
+        if e is None or e["key"] != key:
             return
-        before = self.outputs.values.get(e["key"])
-        self.outputs.values[e["key"]] = duty
+        before = self.outputs.values.get(key)
+        self.outputs.values[key] = duty
         if before is None or abs(before - duty) > 1e-6:
             self.outputs.send_now(e["node"])
 
+    def _send(self, key: str) -> None:
+        """A new 0 % goes out at once (its node from the key's alias, no check needed)."""
+        alias = key.split(".")[0]
+        for did in list(self.outputs.hub.sessions):
+            if self.outputs.hub.alias_of(did) == alias:
+                self.outputs.send_now(did)
+
+    def _confirm(self, key: str, now: float) -> None:
+        """After a stop: the node must report its output at 0 % (its `_cmd` channel) within
+        CONFIRM_S. A DAC whose bus is stuck keeps its voltage: then an alarm says so."""
+        if self._zero_since is None or now - self._zero_since < self.CONFIRM_S:
+            return
+        self._zero_since = None
+        cur = self.outputs.store.current(f"{key}_cmd")
+        if cur is not None and abs(float(cur[1])) < 0.5:
+            return
+        self.on_stuck("The fan's node did not report its output at 0 % after the stop: the drive may still get a "
+                      "setpoint. Switch the drive off at the cabinet and check the fan node.")
+
+    def reset(self) -> None:
+        """A start: what tripped before is done with."""
+        self.tripped = None
+        self._forget()
+
     def safe_off(self) -> None:
+        """A stop: 0 % at once; what tripped stays until the next start."""
         self.set(0.0)

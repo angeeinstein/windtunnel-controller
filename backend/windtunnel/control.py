@@ -49,6 +49,8 @@ class FanOutput(Protocol):
     def set(self, percent: float) -> None: ...
     def safe_off(self) -> None: ...
     def problem(self) -> str | None: ...  # why it can't run, in words (None: it can)
+    def reset(self) -> None: ...  # a start: a trip before it (its node's failsafe, a reconnect) is done with
+    def start_problem(self) -> str | None: ...  # why a start would be refused now (a trip does not count)
 
 
 class SimulatedFan:
@@ -56,6 +58,12 @@ class SimulatedFan:
     ok = True
 
     def problem(self) -> str | None:
+        return None
+
+    def reset(self) -> None:
+        pass
+
+    def start_problem(self) -> str | None:
         return None
 
     def __init__(self, plant: Plant) -> None:
@@ -551,6 +559,7 @@ class ControlService:
             raise ValueError("No current airspeed reading. Check that the Pitot node is online.")
         if mode == "airspeed" and (self.store.stats(self.airspeed_key(), 2.0).mean or 0.0) * (self._to_ms() or 1.0) < REVERSED_MS:
             raise ValueError("The airspeed reads negative: the pitot tubes are probably swapped. Check the tubing.")
+        self.fan.reset()  # checked afresh: a trip before is done with, the node's state now counts
         if not self.fan.ok:
             raise ValueError(f"The fan output is not ready. {self.fan.problem()}")
         self.reversed_for = 0.0
@@ -583,7 +592,10 @@ class ControlService:
         was = self.mode
         self.mode = "stopped"
         self.output = 0.0
-        self.fan.set(0.0)
+        try:
+            self.fan.safe_off()
+        except Exception:  # noqa: BLE001 - the rest of the stop (motors, sequences) runs whatever happens
+            log.exception("setting the fan to 0 failed")
         self.sequence_owner = None
         self.ctl.state = "stopped"
         self.no_air_for = self.lost_for = 0.0
@@ -641,7 +653,7 @@ class ControlService:
             "steady_for": round(self.ctl.steady_for, 1), "alarm": self.alarm, "max_airspeed": self.cfg.max_airspeed,
             "ramp": self.cfg.ramp, "sequence": self.sequence_owner, "started_at": self.started_at,
             "preferred_mode": self.db.get_setting("preferred_mode", "airspeed"), "hold": self.hold,
-            "fan_problem": self.fan.problem(),  # why the fan can't start (its node output, D70); None: it can
+            "fan_problem": self.fan.start_problem(),  # why the fan can't start (its node output, D70); None: it can
         }
 
     def tick(self, dt: float) -> None:
@@ -786,7 +798,10 @@ class ControlService:
             try:
                 self.tick(dt)
             except Exception as e:  # noqa: BLE001 - never leave the fan uncontrolled
-                self.tick_failed(e)
+                try:
+                    self.tick_failed(e)
+                except Exception:  # noqa: BLE001 - the loop goes on (and with it the fan node's lease of 0 %)
+                    log.exception("stopping after a failed tick failed")
             n += 1
             if n % 2 == 0:
                 t = now_us()

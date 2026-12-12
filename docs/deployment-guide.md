@@ -30,7 +30,7 @@ The roles (in `ansible/roles/`) and which profile uses them:
 
 | Role | tunnel | demo | What it does |
 |---|---|---|---|
-| `base` | yes | yes | Packages, time zone, language, journal limits, secrets. Tunnel only: host name `windtunnel`, chrony (time for the nodes), `config.txt` (fan PWM on GPIO12, RTC battery charging). |
+| `base` | yes | yes | Packages, time zone, language, journal limits, secrets. Tunnel only: host name `windtunnel`, chrony (time for the nodes), `config.txt` (RTC battery charging). |
 | `network` | yes | – | The Wi-Fi access point `windtunnel` at 10.42.0.1, DHCP and DNS for it, `windtunnel.local`, no internet for its devices. |
 | `kiosk` | yes | – | Automatic login, Chromium full screen on the UI, the UI's own keyboard, touch as touch. |
 | `app` | yes | yes | Backend, web UI, node firmware download, `config.toml`, the backend service. |
@@ -168,7 +168,7 @@ the installer as that user (not root).
 A demo container can work with real ESP32 nodes on your own Wi-Fi: flashing over USB,
 adoption, configuration, live sensor values, the balance calibration and updates over the
 air, all as on the tunnel. The fan stays simulated. What only the Pi can show (its access
-point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
+point, the touchscreen, the RTC) still needs the Pi.
 
 1. **In the container**, in `~/windtunnel-controller/config/local.yml` (or
    `/root/windtunnel-controller/config/local.yml`):

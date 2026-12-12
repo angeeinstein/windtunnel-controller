@@ -681,7 +681,14 @@ function ConfigDialog({
     return ch ? outKey(c, ch.name) : null;
   };
   const isFan = (c: EditComp) => !!fanKey && fanOutKey(c) === fanKey;
-  const fanElsewhere = roles.fan && !comps.some((c) => fanOutKey(c) === roles.fan) ? outputs?.find((o) => o.key === roles.fan) : undefined;
+  /** What drives the fan now, when another output does (choosing this one takes over), or null. */
+  const fanOther = (c: EditComp): string | null => {
+    if (!fanKey || fanKey === fanOutKey(c)) return null;
+    if (comps.some((x) => fanOutKey(x) === fanKey)) return 'Another output of this node drives the fan; choosing this one takes over from it.';
+    const o = outputs?.find((x) => x.key === fanKey);
+    return o ? `Now ${o.component} on ${o.node_name} drives the fan; choosing this output takes over from it.` : null;
+  };
+  const fanRunning = useLive((s) => (s.control?.mode ?? 'stopped') !== 'stopped');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   // A component just added: shown and marked, as it lands at the end of the list.
@@ -732,7 +739,10 @@ function ConfigDialog({
           path: { device_id: n.device_id },
           body: { config: { schema: n.config?.schema ?? 1, batch_ms: n.config?.batch_ms ?? 100, components } },
         });
-        if (fanChanged) await api.put('/api/output-roles/{role}', { path: { role: 'fan' }, body: { key: fanKey } });
+        if (fanChanged)
+          await api.put('/api/output-roles/{role}', { path: { role: 'fan' }, body: { key: fanKey } }).catch((e: unknown) => {
+            throw new Error(`The configuration was sent to the node, but the fan's output was not changed: ${errorMessage(e)}`);
+          });
         for (const [key, on] of dashChanged) await api.put('/api/outputs/{key}/dashboard', { path: { key }, body: { on } });
         for (const [key, m] of motorChanged.filter((x) => !first.includes(x)))
           await api.put('/api/outputs/{key}/motor', { path: { key }, body: { on: m.on, max: m.max } });
@@ -997,7 +1007,7 @@ function ConfigDialog({
                               ? 'its throttle'
                               : c.driver === 'gpio_out'
                               ? 'a switch'
-                              : c.driver === 'pwm_out'
+                              : c.driver === 'pwm_out' || c.driver === 'gp8403'
                                 ? 'a slider'
                                 : c.driver === 'rgb_led'
                                   ? 'its brightness and colour'
@@ -1009,11 +1019,13 @@ function ConfigDialog({
                     {fanOutKey(c) ? (
                       <FanChoice
                         on={isFan(c)}
-                        other={isFan(c) ? undefined : fanElsewhere ?? (fanKey && fanKey !== fanOutKey(c) ? null : undefined)}
+                        other={fanOther(c)}
+                        locked={fanRunning}
                         problem={problems.get(`${i}.fan`)}
                         onChange={(on) => {
                           const key = fanOutKey(c)!;
-                          setFanChoice(on ? key : null);
+                          // unticking gives back what the server has (the fan may be on another node)
+                          setFanChoice(on ? key : roles.fan === key ? null : undefined);
                           if (on) {
                             // the fan starts at 0 %, follows at once and goes to 0 % within 1 s without commands
                             upd(i, (x) => ({

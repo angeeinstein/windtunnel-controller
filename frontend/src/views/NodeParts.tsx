@@ -1,6 +1,6 @@
 // Parts of the node setup dialog (Nodes.tsx): an output's failsafe and adding a component.
 import { useState } from 'react';
-import type { DriverDesc, OutputInfo } from '../api/models';
+import type { DriverDesc } from '../api/models';
 import { fmt } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { Modal } from '../ui/Modal';
@@ -407,43 +407,42 @@ export const FAN_FAILSAFE_MS = 500;
 export function fanSetupProblem(c: { params: Record<string, unknown>; failsafe?: Record<string, unknown> }, desc: DriverDesc | undefined): string | null {
   const f = failsafeOf(c);
   if (f.action !== 'value' || f.value !== 0 || f.timeout_ms > 1000)
-    return 'The fan needs: if no command arrives, the value 0 % after at most 1 s.';
-  if ((paramNum(c.params, desc, 'initial') ?? 0) !== 0) return 'The fan needs its value after start at 0 %.';
-  if ((paramNum(c.params, desc, 'max_rate_pct_s') ?? 0) !== 0) return 'The fan needs no fade (0): the drive ramps by itself.';
+    return 'The fan needs: if no command arrives, the value 0 % after at most 1 s (the failsafe below).';
+  if ((paramNum(c.params, desc, 'initial') ?? 0) !== 0) return 'The fan needs initial at 0 %: the value after start, before the first command.';
+  if ((paramNum(c.params, desc, 'max_rate_pct_s') ?? 0) !== 0) return 'The fan needs max rate pct s at 0 (no fade): the drive ramps by itself.';
   return null;
 }
 
-/** "Drives the fan" for an output that can (Configure). other: the output that drives it now,
-    elsewhere (choosing this one takes over from it); null: another one in this dialog. */
+/** "Drives the fan" for an output that can (Configure). other: what drives it now instead, in
+    words, or null. locked: the fan runs, so its output can't change now. */
 export function FanChoice({
   on,
   other,
+  locked,
   problem,
   onChange,
 }: {
   on: boolean;
-  other: OutputInfo | null | undefined;
+  other: string | null;
+  locked: boolean;
   problem: string | undefined;
   onChange: (on: boolean) => void;
 }) {
   return (
     <div className="fsedit" style={{ gridColumn: '1/-1' }}>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 15 }}>
-        <input type="checkbox" style={{ width: 20, height: 20 }} checked={on} onChange={(e) => onChange(e.target.checked)} /> Drives the fan:
+        <input type="checkbox" style={{ width: 20, height: 20 }} checked={on} disabled={locked} onChange={(e) => onChange(e.target.checked)} /> Drives the fan:
         wired to the drive cabinet's 0–10 V setpoint input
       </label>
       {on ? (
         <span className="hint muted">
-          The fan's power goes here. It starts at 0 %, follows at once, and goes to 0 % if no command arrives for half a second (a dropped
-          Wi-Fi link, a stopped computer). It has no slider: the fan is run from the Tunnel screen.
+          The fan's power goes here. It starts at 0 %, follows at once, and goes to 0 % when no command arrives within its failsafe wait (a
+          dropped Wi-Fi link, a stopped computer). It has no slider: the fan is run from the Tunnel screen.
         </span>
       ) : other ? (
-        <span className="hint muted">
-          Now {other.component} on {other.node_name} drives the fan; choosing this output takes over from it.
-        </span>
-      ) : other === null ? (
-        <span className="hint muted">Another output of this node drives the fan.</span>
+        <span className="hint muted">{other}</span>
       ) : null}
+      {locked ? <span className="hint muted">Stop the fan first to change which output drives it.</span> : null}
       {problem ? <span className="hint err-text">{problem}</span> : null}
     </div>
   );

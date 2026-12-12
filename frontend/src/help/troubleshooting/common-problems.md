@@ -102,7 +102,7 @@ reads … Check the pitot tubes for a leak or a kink.*
    |---|---|
    | *… is in progress. The fan can start when it is done.* | An update, zero or tare runs. Wait. |
    | *No current airspeed reading …* | Airspeed mode needs the pitot node. Check it, or use fan power mode. |
-   | *The fan output is not ready …* | It says why: no output is chosen for the fan, the fan node is offline, or its output is not set up safely. See [The fan output and the drive](help:calibration/fan-output#fan-node). |
+   | *The fan can't start. …* under **Start**, or *The fan output is not ready …* | It says why: no output is chosen for the fan, the fan node is offline, or its output is not set up safely. See [The fan output and the drive](help:calibration/fan-output#fan-node). |
 
 2. **The screen says it runs, but the fan does not turn:** the drive cabinet must be on
    **external setpoint** and switched on, and the BNC cable plugged in.

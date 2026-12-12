@@ -8,7 +8,7 @@ the decisions log ([06-decisions](../06-decisions.md)) and the
 ## 1. Principles
 
 1. **One process owns the tunnel.** One Python process owns the fan output, the node links, the controller, the recorder and the API. There are no other writers of the fan output and no second worker.
-2. **One concurrency model: asyncio.** Every long-running part is an asyncio task started in the application's *lifespan*; nothing starts at import time. Blocking work (SQLite writes, file export, PWM sysfs writes, subprocesses) runs in a small thread pool or a dedicated writer thread and never blocks the event loop.
+2. **One concurrency model: asyncio.** Every long-running part is an asyncio task started in the application's *lifespan*; nothing starts at import time. Blocking work (SQLite writes, file export, subprocesses) runs in a small thread pool or a dedicated writer thread and never blocks the event loop.
 3. **Honest data.** Every value carries a timestamp and a status. Missing, stale or invalid data is `null` with a status, never 0. Derived values whose inputs are too old are not computed.
 4. **Hardware behind interfaces.** The fan output, the node transport, the clock and system actions are interfaces with a real and a simulated implementation. The full stack therefore runs on any Linux machine (§2).
 5. **The server is the source of truth.** The UI renders a state object pushed by the server, and every command is validated server-side (modes, limits, PIN). The UI holds no state that matters.
