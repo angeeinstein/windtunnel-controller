@@ -611,7 +611,8 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
 /** Whether the USB WiFi stick for the internet uplink is plugged in, and which network it is on. */
 function StickState({ net }: { net: NetworkInfo }) {
   if (!net.adapters.length) return <span className="muted">not plugged in</span>;
-  const on = net.uplink.device && net.adapters.includes(net.uplink.device) ? net.saved.find((s) => s.active) : undefined;
+  // Its own connection, also when the internet goes another way (cable, USB tethering).
+  const on = net.saved.find((s) => s.active);
   return (
     <>
       <span className="pill ok">found</span> <span className="mono">{net.adapters.join(', ')}</span>
