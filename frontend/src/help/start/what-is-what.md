@@ -17,7 +17,7 @@ The **Raspberry Pi** is the tunnel computer. It runs the control software, which
 The **touchscreen** on the tunnel shows that page and is the main place to run the tunnel.
 It has its own keyboard and number pad on the screen: tap a field and they open.
 
-The Pi has a **power button**. A short press asks on every screen whether to shut down; see
+The Pi has a **power button**. A short press asks on every screen whether to shut down or restart; see
 [The Pi's power button](help:tunnel/stop-and-safety#power-button).
 
 ## Nodes {#nodes}

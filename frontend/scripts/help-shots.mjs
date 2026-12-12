@@ -69,7 +69,7 @@ const SHOTS = [
     name: 'power-button-question',
     route: 'system',
     size: [1280, 800],
-    steps: [{ click: 'button:has-text("Press the power button (demo)")' }, { waitFor: '.modal:has-text("Shut down the wind tunnel computer?")' }],
+    steps: [{ click: 'button:has-text("Press the power button (demo)")' }, { waitFor: '.modal:has-text("Shut down or restart the wind tunnel computer?")' }],
     crop: '.modal',
     after: [{ click: '.modal button:has-text("Cancel")' }],
   },
@@ -176,6 +176,14 @@ const SHOTS = [
     route: 'system',
     size: [1280, 1400],
     crop: 'section.panel:has(h2:text-is("Tunnel network"))',
+  },
+  {
+    name: 'system-uplink',
+    route: 'system',
+    admin: true,
+    size: [1280, 1000],
+    steps: [{ click: 'button:has-text("Internet uplink networks")' }, { waitFor: '.modal td:has-text("Phone hotspot") + td' }],
+    crop: '.modal',
   },
   // group: balance, calibration
   {

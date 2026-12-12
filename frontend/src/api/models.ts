@@ -988,6 +988,8 @@ export interface NetworkInfo {
   };
   uplink: Uplink;
   saved: { ssid: string; active: boolean }[];
+  /** the Wi-Fi adapters for the uplink besides the access point's: the USB stick; empty without one */
+  adapters: string[];
   /** a bench test: the network the nodes join instead of the access point (config/local.yml) */
   bench: { ssid: string; server: string } | null;
   clients: NodeSummary[];

@@ -166,7 +166,8 @@ class SimulatedAgent:
         if action == "uplink.list":
             active = self.uplink.get("connection")
             return {"adapters": ["wlan1"], "saved": [{"ssid": s, "active": f"uplink {s}" == active} for s in self.saved],
-                    "visible": [{"ssid": "Phone hotspot", "signal": 62, "security": "WPA2", "in_use": False}]
+                    "visible": [{"ssid": "Phone hotspot", "signal": 62, "security": "WPA2", "in_use": False},
+                                {"ssid": "Lab guests", "signal": 41, "security": "WPA2", "in_use": False}]
                     if args.get("scan", True) is not False else []}
         if action == "uplink.join":
             ssid = str(args.get("ssid", ""))

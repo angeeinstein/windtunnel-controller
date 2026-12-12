@@ -1,6 +1,6 @@
 /* System screen (mockup WT.views.system): software update with job log, tunnel network and
    internet uplink, display settings, time, admin lock / PIN, restart and shutdown. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Display, Job, NetworkInfo, SystemInfo, UpdateInfo } from '../api/models';
 import { uplinkName } from '../ui/uplink';
@@ -439,6 +439,10 @@ function NetworkPanel({ net, reload }: { net: NetworkInfo | null; reload: () => 
             <dd className="mono">{a.address} · windtunnel.local</dd>
             <dt>Channel</dt>
             <dd>{a.channel} (2.4 GHz)</dd>
+            <dt>USB WiFi stick</dt>
+            <dd>
+              <StickState net={net} />
+            </dd>
           </dl>
         )}
         <div className="tw">
@@ -604,15 +608,51 @@ function ApDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDo
   );
 }
 
+/** Whether the USB WiFi stick for the internet uplink is plugged in, and which network it is on. */
+function StickState({ net }: { net: NetworkInfo }) {
+  if (!net.adapters.length) return <span className="muted">not plugged in</span>;
+  // Its own connection, also when the internet goes another way (cable, USB tethering).
+  const on = net.saved.find((s) => s.active);
+  return (
+    <>
+      <span className="pill ok">found</span> <span className="mono">{net.adapters.join(', ')}</span>
+      {on ? ` · connected to ${on.ssid}` : net.saved.length ? ' · not connected' : ' · no network saved yet'}
+    </>
+  );
+}
+
+type Seen = { ssid: string; signal: number; security: string; in_use: boolean };
+
 function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; onDone: () => void }) {
   const [saved, setSaved] = useState(net.saved);
+  const [current, setCurrent] = useState(net);
   const [ssid, setSsid] = useState('');
   const [psk, setPsk] = useState('');
+  const [seen, setSeen] = useState<Seen[] | null>(null);
+  const [scanning, setScanning] = useState(net.adapters.length > 0); // it looks once when it opens
+  const pw = useRef<HTMLInputElement>(null);
   const refresh = async () => {
     const n = await api.get('/api/system/network');
     setSaved(n.saved);
+    setCurrent(n as NetworkInfo);
     onDone();
   };
+  const look = () =>
+    api
+      .get('/api/system/uplink/scan')
+      .then((r) => setSeen((r.visible as Seen[]).filter((n) => n.ssid !== net.ap.ssid)))
+      .catch((e) => toast(errorMessage(e), 'err'))
+      .finally(() => setScanning(false));
+  const scan = () => {
+    setScanning(true);
+    void look();
+  };
+  const stick = current.adapters.length > 0;
+  // Look once when the dialog opens, as a phone's WiFi settings do.
+  useEffect(() => {
+    if (net.adapters.length) void look();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const dismiss = useDismiss(close);
   return (
     <Modal
@@ -629,6 +669,9 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p style={{ margin: 0 }}>
           Saved networks for the USB WiFi stick. The Pi joins them by itself when they appear, e.g. your phone hotspot. USB tethering needs no setup.
+        </p>
+        <p style={{ margin: 0 }}>
+          USB WiFi stick: <StickState net={current} />
         </p>
         <table className="t">
           <tbody>
@@ -658,6 +701,62 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
             ) : null}
           </tbody>
         </table>
+        {stick ? (
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+              <strong style={{ flex: 1 }}>Networks in range</strong>
+              <button className="btn sm" disabled={scanning} onClick={scan}>
+                {scanning ? 'Looking…' : 'Look again'}
+              </button>
+            </div>
+            <div className="tw">
+              <table className="t">
+                <tbody>
+                  {(seen ?? []).map((n) => (
+                    <tr key={n.ssid}>
+                      <td>
+                        {n.ssid}
+                        {n.security ? '' : <span className="muted"> · open</span>}
+                      </td>
+                      <td className="r num">{n.signal} %</td>
+                      <td className="r">
+                        {saved.some((s) => s.ssid === n.ssid) ? (
+                          <span className="pill">saved</span>
+                        ) : (
+                          <button
+                            className="btn sm"
+                            onClick={() => {
+                              setSsid(n.ssid);
+                              setPsk('');
+                              pw.current?.focus();
+                            }}
+                          >
+                            Choose
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {seen && !seen.length ? (
+                    <tr>
+                      <td className="muted">No networks found. Is the phone hotspot on?</td>
+                    </tr>
+                  ) : null}
+                  {!seen && scanning ? (
+                    <tr>
+                      <td className="muted">Looking for networks…</td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <p className="note warn" style={{ margin: 0 }}>
+            No USB WiFi stick found. Plug it into the Pi, wait a few seconds and open this again. You can still save a network now; the Pi joins it once the
+            stick is in.
+          </p>
+        )}
         <div className="grid2">
           <div className="field">
             <label className="label" htmlFor="up-ssid">
@@ -669,7 +768,7 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
             <label className="label" htmlFor="up-psk">
               Password
             </label>
-            <input id="up-psk" value={psk} maxLength={63} onChange={(e) => setPsk(e.target.value)} autoComplete="off" />
+            <input id="up-psk" ref={pw} value={psk} maxLength={63} onChange={(e) => setPsk(e.target.value)} autoComplete="off" />
           </div>
         </div>
         <button
@@ -682,7 +781,13 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
               setSsid('');
               setPsk('');
               await refresh();
-              toast(r.connected ? 'Network saved and connected' : 'Network saved. The Pi joins it when it is in range.');
+              toast(
+                r.connected
+                  ? 'Network saved and connected'
+                  : stick
+                    ? 'Network saved. The Pi joins it when it is in range.'
+                    : 'Network saved. The Pi joins it once the USB WiFi stick is plugged in.',
+              );
             }, 'Changing uplink networks needs the admin PIN.')
           }
         >

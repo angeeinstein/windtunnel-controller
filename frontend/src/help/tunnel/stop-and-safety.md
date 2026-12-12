@@ -91,11 +91,11 @@ few seconds, and the software starts again by itself.
 ![The question a short press of the power button asks on every screen](img/power-button-question.webp "After a short press of the power button")
 
 * **Pi off:** a press starts it.
-* **Pi on:** a short press asks on every screen *Shut down the wind tunnel computer?* A
-  second press, or **Shut down**, confirms; **Cancel** or 30 s without an answer keeps it
-  running. If the fan runs, it is stopped first. If no screen has the page open, or the
+* **Pi on:** a short press asks on every screen *Shut down or restart the wind tunnel
+  computer?* A second press, or **Shut down**, switches it off; **Restart** starts it again;
+  **Cancel** or 30 s without an answer keeps it running. If the fan runs, it is stopped first. If no screen has the page open, or the
   control software does not answer, a short press shuts down at once.
-* While an update runs, it does not shut down and says why. Press again when it is done.
+* While an update runs, it neither shuts down nor restarts, and says why. Press again when it is done.
 * **Holding the button down** cuts the power without shutting down. Use it only when the Pi
   no longer responds, and stop the drive at the cabinet first.
 

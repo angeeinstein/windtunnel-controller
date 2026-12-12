@@ -652,5 +652,27 @@ class PowerButtonTest(AgentTest):
             self.assertIsNone(agent.handle({"action": "system.button"})["refused"])  # shown for a while
 
 
+    def test_an_uplink_network_is_saved_without_the_stick(self):
+        """Without the USB Wi-Fi stick the network is saved, kept off the access point's adapter,
+        and not joined: NetworkManager joins it once the stick is plugged in."""
+        calls = []
+
+        def nmcli(*args, timeout=30):
+            calls.append(args)
+            return 0, ""
+
+        with mock.patch.object(agent, "require_nm"), mock.patch.object(agent, "nmcli", nmcli), \
+                mock.patch.object(agent, "uplink_adapters", lambda: []), \
+                mock.patch.object(agent, "ap_device", lambda: "wlan0"), \
+                mock.patch.object(agent, "wifi_devices", lambda: [("wlan0", "AA:BB:CC:DD:EE:FF")]), \
+                mock.patch.object(agent, "wifi_profiles", lambda: []):
+            res = agent.uplink_join({"ssid": "Phone hotspot", "psk": "secret123"})
+        self.assertEqual((res["saved"], res["connected"]), (True, False))
+        self.assertIn("stick", res["message"])
+        add = next(c for c in calls if c[:2] == ("connection", "add"))
+        self.assertIn("AA:BB:CC:DD:EE:FF", add)
+        self.assertFalse(any("up" in c for c in calls))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -65,12 +65,12 @@ finished.
 ## The power button {#power-button}
 
 * **Pi off:** a press switches it on.
-* **Pi on:** a short press asks on every screen *Shut down the wind tunnel computer?* Tap
-  **Shut down**, or press the button a second time, to confirm (no PIN: whoever pressed it
-  is at the tunnel). **Cancel**, or 30 s without an answer, keeps it running. If the fan
-  runs, it is stopped first.
+* **Pi on:** a short press asks on every screen *Shut down or restart the wind tunnel
+  computer?* Tap **Shut down**, or press the button a second time, to switch it off; tap
+  **Restart** to start it again (no PIN: whoever pressed it is at the tunnel). **Cancel**, or
+  30 s without an answer, keeps it running. If the fan runs, it is stopped first.
 * If no screen is connected, nobody could answer: a press then shuts down at once.
-* While an update runs, a press does not shut down, and the screens say why. Press again
+* While an update runs, it neither shuts down nor restarts, and the screens say why. Press again
   once it is done.
 * **Holding the button down** cuts the power without shutting down. Use it only when the Pi
   no longer responds, and stop the drive at the cabinet first.
