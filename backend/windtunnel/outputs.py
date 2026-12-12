@@ -90,8 +90,10 @@ def _not_safe(comp: dict, params: dict, row: dict, session: Any) -> str | None:
 
 
 FAN_DRIVERS = ("pwm_out", "gp8403")  # outputs that can drive the fan: 0-100 % into 0-10 V
-FAN_FAILSAFE_MS = 1000  # the fan's node must bring it to 0 % within this long without commands
-FAN_FAILSAFE = "Set its failsafe to the value 0 after at most 1000 ms: Nodes → Configure → If no command arrives."
+FAN_FAILSAFE_MS = 1000  # the fan's node must bring it to 0 % within this long without commands ...
+FAN_FAILSAFE_MIN_MS = 300  # ... but not sooner: values go out every 0.5 s (a third of the lease), and Wi-Fi lags
+FAN_FAILSAFE = ("Set its failsafe to the value 0 after 0.3 to 1 s: Nodes → Configure → If no command arrives. "
+                "A shorter wait would stop the fan on a small Wi-Fi delay.")
 
 
 def _fan_not_safe(comp: dict, params: dict, row: dict, session: Any) -> str | None:
@@ -102,7 +104,7 @@ def _fan_not_safe(comp: dict, params: dict, row: dict, session: Any) -> str | No
     fs = comp.get("failsafe") if isinstance(comp.get("failsafe"), dict) else {}
     t, v = fs.get("timeout_ms"), fs.get("value")
     if not (fs.get("action") == "value" and isinstance(t, (int, float)) and not isinstance(t, bool)
-            and 0 < t <= FAN_FAILSAFE_MS and isinstance(v, (int, float)) and float(v) == 0.0):
+            and FAN_FAILSAFE_MIN_MS <= t <= FAN_FAILSAFE_MS and isinstance(v, (int, float)) and float(v) == 0.0):
         return FAN_FAILSAFE
     if params.get("invert"):
         # 0 % would be a pin held high: full setpoint while stopped, and on the failsafe too

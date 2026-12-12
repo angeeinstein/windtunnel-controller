@@ -161,7 +161,7 @@ SQLite at `/var/lib/windtunnel/windtunnel.db`.
 
 * **`NodeFan`** (hardware, `outputs.py`, D70): the fan's setpoint goes to the node output chosen as the role `fan` (setting `output_roles`): a `pwm_out` into a PWM-to-0–10 V module, or a `gp8403` 0–10 V DAC, wired to the drive cabinet's BNC input.
   * A new value is sent at once (one send per node at a time; the newest value goes next), and the outputs repeater keeps the node's lease (every 0.5 s, or a third of a shorter lease).
-  * The fan runs only while that output is safe for it: its failsafe sets the value 0 within at most 1 s, it starts at 0 % (`initial`), has no fade (`max_rate_pct_s` 0), and its node is online and runs the setup stored here. Otherwise Start is refused, and a running fan stops with alarm `fan_output` saying why.
+  * The fan runs only while that output is safe for it: its failsafe sets the value 0 after 0.3 to 1 s (shorter would trip on small Wi-Fi delays), it starts at 0 % (`initial`), has no fade (`max_rate_pct_s` 0), and its node is online and runs the setup stored here. Otherwise Start is refused, and a running fan stops with alarm `fan_output` saying why.
   * Its value is never stored (the fan never resumes after a restart) nor set from the screens, the Tunnel screen's controls or sequences; the role does not change while the fan runs, and the fan node is not set up again, restarted or forgotten then (409).
   * The node's failsafe acting while the fan runs (commands late) stops it with that alarm too; it does not come back by itself when the node does.
   * An optional **output → voltage linearisation table** (for a PWM module), measured once with a multimeter at the BNC input, so that "%" means "% of 10 V".

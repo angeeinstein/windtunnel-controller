@@ -109,7 +109,7 @@ more under its settings:
 * A servo has **Use as motor (ESC)**: see [Outputs on a node](help:nodes/outputs#motor).
 * A PWM output or a 0–10 V converter (GP8403) has **Drives the fan**: tick it on the output
   wired to the drive cabinet's setpoint input. It also sets *initial* and *max rate pct s* to 0
-  and the failsafe to 0 % within half a second, which the fan needs; the output then has no
+  and the failsafe to 0 % within half a second (0.3 to 1 s are allowed), which the fan needs; the output then has no
   slider, and only one output drives the fan. It can't be changed while the fan runs. See
   [The fan output and the drive](help:calibration/fan-output#fan-node).
 * **If no command arrives**: what the output does on its own when the node hears nothing from

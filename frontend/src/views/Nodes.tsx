@@ -1031,7 +1031,7 @@ function ConfigDialog({
                             upd(i, (x) => ({
                               ...x,
                               params: { ...x.params, initial: 0, max_rate_pct_s: 0 },
-                              failsafe: { timeout_ms: Math.min(failsafeOf(x).timeout_ms, FAN_FAILSAFE_MS), action: 'value', value: 0 },
+                              failsafe: { timeout_ms: FAN_FAILSAFE_MS, action: 'value', value: 0 },
                             }));
                             setDash((d) => ({ ...d, [key]: false }));
                           }

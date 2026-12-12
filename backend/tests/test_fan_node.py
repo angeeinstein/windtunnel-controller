@@ -413,3 +413,13 @@ async def test_a_fan_node_in_safe_mode_cannot_drive_the_fan(tmp_path):
     assert "safe mode" in (fan.problem() or "")
     with pytest.raises(ValueError, match="safe mode"):
         t.core.control.start("manual")
+
+
+@pytest.mark.parametrize("ms", [50, 200, 1500])
+async def test_the_fans_failsafe_wait_is_between_0_3_and_1_s(tmp_path, ms):
+    """Shorter would trip on small Wi-Fi delays (values go out every 0.5 s or a third of the lease)."""
+    t = Tunnel(tmp_path)
+    fan = node_fan(t)
+    add_fan_node(t, failsafe={"timeout_ms": ms, "action": "value", "value": 0})
+    t.core.outputs.set_role("fan", KEY)
+    assert "0.3 to 1 s" in (fan.problem() or "")

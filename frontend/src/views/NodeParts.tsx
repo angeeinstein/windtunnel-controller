@@ -406,8 +406,8 @@ export const FAN_FAILSAFE_MS = 500;
 /** Why this output's setup can't drive the fan, or null. */
 export function fanSetupProblem(c: { params: Record<string, unknown>; failsafe?: Record<string, unknown> }, desc: DriverDesc | undefined): string | null {
   const f = failsafeOf(c);
-  if (f.action !== 'value' || f.value !== 0 || f.timeout_ms > 1000)
-    return 'The fan needs: if no command arrives, the value 0 % after at most 1 s (the failsafe below).';
+  if (f.action !== 'value' || f.value !== 0 || f.timeout_ms > 1000 || f.timeout_ms < 300)
+    return 'The fan needs: if no command arrives, the value 0 % after 0.3 to 1 s (the failsafe below). A shorter wait would stop the fan on a small Wi-Fi delay.';
   if ((paramNum(c.params, desc, 'initial') ?? 0) !== 0) return 'The fan needs initial at 0 %: the value after start, before the first command.';
   if ((paramNum(c.params, desc, 'max_rate_pct_s') ?? 0) !== 0) return 'The fan needs max rate pct s at 0 (no fade): the drive ramps by itself.';
   return null;
