@@ -84,6 +84,11 @@ void check_pwm_out(const ComponentConfig& c, const board::Chip& chip, std::vecto
                           std::to_string(ledc_pwm_min_hz(kLedcClockHz, chip.ledc_timer_bits)) + " Hz"});
 }
 
+void check_gp8403(const ComponentConfig& c, const board::Chip&, std::vector<Issue>& errors, std::vector<Issue>&) {
+  if (c.failsafe.action == FailsafeAction::Value && (c.failsafe.value < 0 || c.failsafe.value > 100))
+    errors.push_back({c.id, "failsafe.value", "failsafe value must be within 0..100 (% of the range)"});
+}
+
 void check_rgb_led(const ComponentConfig& c, const board::Chip&, std::vector<Issue>& errors, std::vector<Issue>&) {
   if (c.failsafe.action == FailsafeAction::Value && (c.failsafe.value < 0 || c.failsafe.value > 100))
     errors.push_back({c.id, "failsafe.value", "failsafe value must be within 0..100 (% brightness)"});
@@ -282,6 +287,22 @@ std::vector<DriverSpec> build() {
                 p_float("max_rate_pct_s", 0, 10000, 0, "Fade: largest change in % per second (0 = at once)")};
     d.channels = {{"duty", true, "%", 0}, {"duty_cmd", false, "%", 1}};
     d.check = check_pwm_out;
+    v.push_back(d);
+  }
+  {
+    DriverSpec d;
+    d.driver = "gp8403";
+    d.title = "GP8403 analog output 0-10 V (2-channel 12-bit DAC, I2C)";
+    d.uses = {{"bus", "i2c_bus"}};
+    d.params = {p_enum("address", {88, 89, 90, 91, 92, 93, 94, 95}, 88,
+                       "I2C address set by the A0-A2 switches: 88 (0x58, all off) to 95 (0x5F, all on)"),
+                p_enum("output", {0, 1}, 0, "Which of the chip's two outputs: 0 (VOUT0) or 1 (VOUT1)"),
+                p_enum("range_v", {10, 5}, 10,
+                       "Output range: 10 (0-10 V) or 5 (0-5 V). Both outputs of one chip have the same range."),
+                p_float("initial", 0, 100, 0, "Level in % of the range after start, before the first setpoint"),
+                p_float("max_rate_pct_s", 0, 10000, 0, "Fade: largest change in % per second (0 = at once)")};
+    d.channels = {{"level", true, "%", 0}, {"level_cmd", false, "%", 1}};
+    d.check = check_gp8403;
     v.push_back(d);
   }
   {

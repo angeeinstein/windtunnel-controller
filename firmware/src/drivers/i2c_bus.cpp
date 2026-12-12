@@ -79,6 +79,7 @@ I2cFailure i2c_failure(i2c_master_bus_handle_t bus, uint16_t address, const char
       break;
     case ESP_OK:
       f.st = kStSensorError;
+      f.answers = true;
       std::snprintf(f.msg, sizeof f.msg, "the %s at 0x%02x answers but sends no reading", device, a);
       break;
     default:  // ESP_ERR_TIMEOUT: a line is held low

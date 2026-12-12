@@ -1,0 +1,60 @@
+// The pure part of the GP8403 driver (drivers/gp8403.cpp): registers, the
+// 12-bit code of a level in % and the bytes that set it. Host-tested.
+//
+// The GP8403 (Guestgood; on the DFRobot DFR0971 board) is a 2-output 12-bit
+// DAC with 0-5 V or 0-10 V outputs, written over I2C only (it is never read):
+//   * register 0x01, one byte: the output range of both outputs together,
+//     0x00 = 0-5 V, 0x11 = 0-10 V;
+//   * register 0x02 (output 0) and 0x04 (output 1), two bytes: the code
+//     (0-4095) shifted left by 4, low byte first. Output = code / 4095 x range.
+// Sources: DFRobot's library (github.com/DFRobot/DFRobot_GP8403) and
+// ESPHome's gp8403 component, which agree on all of it. Neither waits
+// between writes. The chip also has a non-volatile store (the value it
+// starts with after power-up), written with a sequence outside I2C; this
+// driver never uses it (unless another program saved a value there, the
+// outputs start at 0 V after power-up).
+#pragma once
+
+#include <cstdint>
+
+namespace wt::gp8403 {
+
+constexpr uint8_t kRegRange = 0x01;
+constexpr uint8_t kRange5V = 0x00;
+constexpr uint8_t kRange10V = 0x11;
+constexpr uint16_t kFullScale = 4095;
+
+// Data register of an output (0 or 1).
+inline uint8_t reg_output(int output) { return uint8_t(0x02 + 2 * (output ? 1 : 0)); }
+
+// Range register value for range_v (10 or 5).
+inline uint8_t range_byte(double range_v) { return range_v == 5 ? kRange5V : kRange10V; }
+
+// 12-bit code of a level in % of the range: 0 % = 0, 100 % = 4095.
+// Out-of-range and NaN values are clamped (NaN to 0, so to 0 V).
+inline uint16_t code(float pct) {
+  float p = pct > 0 ? (pct < 100 ? pct : 100) : 0;
+  return uint16_t(p * kFullScale / 100.0f + 0.5f);
+}
+
+// The output voltage of a code (for the component's state).
+inline float volts(uint16_t c, double range_v) { return float(c) * float(range_v) / kFullScale; }
+
+// The three bytes of one write that sets an output: register, then the code
+// shifted left by 4, low byte first.
+inline void output_bytes(int output, uint16_t c, uint8_t out[3]) {
+  if (c > kFullScale) c = kFullScale;
+  uint16_t v = uint16_t(c << 4);
+  out[0] = reg_output(output);
+  out[1] = uint8_t(v & 0xFF);
+  out[2] = uint8_t(v >> 8);
+}
+
+// Bus time for config validation: an output is written at most once per
+// actuator tick (100 a second, while it fades or its setpoint changes), plus
+// its value and the range once a second; each write is the address and 3
+// bytes (4 x 9 clock cycles).
+constexpr int kWriteClocks = 4 * 9;
+constexpr double kBusClocksPerS = (100 + 2) * kWriteClocks;
+
+}  // namespace wt::gp8403

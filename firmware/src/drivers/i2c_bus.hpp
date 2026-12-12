@@ -55,9 +55,11 @@ Status i2c_add_device(const I2cBus& bus, uint16_t address, i2c_master_dev_handle
 // sample status. IDF 5.5 gives the same error (ESP_ERR_INVALID_RESPONSE)
 // whether the device does not answer or the bus is stuck, so the probe tells
 // them apart. A probe timeout may also mean another device on the bus kept it
-// busy, so that message names both.
+// busy, so that message names both. `answers`: the chip answered the probe
+// (a driver whose chip is never read words that case itself).
 struct I2cFailure {
   uint8_t st;
+  bool answers = false;
   char msg[96];
 };
 I2cFailure i2c_failure(i2c_master_bus_handle_t bus, uint16_t address, const char* device);
