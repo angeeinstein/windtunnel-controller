@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""Managed by the wind tunnel controller (ansible/roles/kiosk, D49): two settings of labwc, the
+touchscreen's desktop, in the desktop user's rc.xml.
+
+  kiosk-labwc <yes|no> <home> <user> [--check]
+
+* Touch: whether labwc passes the touchscreen on as touch (mouse emulation "no": the UI gets
+  real touch, so a swipe scrolls and two fingers zoom) or as mouse clicks ("yes", what Raspberry
+  Pi OS sets up). Sets mouseEmulation on every <touch> entry, adding one for all touchscreens if
+  there is none.
+* The power key: the desktop's own shutdown menu would open over the UI's (the agent asks on the
+  screens, D61). Every keybind of the power key gets the single action None, which clears it,
+  and one is added when there is none.
+
+labwc reads only the first rc.xml it finds, the user's before the system's: when the user has
+none yet, it starts from a copy of the system's, so nothing else changes. The rest of the file
+stays, comments inside the settings too (one before the first element is lost: Python's XML
+parser does not keep it). Prints "changed" or "unchanged".
+"""
+import os
+import shutil
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+SYSTEM = "/etc/xdg/labwc/rc.xml"
+
+
+def parse(path):
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    return ET.parse(path, parser)
+
+
+POWER_KEY = "XF86PowerOff"
+
+
+def clear_power_key(root, ns):
+    """Every keybind of the power key does nothing (action None); one is added if there is none.
+    Returns whether anything changed."""
+    q = (lambda t: f"{{{ns}}}{t}") if ns else (lambda t: t)
+    keyboard = root.find(q("keyboard"))
+    if keyboard is None:
+        keyboard = ET.SubElement(root, q("keyboard"))
+    binds = [b for b in keyboard.findall(q("keybind")) if "poweroff" in (b.get("key") or "").replace("_", "").lower()]
+    changed = False
+    if not binds:
+        binds = [ET.SubElement(keyboard, q("keybind"), {"key": POWER_KEY})]
+        changed = True
+    for b in binds:
+        actions = list(b)
+        if len(actions) == 1 and actions[0].tag == q("action") and actions[0].get("name") == "None" and not list(actions[0]):
+            continue
+        for a in actions:
+            b.remove(a)
+        ET.SubElement(b, q("action"), {"name": "None"})
+        changed = True
+    return changed
+
+
+def main():
+    if len(sys.argv) < 4 or sys.argv[1] not in ("yes", "no"):
+        sys.exit(__doc__)
+    want, home, user = sys.argv[1], sys.argv[2], sys.argv[3]
+    check = "--check" in sys.argv[4:]
+    path = os.path.join(home, ".config", "labwc", "rc.xml")
+    changed = False
+    if os.path.exists(path):
+        tree = parse(path)
+    elif os.path.exists(SYSTEM):
+        tree, changed = parse(SYSTEM), True
+    else:
+        tree, changed = ET.ElementTree(ET.Element("labwc_config")), True
+    root = tree.getroot()
+    ns = root.tag[1:].split("}")[0] if root.tag.startswith("{") else ""
+    tag = f"{{{ns}}}touch" if ns else "touch"
+    touches = root.findall(tag)
+    if not touches:
+        touches = [ET.SubElement(root, tag, {"deviceName": ""})]
+        changed = True
+    for touch in touches:
+        if touch.get("mouseEmulation") != want:
+            touch.set("mouseEmulation", want)
+            changed = True
+    changed |= clear_power_key(root, ns)
+    if changed and not check:
+        if ns:
+            ET.register_namespace("", ns)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".rc.xml.")
+        with os.fdopen(fd, "wb") as out:
+            tree.write(out, encoding="utf-8", xml_declaration=True)
+            out.write(b"\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        for p in (os.path.dirname(path), path):
+            shutil.chown(p, user, user)
+    print("changed" if changed else "unchanged")
+
+
+if __name__ == "__main__":
+    main()

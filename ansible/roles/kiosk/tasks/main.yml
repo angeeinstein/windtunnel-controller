@@ -77,11 +77,12 @@
     mode: "0755"
 
 # Touch as touch, not as mouse clicks (D49): labwc's <touch mouseEmulation> in the desktop
-# user's rc.xml. A signal makes the running labwc read it again. Run from the checkout, so a
-# dry run (./windtunnel plan) works before anything is installed.
-- name: Let the touchscreen send touch (labwc)
+# user's rc.xml; and the power key does nothing there, so the desktop's own shutdown menu does
+# not open over the UI's. A signal makes the running labwc read it again. Run from the
+# checkout, so a dry run (./windtunnel plan) works before anything is installed.
+- name: Let the touchscreen send touch, and leave the power key to the UI (labwc)
   ansible.builtin.command:
-    argv: "{{ ['/usr/bin/python3', role_path ~ '/files/kiosk-touch',
+    argv: "{{ ['/usr/bin/python3', role_path ~ '/files/kiosk-labwc',
                'yes' if wt_kiosk_touch_mouse_emulation | bool else 'no', wt_home, wt_user]
               + (['--check'] if ansible_check_mode else []) }}"
   register: kiosk_touch
