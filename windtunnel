@@ -107,6 +107,14 @@ check_account() {
   die "run this as your normal (desktop) user, not root; sudo is used where needed. (Only the demo profile may run as root.)"
 }
 
+# The backend runs as its own system account, windtunnel: a login user of that name would be
+# turned into it (no shell, its home moved), so the desktop could no longer log in.
+check_user_name() {
+  [[ "$(admin_user)" != windtunnel ]] && return 0
+  die "your user is called windtunnel, the name of the backend's own system account. Nothing was changed.
+Flash the SSD again with another user name in Raspberry Pi Imager (your name, for example), then run the installer."
+}
+
 # ---- One change at a time ---------------------------------------------------------------
 #
 # Updates, repairs and setup take a kernel lock (flock), from a terminal or from the UI
@@ -210,6 +218,7 @@ make_config() {
 
 cmd_setup() {
   check_account
+  check_user_name
   hold_lock
   ensure_toolchain
   make_config

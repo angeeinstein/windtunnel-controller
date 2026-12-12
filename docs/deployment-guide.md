@@ -53,7 +53,9 @@ brown out. `./windtunnel info` shows whether the Pi has seen undervoltage.
    * Device *Raspberry Pi 5*, operating system *Raspberry Pi OS (64-bit)* (the one
      **with desktop**, current release, Debian 13 "Trixie"), storage: the SSD.
    * In the customisation ("Edit settings"): host name `windtunnel`; a user name and
-     password (this is your account on the Pi; the touchscreen logs in as this user);
+     password (this is your account on the Pi; the touchscreen logs in as this user). The
+     user name must **not** be `windtunnel`: that is the backend's own system account, and
+     the installer stops when your user has that name;
      time zone `Europe/Vienna` and your keyboard layout; under *Services* enable SSH.
    * **Leave Wi-Fi empty.** The built-in Wi-Fi becomes the tunnel's access point. (If
      you set it anyway, the Pi uses it for the installation; at the next restart the
