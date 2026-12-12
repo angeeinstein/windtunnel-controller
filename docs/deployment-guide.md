@@ -30,7 +30,7 @@ The roles (in `ansible/roles/`) and which profile uses them:
 
 | Role | tunnel | demo | What it does |
 |---|---|---|---|
-| `base` | yes | yes | Packages, time zone, language, journal limits, secrets. Tunnel only: host name `windtunnel`, chrony (time for the nodes), `config.txt` (fan PWM on GPIO12, RTC battery charging). |
+| `base` | yes | yes | Packages, time zone, language, journal limits, secrets. Tunnel only: host name `windtunnel`, chrony (time for the nodes), `config.txt` (RTC battery charging). |
 | `network` | yes | – | The Wi-Fi access point `windtunnel` at 10.42.0.1, DHCP and DNS for it, `windtunnel.local`, no internet for its devices. |
 | `kiosk` | yes | – | Automatic login, Chromium full screen on the UI, the UI's own keyboard, touch as touch. |
 | `app` | yes | yes | Backend, web UI, node firmware download, `config.toml`, the backend service. |
@@ -72,9 +72,8 @@ brown out. `./windtunnel info` shows whether the Pi has seen undervoltage.
    toolchain into `.venv`, asks for the Wi-Fi country (`AT`) and the time zone
    (`Europe/Vienna`), and applies everything. It asks for your password once (sudo).
    The first run takes a while (packages, the web UI build, the node firmware download).
-5. **Restart** when it says so (`sudo reboot`): the fan PWM and the RTC charging are
-   boot settings. After the restart the backend finds the fan PWM by itself (by its
-   device, not a `pwmchip` number, which can change between boots).
+5. **Restart** when it says so (`sudo reboot`), for example when the RTC charging (a boot
+   setting) changed.
 6. The touchscreen shows the UI. The access point `windtunnel` is up at `10.42.0.1`.
    `./windtunnel info` shows the Wi-Fi passphrase and the admin PIN (4 digits; change it
    in the UI under System, Change PIN).
@@ -169,7 +168,7 @@ the installer as that user (not root).
 A demo container can work with real ESP32 nodes on your own Wi-Fi: flashing over USB,
 adoption, configuration, live sensor values, the balance calibration and updates over the
 air, all as on the tunnel. The fan stays simulated. What only the Pi can show (its access
-point, the fan PWM, the touchscreen, the RTC) still needs the Pi.
+point, the touchscreen, the RTC) still needs the Pi.
 
 1. **In the container**, in `~/windtunnel-controller/config/local.yml` (or
    `/root/windtunnel-controller/config/local.yml`):
@@ -317,7 +316,7 @@ next apply.
 | The access point is not visible | `nmcli connection show wt-ap`; `sudo nmcli connection up wt-ap`. Check the Wi-Fi country (`wt_wifi_country`) and `journalctl -u NetworkManager`. |
 | Devices on the access point have no internet | Intended (`wt_ap_share_internet: false`): the access point offers no gateway, so they keep their own (cable, mobile data). |
 | `windtunnel.local` does not open on a laptop | Use `http://10.42.0.1/` or `http://windtunnel/`. |
-| The fan does not react (hardware mode) | Restarted after the first install? `pinctrl get 12` must show `PWM0_CHAN0`; `ls -l /sys/class/pwm/`. The backend's log says which `pwmchip` it found. Check the module's output with a multimeter. |
+| The fan does not react (hardware mode) | The Tunnel screen says why it can't start (no output chosen for the fan, its node offline or not set up safely, D70). Is the fan node online, with *drives the fan* on its output? Check the 0–10 V output at the drive's BNC input with a multimeter. |
 | The clock is wrong | The RTC battery may be empty and there was no internet. Connect the uplink (chrony syncs), or set the time in the UI (System → *Time* → **Set time by hand**, offered while the clock is not synced). |
 | The node firmware is missing | Apply needs internet once to download it; `./windtunnel info` shows whether it is there. |
 | The touchscreen shows the desktop instead of the UI | `wt_kiosk` must be true; apply, then restart. `./windtunnel logs kiosk`. |

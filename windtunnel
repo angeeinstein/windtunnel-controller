@@ -362,7 +362,7 @@ print(json.loads(row[0]) if row else "")
     printf 'Service:    %-17s %s\n' "$unit" "${state:-unknown}"
   done
   [[ ! -e /run/reboot-required ]] ||
-    echo "Restart needed: a boot setting changed (e.g. the fan PWM or the RTC battery). sudo reboot"
+    echo "Restart needed: a boot setting changed (config.txt). sudo reboot"
 }
 
 cmd_logs() {

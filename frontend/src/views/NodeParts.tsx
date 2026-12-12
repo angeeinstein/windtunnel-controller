@@ -25,7 +25,7 @@ const MIN_MS = 50;
 const MAX_MS = 600_000;
 
 /** Drivers that drive something, as the node card knows them without the driver list. */
-const OUTPUT_DRIVERS = new Set(['servo_pwm', 'gpio_out', 'pwm_out', 'rgb_led']);
+const OUTPUT_DRIVERS = new Set(['servo_pwm', 'gpio_out', 'pwm_out', 'gp8403', 'rgb_led']);
 
 export const hasOutputs = (desc: DriverDesc | undefined): boolean => !!desc?.channels.some((c) => c.dir === 'out');
 
@@ -53,7 +53,7 @@ function valueSpec(driver: string, params: Record<string, unknown>, desc?: Drive
     const hi = paramNum(params, desc, 'max_deg') ?? Infinity;
     return { unit: '°', min: lo, max: hi, onOff: false };
   }
-  return { unit: '%', min: 0, max: 100, onOff: false }; // pwm_out duty, rgb_led brightness
+  return { unit: '%', min: 0, max: 100, onOff: false }; // pwm_out duty, gp8403 level, rgb_led brightness
 }
 
 /** "switches off", in what that means for each driver. */
@@ -62,6 +62,7 @@ const OFF: Record<string, string> = {
   pwm_out: 'no signal: the pin is let go, and its pull resistor decides',
   gpio_out: 'the pin is let go (high impedance), and its pull resistor decides',
   rgb_led: 'the LEDs go dark',
+  gp8403: 'the output goes to 0 V',
 };
 
 function valueText(driver: string, params: Record<string, unknown>, v: number | undefined): string {
@@ -390,5 +391,59 @@ function AddComponent({ close, drivers, taken, onAdd }: { close: Close; drivers:
         </span>
       </div>
     </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- the fan's output (D70)
+/* The fan's setpoint comes from a node output wired to the drive cabinet's 0–10 V input: a PWM
+   output into a PWM-to-0–10 V module, or a 0–10 V DAC. The server lets the fan run only while that
+   output starts at 0 %, follows at once and goes to 0 % within 1 s without commands
+   (outputs.py, _fan_not_safe); the dialog sets this when the output is chosen, and says what is off. */
+
+export const FAN_DRIVERS = ['pwm_out', 'gp8403'];
+export const FAN_FAILSAFE_MS = 500;
+
+/** Why this output's setup can't drive the fan, or null. */
+export function fanSetupProblem(c: { params: Record<string, unknown>; failsafe?: Record<string, unknown> }, desc: DriverDesc | undefined): string | null {
+  const f = failsafeOf(c);
+  if (f.action !== 'value' || f.value !== 0 || f.timeout_ms > 1000 || f.timeout_ms < 300)
+    return 'The fan needs: if no command arrives, the value 0 % after 0.3 to 1 s (the failsafe below). A shorter wait would stop the fan on a small Wi-Fi delay.';
+  if ((paramNum(c.params, desc, 'initial') ?? 0) !== 0) return 'The fan needs initial at 0 %: the value after start, before the first command.';
+  if ((paramNum(c.params, desc, 'max_rate_pct_s') ?? 0) !== 0) return 'The fan needs max rate pct s at 0 (no fade): the drive ramps by itself.';
+  return null;
+}
+
+/** "Drives the fan" for an output that can (Configure). other: what drives it now instead, in
+    words, or null. locked: the fan runs, so its output can't change now. */
+export function FanChoice({
+  on,
+  other,
+  locked,
+  problem,
+  onChange,
+}: {
+  on: boolean;
+  other: string | null;
+  locked: boolean;
+  problem: string | undefined;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <div className="fsedit" style={{ gridColumn: '1/-1' }}>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 15 }}>
+        <input type="checkbox" style={{ width: 20, height: 20 }} checked={on} disabled={locked} onChange={(e) => onChange(e.target.checked)} /> Drives the fan:
+        wired to the drive cabinet's 0–10 V setpoint input
+      </label>
+      {on ? (
+        <span className="hint muted">
+          The fan's power goes here. It starts at 0 %, follows at once, and goes to 0 % when no command arrives within its failsafe wait (a
+          dropped Wi-Fi link, a stopped computer). It has no slider: the fan is run from the Tunnel screen.
+        </span>
+      ) : other ? (
+        <span className="hint muted">{other}</span>
+      ) : null}
+      {locked ? <span className="hint muted">Stop the fan first to change which output drives it.</span> : null}
+      {problem ? <span className="hint err-text">{problem}</span> : null}
+    </div>
   );
 }

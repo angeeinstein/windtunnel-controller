@@ -402,7 +402,9 @@ are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
   unknown pins, params and `uses` keys are errors; unknown other fields are
   warnings; `version`, if given, must equal the driver's version; pins are
   checked against the node's chip ([pin rules](#pin-rules-per-chip));
-  duplicate I²C address on one bus; at most as many `i2c_bus` as the chip
+  duplicate I²C address on one bus (two `gp8403` at one address are the
+  chip's two outputs: they must use different `output`s and the same
+  `range_v`); at most as many `i2c_bus` as the chip
   has I²C controllers, as many `servo_pwm` and `pwm_out` together as it has
   LED PWM channels, and as many different PWM frequencies as it has LED PWM
   timers (4; every servo runs at 50 Hz), as many `rgb_led` as it has RMT
@@ -417,7 +419,7 @@ are joined with `; `. `crashes` and `brownouts` are the counts (safe mode at
 * `failsafe` is only allowed on drivers with an output channel:
   `timeout_ms` 50–600000 (default 1000), `action` `hold|value|disable`,
   `value` required for `value` (servo: within min_deg..max_deg; gpio_out: 0 or 1;
-  pwm_out: 0–100; rgb_led: 0–100, the brightness).
+  pwm_out and gp8403: 0–100; rgb_led: 0–100, the brightness).
 * **config_hash** = `"sha256:"` + hex SHA-256 of the **canonical JSON** of the
   config object as received:
   * object keys sorted (UTF-8 byte order = code point order), no whitespace;
@@ -616,7 +618,7 @@ Shape as in the spec, plus:
   that held its position in failsafe moves on rate-limited.
 * Limits are applied on the node: servo angles are clamped to
   min_deg..max_deg and rate-limited by `max_rate_deg_s`; gpio_out treats
-  values ≥ 0.5 as 1; pwm_out clamps to 0–100 % and fades at
+  values ≥ 0.5 as 1; pwm_out and gp8403 clamp to 0–100 % and fade at
   `max_rate_pct_s`; rgb_led clamps `level` and `sat` to 0–100 % and wraps
   `hue` into 0–360° (360 is 0, −90 is 270). A value that is not a number is
   refused.
@@ -630,6 +632,16 @@ Shape as in the spec, plus:
   `disable` stops the pulses and lets the pin float (high impedance, like
   gpio_out), so a pull resistor decides the level; the next setpoint fades up
   from 0 %.
+* An analogue output (`gp8403`) is set to `initial` at start, before the
+  first setpoint. Failsafe `value` goes to the value (faded like a
+  setpoint; at once with `max_rate_pct_s` 0), `disable` sets 0 V at once;
+  the next setpoint fades up from 0 %. When the component stops (removed or
+  changed by a new config, or the node stopping its components) the output
+  is set to 0 V first. The chip itself is not reset when the node restarts,
+  so at every boot, before the stored config is checked (and also when it
+  is then not applied: safe mode, a config this firmware refuses), every
+  `gp8403` output the stored config names is set to 0 V (see **gp8403**
+  below).
 * RGB LEDs (`rgb_led`) show white at `initial` from start until the first
   setpoint; every change shows at once, without a fade. Failsafe `hold` keeps
   the colour, `value` sets the brightness (`level`) and keeps hue and
@@ -638,10 +650,11 @@ Shape as in the spec, plus:
   the next setpoint, for any of the three, turns them on again.
 * The commanded value is reported as input channel `aoa.angle_cmd` at 10 Hz
   (`gpio_out`: `state_cmd` on change and every 1 s; `pwm_out`: `duty_cmd` on
-  change, at most every 100 ms while it fades, and every 1 s; `rgb_led`:
+  change, at most every 100 ms while it fades, and every 1 s; `gp8403`:
+  `level_cmd` likewise, the level the chip took; `rgb_led`:
   `level_cmd`, `hue_cmd` and `sat_cmd`, each on change and every 1 s); `null`
   while the output is not driven (`rgb_led`: `level_cmd` while failsafe
-  `disable` has turned the LEDs off).
+  `disable` has turned the LEDs off; `gp8403`: while its writes fail).
 
 ### Commands
 
@@ -748,6 +761,7 @@ Channels are `<component id>.<channel>`. Values are raw sensor units.
 | `pulse_counter` | `pin` (input) | `edge` rising/falling (rising), `pull` up/down/none (up), `pulses_per_rev` 1–1000 (1), `min_gap_us` 0–100000 (20, well below the 50 µs between pulses at 20 kHz, as the interrupt's own timing varies), `timeout_ms` 100–60000 (2000), `rate_hz` 1–100 (10) | `rpm` rpm | – |
 | `gpio_out` | `pin` (output) | `initial` (false), `invert`, `open_drain` | out `state`, in `state_cmd` | – |
 | `pwm_out` | `pin` (output) | `freq_hz` 1–40000 (1000), `invert`, `initial` 0–100 % (0), `max_rate_pct_s` 0–10000, 0 = at once (0) | out `duty` %, in `duty_cmd` % | – |
+| `gp8403` | – (`uses.bus`) | `address` 88–95 = 0x58–0x5F (88), `output` 0/1 (0), `range_v` 10/5 (10), `initial` 0–100 % (0), `max_rate_pct_s` 0–10000, 0 = at once (0) | out `level` % (of the range), in `level_cmd` % | – |
 | `rgb_led` | `data` (output) | `count` 1–300 (1), `order` grb/rgb/brg/rbg/gbr/bgr (grb), `limit_pct` 1–100 (100), `initial` 0–100 % (0) | out `level` %, `hue` deg, `sat` %; in `level_cmd` %, `hue_cmd` deg, `sat_cmd` % | – |
 | `adc` | `pin` (analog, ADC1) | `atten` 0/2.5/6/12 dB (12), `rate_hz` 1–1000 (10), `avg` 1–64 (4) | `raw` counts, `mv` mV | – |
 | `sim` | – | `waveform` sine/step/noise, `rate_hz` (10), `amplitude` (1), `offset` (0), `period_s` (10), `noise` (0) | `value` (every sample `st` = 1) | – |
@@ -767,7 +781,8 @@ Driver behaviour:
   BME280 set up again each time) until a good reading comes back, the reads
   in between giving `null` without touching the bus. A chip missing at start is reported at once.
   Each address on a bus belongs to one device; only `ads1115` inputs share
-  one (they are inputs of the same chip).
+  one (they are inputs of the same chip), and the two `gp8403` outputs of a
+  chip.
 * **ads1115**: one component per input; the components at one address are
   inputs of one chip. Every conversion is a single shot: write the config
   word (input, range, data rate, start), wait, read the config back (done,
@@ -787,7 +802,8 @@ Driver behaviour:
   counted with its wait, 10 % for a slow chip clock, and its three transfers
   at the bus clock). At 400 kHz that is four inputs at 100 Hz, or eight at
   10 Hz. All devices on one bus together may keep it busy at most 60 % of
-  the time (counted in clock cycles: 9 a byte); long reads get a timeout
+  the time (counted in clock cycles: 9 a byte; the error is on the bus's
+  `freq_hz`); long reads get a timeout
   that grows with their length and the bus clock. `mv` = the mean of `avg` conversions × `range_v` / 32768, signed for
   a difference, stamped at the middle of the conversions; the ends of the
   scale (±32767 counts) are sent with `st` 5.
@@ -876,6 +892,75 @@ Driver behaviour:
   timer counts one 80 MHz clock (APB; PLL_F80M on the C5 and C6), so servos
   and PWM outputs of any frequency can run side by side. `invert` inverts the
   pin in the GPIO matrix, so an inverted output is high from the first moment.
+* **gp8403**: the GP8403 2-output 12-bit DAC with 0–5 V or 0–10 V outputs
+  (DFRobot DFR0971), e.g. the 0–10 V setpoint input of the fan's drive. One
+  component per output (`output` 0 = VOUT0, 1 = VOUT1). Write-only: register
+  0x01 sets the range of both outputs together (0x00 = 0–5 V, 0x11 =
+  0–10 V), 0x02 (VOUT0) and 0x04 (VOUT1) take the 12-bit code shifted left
+  by 4, low byte first; output = code / 4095 × range (as DFRobot's library and
+  ESPHome's driver do). `level` 0–100 % of `range_v` gives code 0–4095
+  (steps of 2.4 mV at 10 V). Faded on the actuator tick, written in the
+  polling task (every 10 ms) when the code changes, so a stuck bus never
+  holds up the actuators; the range and the value again once a second (in
+  this order: the same range changes nothing, and a chip that lost power for
+  a moment comes back at 0 V until the value comes). Where the chip's state
+  is not known, at start and after failed writes, it is set in three steps:
+  0 V, the range, the value, so a chip still at its other range (10 V where
+  the config says 5) never shows twice the level. A failed write is tried
+  again at the next poll; after 3 in a row the component reports the error
+  ("no GP8403 answers at 0x58 (is it plugged in?)", the bus stuck),
+  `level_cmd` is `null` with `st` 3 or 2, and the chip is tried every 200 ms
+  until a write goes through. When the component stops, 0 V is tried 3
+  times (each bounded by the transfer timeout, about 11 ms at 400 kHz), and
+  a failure is logged. The chip's non-volatile store (its value at
+  power-up) is never written. Its state has `level` (what the chip took,
+  `null` while failing), `volts` and `target`. Counted on its bus as 100
+  writes a second.
+  **0 V at every boot:** the chip keeps its voltage while the node restarts
+  (a crash, a watchdog, an update, `node.reboot`). So the first thing the
+  node does with its stored config, before WiFi and before checking it
+  (`config_service::boot`, right after the pins it names are released), is
+  to write code 0 to every `gp8403` output it names: the bus pins and clock
+  come from the config's `i2c_bus` (read leniently, so also from a config
+  this firmware refuses, and also in safe mode); outputs whose bus is
+  missing, or whose pins are not I²C pins on this chip, are left out
+  (`core/gp8403.cpp`, host-tested). Only the data register is written, not
+  the range nor the non-volatile store. Each bus has 100 ms: every output is
+  tried once, and once more if that failed and time is left; an output
+  reached after the bus has used up its time (a stuck bus times out every
+  write) is skipped. So a stuck bus or a missing chip delays the boot by
+  about 0.1 s a bus at most; a failure ("could not set 0 V") and a skipped
+  output ("skipped: the bus used up its 100 ms") are logged, and the boot
+  goes on. The log line "GP8403 outputs done … ms after
+  start" says when. From the reset that is the boot itself, roughly 0.3–0.5
+  s (bootloader, which checks the image, then the app's start), and after a
+  crash also the panic handler and the core dump written to flash, about
+  1–2 s in all. Then, unless in safe mode, the component starts at
+  `initial`.
+  **Never left behind:** a new config that no longer names an output (it
+  was removed, or moved to another address, output or bus) would leave it
+  out of the next boot's pass. So before such a config is stored, each of
+  those outputs is set to 0 V: by its running component
+  (`off_before_removal`), or, with none running (safe mode), through a bus
+  of the node's own as at boot, unless a running component uses those pins.
+  `config.clear` does the same for all of them before it erases the config.
+  An output whose 0 V write fails there (the chip unplugged, a stuck bus,
+  its pins in use) goes into a list in NVS (`dac_zero`: address, output,
+  bus pins, clock, pull-ups) before the config is stored, so the config can
+  still change while nothing is left that would never be reached. The boot
+  pass sets the listed outputs to 0 V as well (same rules), and every config
+  change tries them again; an entry leaves the list once set to 0 V, or
+  once the stored config names that output again (its component then sets
+  it). While the list is not empty, each entry is a config warning
+  (`config_warnings` in `hello`, `warnings` of `config.set`): "GP8403 at
+  0x58, output 0 (SDA 21 / SCL 22), removed from the config, could not be
+  set to 0 V: it may still give a voltage. …". A factory reset keeps the
+  list.
+  A restart the node is told to make (`node.reboot`, `node.factory_reset`,
+  the reboot after an update and the update's rollback, and the restart
+  when no network socket is left) stops every component first
+  (`components::restart`), so the output is at 0 V at once, not only after
+  the boot; should stopping hang, the node restarts 2 s later anyway.
 * **rgb_led**: WS2812, WS2812B and SK6812 (RGB) LEDs on one data line, sent
   by an RMT channel at 0.1 µs steps (a 0 bit 0.3 µs high and 0.9 µs low, a 1
   bit 0.9 µs high and 0.3 µs low, then 280 µs low so the LEDs take the
@@ -967,7 +1052,10 @@ and the S2's GPIO 46), the ADC calibration and its `mv` values, servo pulses
 at 14-bit resolution, `rgb_led` (colours, `order`, a strip of many LEDs while
 WiFi is busy, failsafe `disable`, the board's own RGB LED taken over from the
 status LED and given back, and the status LED itself, now sent by the same
-code), `pwm_out` beside a servo (both on the 80 MHz clock;
+code), `gp8403` (0 V and full scale at both ranges and outputs, the two
+outputs of one chip, a fade, failsafe `value` 0 and `disable`, the chip
+unplugged and plugged in again, its voltage while the node restarts, and
+which address each A0–A2 setting gives), `pwm_out` beside a servo (both on the 80 MHz clock;
 the C5 and C6 count PLL_F80M where they took the crystal before) at 1 kHz,
 25 kHz and the chip's lowest frequency, with 0 %, 100 %, `invert`, a fade
 and failsafe `disable`, HX711 reads at 80 SPS on a single-core chip while WiFi

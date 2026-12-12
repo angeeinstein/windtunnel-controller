@@ -60,7 +60,7 @@ void reboot_after(uint32_t ms) {
   static esp_timer_handle_t t = nullptr;
   if (!t) {
     esp_timer_create_args_t a = {};
-    a.callback = [](void*) { esp_restart(); };
+    a.callback = [](void*) { components::restart("requested by the server"); };
     a.name = "reboot";
     esp_timer_create(&a, &t);
   }

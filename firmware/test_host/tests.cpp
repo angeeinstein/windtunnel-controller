@@ -17,6 +17,7 @@
 #include "actuator.hpp"
 #include "ads1115.hpp"
 #include "as5600.hpp"
+#include "gp8403.hpp"
 #include "batch.hpp"
 #include "bme280.hpp"
 #include "board.hpp"
@@ -332,11 +333,12 @@ static const cJSON* find_by(const cJSON* arr, const char* key, const char* value
 
 static void test_catalog() {
   const std::string& js = catalog_json();
-  CHECK(js.size() < 12 * 1024);  // must fit one message with the envelope
+  // One message (at most 16 KiB, node-protocol.md) with the envelope and room for more drivers.
+  CHECK(js.size() < 14 * 1024);
   Json j(js);
   CHECK(cJSON_IsArray(j.p));
   for (const char* d : {"i2c_bus", "sdp8xx", "ads1115", "bme280", "as5600", "hx711", "servo_pwm", "gpio_in",
-                        "pulse_counter", "gpio_out", "pwm_out", "rgb_led", "adc", "sim"})
+                        "pulse_counter", "gpio_out", "pwm_out", "gp8403", "rgb_led", "adc", "sim"})
     CHECK(find_by(j.p, "driver", d) != nullptr);
 
   // hx711 entry in the shape of node-protocol.md
@@ -407,6 +409,37 @@ static void test_catalog() {
   CHECK_EQ(std::string(cJSON_GetObjectItem(duty_cmd, "dir")->valuestring), std::string("in"));
   CHECK_EQ(std::string(cJSON_GetObjectItem(duty_cmd, "unit")->valuestring), std::string("%"));
   CHECK_EQ(cJSON_GetObjectItem(duty_cmd, "nominal_rate_hz")->valueint, 1);
+  // gp8403: on an I2C bus, no pins; level in % of the range, level_cmd at least once a second
+  const cJSON* dac = find_by(j.p, "driver", "gp8403");
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(dac, "pins")), 0);
+  const cJSON* dac_bus = find_by(cJSON_GetObjectItem(dac, "uses"), "name", "bus");
+  CHECK(dac_bus && std::string(cJSON_GetObjectItem(dac_bus, "driver")->valuestring) == "i2c_bus");
+  const cJSON* dparams = cJSON_GetObjectItem(dac, "params");
+  CHECK_EQ(cJSON_GetArraySize(dparams), 5);
+  const cJSON* daddr = find_by(dparams, "name", "address");
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(daddr, "values")), 8);
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(daddr, "values"), 0)->valueint, 0x58);
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(daddr, "values"), 7)->valueint, 0x5F);
+  CHECK_EQ(cJSON_GetObjectItem(daddr, "default")->valueint, 0x58);
+  const cJSON* dout_p = find_by(dparams, "name", "output");
+  CHECK_EQ(cJSON_GetArraySize(cJSON_GetObjectItem(dout_p, "values")), 2);
+  CHECK_EQ(cJSON_GetObjectItem(dout_p, "default")->valueint, 0);
+  const cJSON* drange = find_by(dparams, "name", "range_v");
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(drange, "values"), 0)->valueint, 10);
+  CHECK_EQ(cJSON_GetArrayItem(cJSON_GetObjectItem(drange, "values"), 1)->valueint, 5);
+  CHECK_EQ(cJSON_GetObjectItem(drange, "default")->valueint, 10);
+  const cJSON* dinit = find_by(dparams, "name", "initial");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(dinit, "type")->valuestring), std::string("float"));
+  CHECK_EQ(cJSON_GetObjectItem(dinit, "max")->valueint, 100);
+  CHECK_EQ(cJSON_GetObjectItem(dinit, "default")->valueint, 0);
+  const cJSON* dfade = find_by(dparams, "name", "max_rate_pct_s");
+  CHECK_EQ(cJSON_GetObjectItem(dfade, "default")->valueint, 0);
+  const cJSON* dlevel = find_by(cJSON_GetObjectItem(dac, "channels"), "name", "level");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(dlevel, "dir")->valuestring), std::string("out"));
+  CHECK_EQ(std::string(cJSON_GetObjectItem(dlevel, "unit")->valuestring), std::string("%"));
+  const cJSON* dcmd = find_by(cJSON_GetObjectItem(dac, "channels"), "name", "level_cmd");
+  CHECK_EQ(std::string(cJSON_GetObjectItem(dcmd, "dir")->valuestring), std::string("in"));
+  CHECK_EQ(cJSON_GetObjectItem(dcmd, "nominal_rate_hz")->valueint, 1);
   // rgb_led: one data pin; level, hue and sat, each with its _cmd reported at least once a second
   const cJSON* rgb = find_by(j.p, "driver", "rgb_led");
   CHECK_EQ(std::string(cJSON_GetObjectItem(rgb, "title")->valuestring), std::string("RGB LEDs (WS2812, addressable)"));
@@ -833,7 +866,8 @@ static void test_config_i2c() {
                 ads((std::string("c") + std::to_string(chip) + in).c_str(), in, 100, 72 + chip);
   CHECK(on(twelve).ok());
   ValidationResult slow_bus = on(twelve, 120000);
-  CHECK(has_issue(slow_bus.errors, "c3a2", "params.rate_hz", "the devices on bus 'b' together"));
+  CHECK(has_issue(slow_bus.errors, "b", "params.freq_hz", "the devices on this bus together"));
+  CHECK(has_issue(slow_bus.errors, "b", "params.freq_hz", "raise freq_hz, lower rate_hz or avg of its sensors"));
   CHECK(!has_issue(slow_bus.errors, "c0a2", "params.rate_hz", "cannot convert that fast"));
 
   // Other devices need addresses of their own
@@ -862,6 +896,54 @@ static void test_config_i2c() {
                      R"({"id":"y","driver":"as5600","uses":{"bus":"b"},"params":{"address":64,"rate_hz":70,"avg":4}})").errors,
                   "y", "params.rate_hz", "the AS5600s together"));
   CHECK(has_issue(on(R"({"id":"x","driver":"as5600","uses":{"bus":"b"},"params":{"zero_deg":361}})").errors, "x", "params.zero_deg"));
+
+  // GP8403: the two outputs of one chip share its address and its range
+  auto dac = [](const char* id, int output, int range_v = 10, int address = 88) {
+    return std::string(R"({"id":")") + id + R"(","driver":"gp8403","uses":{"bus":"b"},"params":{"address":)" +
+           std::to_string(address) + R"(,"output":)" + std::to_string(output) + R"(,"range_v":)" +
+           std::to_string(range_v) + "}}";
+  };
+  ValidationResult g = on(R"({"id":"fan","driver":"gp8403","uses":{"bus":"b"}})");
+  if (!g.ok()) dump(g.errors);
+  CHECK(g.ok());
+  const ComponentConfig& fan = g.config.components[1];
+  CHECK_EQ(fan.params.integer("address"), 0x58);
+  CHECK_EQ(fan.params.integer("output"), 0);
+  CHECK_EQ(fan.params.num("range_v"), 10.0);
+  CHECK_EQ(fan.params.num("initial"), 0.0);
+  CHECK_EQ(fan.params.num("max_rate_pct_s"), 0.0);
+  CHECK(has_issue(g.warnings, "fan", "failsafe", "no failsafe given"));  // an output
+  CHECK(on(dac("a", 0) + "," + dac("c", 1)).ok());
+  CHECK(on(dac("a", 0, 5) + "," + dac("c", 1, 5)).ok());
+  CHECK(has_issue(on(dac("a", 0) + "," + dac("c", 0)).errors, "c", "params.output",
+                  "output 0 of the GP8403 at 0x58 on bus 'b' is already used by a"));
+  CHECK(has_issue(on(dac("a", 0) + "," + dac("c", 1, 5)).errors, "c", "params.range_v",
+                  "both outputs of the GP8403 at 0x58 on bus 'b' have one range: set range_v to 10 as a has"));
+  // a third output on one chip always repeats one of the two
+  CHECK(has_issue(on(dac("a", 0) + "," + dac("c", 1) + "," + dac("d", 1)).errors, "d", "params.output", "already used by c"));
+  CHECK(on(dac("a", 0) + "," + dac("c", 0, 5, 89) + "," + dac("d", 1, 10, 95)).ok());  // other chips, other ranges
+  CHECK(has_issue(on(dac("a", 0, 10, 87)).errors, "a", "params.address"));
+  CHECK(has_issue(on(dac("a", 2)).errors, "a", "params.output"));
+  CHECK(has_issue(on(dac("a", 0, 12)).errors, "a", "params.range_v"));
+  CHECK(has_issue(on(R"({"id":"a","driver":"gp8403"})").errors, "a", "uses.bus", "missing"));
+  CHECK(has_issue(on(R"({"id":"a","driver":"gp8403","uses":{"bus":"b"},"params":{"initial":101}})").errors, "a", "params.initial"));
+  CHECK(on(R"({"id":"a","driver":"gp8403","uses":{"bus":"b"},"params":{"initial":100,"max_rate_pct_s":10000},)"
+           R"("failsafe":{"timeout_ms":1000,"action":"value","value":0}})").ok());
+  CHECK(on(R"({"id":"a","driver":"gp8403","uses":{"bus":"b"},"failsafe":{"action":"disable"}})").ok());
+  CHECK(has_issue(on(R"({"id":"a","driver":"gp8403","uses":{"bus":"b"},"failsafe":{"action":"value","value":101}})").errors,
+                  "a", "failsafe.value", "0..100"));
+  CHECK(has_issue(on(R"({"id":"a","driver":"gp8403","uses":{"bus":"b"},"failsafe":{"action":"value","value":-1}})").errors,
+                  "a", "failsafe.value", "0..100"));
+  // Bus time: at most 100 writes a second each; one fits even at 10 kHz, two do not
+  CHECK(on(dac("a", 0), 10000).ok());
+  CHECK(has_issue(on(dac("a", 0) + "," + dac("c", 1), 10000).errors, "b", "params.freq_hz",
+                  "(a gp8403 output counts as 100 writes a second)"));
+  std::string many;
+  for (int a = 88; a <= 90; ++a)
+    for (int o = 0; o < 2; ++o)
+      many += std::string(many.empty() ? "" : ",") + dac(("d" + std::to_string(a) + std::to_string(o)).c_str(), o, 10, a);
+  CHECK(on(many).ok());
+  CHECK(has_issue(on(many, 10000).errors, "b", "params.freq_hz", "the devices on this bus together"));
 }
 
 // Applying a config keeps components whose own config compares equal.
@@ -1382,6 +1464,209 @@ static void test_as5600() {
   CHECK(std::fabs(mean_deg(neg, 2) - 345) < 1e-9);
 }
 
+static void test_gp8403() {
+  using namespace gp8403;
+  // % of the range -> 12-bit code, clamped
+  CHECK_EQ(code(0), uint16_t(0));
+  CHECK_EQ(code(100), uint16_t(4095));
+  CHECK_EQ(code(50), uint16_t(2048));  // 2047.5 rounds up
+  CHECK_EQ(code(25), uint16_t(1024));
+  CHECK_EQ(code(0.01f), uint16_t(0));
+  CHECK_EQ(code(0.0123f), uint16_t(1));  // a step is 0.0244 %
+  CHECK_EQ(code(101), uint16_t(4095));
+  CHECK_EQ(code(-5), uint16_t(0));
+  CHECK_EQ(code(NAN), uint16_t(0));  // never a voltage from a broken value
+  CHECK_EQ(code(INFINITY), uint16_t(4095));
+  CHECK_EQ(code(-INFINITY), uint16_t(0));
+  // registers and range
+  CHECK_EQ(int(reg_output(0)), 0x02);
+  CHECK_EQ(int(reg_output(1)), 0x04);
+  CHECK_EQ(int(range_byte(10)), 0x11);
+  CHECK_EQ(int(range_byte(5)), 0x00);
+  CHECK_EQ(int(kRegRange), 0x01);
+  // the bytes of a write: register, code << 4 low byte first
+  uint8_t b[3];
+  output_bytes(0, 4095, b);
+  CHECK_EQ(int(b[0]), 0x02);
+  CHECK_EQ(int(b[1]), 0xF0);
+  CHECK_EQ(int(b[2]), 0xFF);
+  output_bytes(1, 0x123, b);
+  CHECK_EQ(int(b[0]), 0x04);
+  CHECK_EQ(int(b[1]), 0x30);
+  CHECK_EQ(int(b[2]), 0x12);
+  output_bytes(0, 0, b);
+  CHECK_EQ(int(b[1]), 0);
+  CHECK_EQ(int(b[2]), 0);
+  output_bytes(1, 5000, b);  // never more than full scale
+  CHECK_EQ(int(b[1]), 0xF0);
+  CHECK_EQ(int(b[2]), 0xFF);
+  // volts
+  CHECK_EQ(volts(4095, 10), 10.0f);
+  CHECK_EQ(volts(4095, 5), 5.0f);
+  CHECK_EQ(volts(0, 10), 0.0f);
+  CHECK(std::fabs(volts(code(37.5f), 10) - 3.75f) < 0.0013f);  // within half a step (1.2 mV)
+}
+
+// The GP8403 outputs set to 0 V at boot, read from the stored config.
+static void test_gp8403_boot() {
+  using namespace gp8403;
+  auto outs = [](const std::string& comps, const char* chip_name = "esp32") {
+    Json j(R"({"schema":1,"components":[)" + comps + "]}");
+    return boot_outputs(j.p, chip(chip_name));
+  };
+  const std::string bus = R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22}})";
+  // Defaults: address 0x58, output 0; the bus at 400 kHz with pull-ups
+  std::vector<BootBus> v = outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})");
+  CHECK_EQ(v.size(), size_t(1));
+  if (v.size() == 1) {
+    CHECK_EQ(v[0].sda, 21);
+    CHECK_EQ(v[0].scl, 22);
+    CHECK_EQ(v[0].freq_hz, uint32_t(400000));
+    CHECK(v[0].pullup);
+    CHECK_EQ(v[0].outputs.size(), size_t(1));
+    CHECK_EQ(int(v[0].outputs[0].address), 0x58);
+    CHECK_EQ(v[0].outputs[0].output, 0);
+  }
+  // Both outputs of a chip, another chip, the bus's own clock and pull-ups; the bus may come after
+  v = outs(R"({"id":"a","driver":"gp8403","uses":{"bus":"b"},"params":{"address":89,"output":1,"range_v":5}},)"
+           R"({"id":"c","driver":"gp8403","uses":{"bus":"b"},"params":{"address":89}},)"
+           R"({"id":"d","driver":"gp8403","uses":{"bus":"b"},"params":{"address":95,"output":1}},)"
+           R"({"id":"b","driver":"i2c_bus","pins":{"sda":18,"scl":19},"params":{"freq_hz":100000,"pullup":false}})");
+  CHECK_EQ(v.size(), size_t(1));
+  if (v.size() == 1) {
+    CHECK_EQ(v[0].freq_hz, uint32_t(100000));
+    CHECK(!v[0].pullup);
+    CHECK_EQ(v[0].outputs.size(), size_t(3));
+    if (v[0].outputs.size() == 3) {
+      CHECK_EQ(int(v[0].outputs[0].address), 89);
+      CHECK_EQ(v[0].outputs[0].output, 1);
+      CHECK_EQ(v[0].outputs[1].output, 0);
+      CHECK_EQ(int(v[0].outputs[2].address), 95);
+    }
+  }
+  // Two buses, in the order of their first output; an output named twice is written once
+  v = outs(bus + R"(,{"id":"b2","driver":"i2c_bus","pins":{"sda":25,"scl":26}},)"
+                 R"({"id":"x","driver":"gp8403","uses":{"bus":"b2"}},{"id":"y","driver":"gp8403","uses":{"bus":"b"}},)"
+                 R"({"id":"z","driver":"gp8403","uses":{"bus":"b2"}})");
+  CHECK_EQ(v.size(), size_t(2));
+  if (v.size() == 2) {
+    CHECK_EQ(v[0].sda, 25);
+    CHECK_EQ(v[0].outputs.size(), size_t(1));
+    CHECK_EQ(v[1].sda, 21);
+  }
+  // Also from a config the firmware would refuse (an unknown parameter, a bad sensor elsewhere)
+  CHECK_EQ(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"new_thing":1}},)"
+                      R"({"id":"s","driver":"nope"})").size(), size_t(1));
+  // A bad clock falls back to 400 kHz
+  v = outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22},"params":{"freq_hz":5}},)"
+           R"({"id":"fan","driver":"gp8403","uses":{"bus":"b"}})");
+  CHECK(v.size() == 1 && v[0].freq_hz == 400000);
+  // Left out: no such bus, not a bus, no bus named, pins that are not I2C pins on this chip, a bad address or output
+  CHECK(outs(R"({"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"gpio_out","pins":{"pin":21}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403"})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":34,"scl":22}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());  // input-only
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":6,"scl":22}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());  // flash
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":21}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22.5}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":40,"scl":41}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());  // no such pins on the ESP32
+  CHECK_EQ(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":40,"scl":41}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})",
+                "esp32s3").size(), size_t(1));
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"address":87}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"address":"88"}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"output":2}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"output":0.5}})").empty());
+  // ... and nothing else: other drivers on the bus, no components, not a config
+  CHECK(outs(bus + R"(,{"id":"p","driver":"ads1115","uses":{"bus":"b"}})").empty());
+  CHECK(outs("").empty());
+  Json not_cfg("[1,2]");
+  CHECK(boot_outputs(not_cfg.p, chip("esp32")).empty());
+  CHECK(boot_outputs(nullptr, chip("esp32")).empty());
+
+  // Outputs a new config no longer names: set to 0 V before it is stored
+  const std::string two = bus + R"(,{"id":"a","driver":"gp8403","uses":{"bus":"b"}},)"
+                                R"({"id":"c","driver":"gp8403","uses":{"bus":"b"},"params":{"output":1}})";
+  CHECK(removed_outputs(outs(two), outs(two)).empty());
+  // the same outputs under other names, with other settings: still named
+  CHECK(removed_outputs(outs(two), outs(bus + R"(,{"id":"x","driver":"gp8403","uses":{"bus":"b"},"params":{"range_v":5}},)"
+                                               R"({"id":"y","driver":"gp8403","uses":{"bus":"b"},"params":{"output":1}})"))
+            .empty());
+  // one removed
+  std::vector<BootBus> r = removed_outputs(outs(two), outs(bus + R"(,{"id":"a","driver":"gp8403","uses":{"bus":"b"}})"));
+  CHECK(r.size() == 1 && r[0].sda == 21 && r[0].outputs.size() == 1 && r[0].outputs[0].output == 1);
+  // moved to another address: the old one goes to 0 V
+  r = removed_outputs(outs(two), outs(bus + R"(,{"id":"a","driver":"gp8403","uses":{"bus":"b"},"params":{"address":89}},)"
+                                           R"({"id":"c","driver":"gp8403","uses":{"bus":"b"},"params":{"output":1}})"));
+  CHECK(r.size() == 1 && r[0].outputs.size() == 1 && r[0].outputs[0].address == 88 && r[0].outputs[0].output == 0);
+  // the bus on other pins: both, with the old pins and clock
+  r = removed_outputs(outs(two), outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":25,"scl":26}},)"
+                                      R"({"id":"a","driver":"gp8403","uses":{"bus":"b"}})"));
+  CHECK(r.size() == 1 && r[0].sda == 21 && r[0].scl == 22 && r[0].freq_hz == 400000 && r[0].outputs.size() == 2);
+  // all of them: an empty config (and config.clear stops the components first)
+  r = removed_outputs(outs(two), outs(""));
+  CHECK(r.size() == 1 && r[0].outputs.size() == 2);
+  CHECK(removed_outputs({}, outs(two)).empty());
+
+  // The list of outputs still to set to 0 V
+  auto one = [](int sda, int scl, int address, int output, uint32_t freq = 400000, bool pullup = true) {
+    BootBus b{sda, scl, freq, pullup, {}};
+    b.outputs.push_back({uint8_t(address), output});
+    return std::vector<BootBus>{b};
+  };
+  auto count = [](const std::vector<BootBus>& v) {
+    size_t n = 0;
+    for (const BootBus& b : v) n += b.outputs.size();
+    return n;
+  };
+  // merging: one bus by its pins (its clock the newer one), each output once
+  std::vector<BootBus> m = merge_outputs(one(21, 22, 88, 0), one(21, 22, 88, 1, 100000, false));
+  CHECK(m.size() == 1 && m[0].outputs.size() == 2 && m[0].freq_hz == 100000 && !m[0].pullup);
+  m = merge_outputs(m, one(21, 22, 88, 0));
+  CHECK_EQ(count(m), size_t(2));
+  m = merge_outputs(m, one(25, 26, 95, 1));
+  CHECK(m.size() == 2 && count(m) == 3);
+  CHECK_EQ(count(merge_outputs({}, m)), size_t(3));
+  CHECK_EQ(count(common_outputs(m, one(21, 22, 88, 1))), size_t(1));
+  CHECK(common_outputs(m, one(21, 23, 88, 1)).empty());  // other pins: another bus
+  // after a round of writes: the failed ones stay, unless the stored config names them
+  std::vector<BootBus> list = m;  // 0x58/0 and 0x58/1 on 21/22, 0x5F/1 on 25/26
+  std::vector<BootBus> failed = merge_outputs(one(21, 22, 88, 1), one(25, 26, 95, 1));
+  std::vector<BootBus> next = still_to_zero(list, failed, {});
+  CHECK(count(next) == 2 && count(common_outputs(next, one(21, 22, 88, 0))) == 0);  // 0x58/0 was set
+  next = still_to_zero(list, failed, one(25, 26, 95, 1));  // named again: its component sets it
+  CHECK(count(next) == 1 && next[0].sda == 21 && next[0].outputs[0].output == 1);
+  CHECK(still_to_zero(list, {}, {}).empty());  // all set
+  // failures of outputs that are not on the list (the stored config's own) do not join it
+  CHECK(still_to_zero({}, failed, {}).empty());
+  CHECK_EQ(count(still_to_zero(one(21, 22, 88, 0), merge_outputs(failed, one(21, 22, 88, 0)), {})), size_t(1));
+
+  // stored in NVS and read back
+  CHECK_EQ(list_json({}), std::string(""));
+  std::string text = list_json(list);
+  std::vector<BootBus> back = list_from_json(text, chip("esp32"));
+  CHECK_EQ(list_json(back), text);
+  CHECK(back.size() == 2 && back[0].freq_hz == 400000 && back[0].pullup && count(back) == 3);  // the last merge's
+  back = list_from_json(list_json(one(21, 22, 88, 0, 100000, false)), chip("esp32"));
+  CHECK(back.size() == 1 && back[0].freq_hz == 100000 && !back[0].pullup);
+  CHECK(list_from_json("", chip("esp32")).empty());
+  CHECK(list_from_json("not json", chip("esp32")).empty());
+  CHECK(list_from_json("{}", chip("esp32")).empty());
+  // read leniently: what is not usable on this chip is left out, the rest kept
+  std::vector<BootBus> lenient = list_from_json(
+      R"([{"sda":21,"scl":22,"outputs":[[88,0],[87,0],[88,2],[89.5,1],"x",[90,1,0]]},)"
+      R"({"sda":34,"scl":22,"outputs":[[88,0]]},{"sda":6,"scl":7,"outputs":[[88,0]]},{"sda":21,"scl":21,"outputs":[[88,0]]},)"
+      R"({"sda":40,"scl":41,"outputs":[[88,0]]},{"sda":25,"scl":26,"freq_hz":3,"outputs":[]}])",
+      chip("esp32"));
+  CHECK(lenient.size() == 1 && lenient[0].outputs.size() == 1 && lenient[0].outputs[0].address == 88 &&
+        lenient[0].freq_hz == 400000 && lenient[0].pullup);
+  CHECK_EQ(list_from_json(R"([{"sda":40,"scl":41,"outputs":[[88,0]]}])", chip("esp32s3")).size(), size_t(1));
+  // its warning, in plain words
+  std::string w = not_zeroed_msg(one(21, 22, 88, 1)[0], {88, 1});
+  CHECK(w.find("GP8403 at 0x58, output 1 (SDA 21 / SCL 22), removed from the config, could not be set to 0 V") == 0);
+  CHECK(w.find("the node tries again at every start") != std::string::npos);
+}
+
 static void test_pulse_counter() {
   using namespace pulse_counter;
   constexpr int64_t ms = 1000, s = 1000000, timeout = 2 * s;
@@ -1868,6 +2153,7 @@ int main(int argc, char** argv) {
       {"colour", test_colour},
       {"codecs", test_codecs},           {"simgen", test_simgen},
       {"ads1115", test_ads1115},         {"bme280", test_bme280},   {"as5600", test_as5600},
+      {"gp8403", test_gp8403},           {"gp8403_boot", test_gp8403_boot},
       {"pulse_counter", test_pulse_counter},
       {"ws_message", test_ws_message},   {"json_limits", test_json_limits},
       {"boot_guard", test_boot_guard},

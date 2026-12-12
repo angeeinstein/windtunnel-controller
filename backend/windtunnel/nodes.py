@@ -73,6 +73,26 @@ TEMPLATES: dict[str, dict[str, Any]] = {
              "failsafe": {"timeout_ms": 1000, "action": "hold"}},
         ]},
     },
+    # The fan's setpoint (D70): a node at the drive cabinet whose output goes to its 0–10 V input,
+    # set up as the fan needs it (starts at 0 %, no fade, 0 % within half a second without
+    # commands). "Drives the fan" is then ticked in Configure.
+    "fan_pwm": {
+        "title": "Fan node (PWM → 0–10 V module)", "alias": "fan", "chips": ["esp32"],
+        "config": {"schema": 1, "batch_ms": 100, "components": [
+            {"id": "drive", "driver": "pwm_out", "pins": {"pin": 25},
+             "params": {"freq_hz": 2000, "invert": False, "initial": 0, "max_rate_pct_s": 0},
+             "failsafe": {"timeout_ms": 500, "action": "value", "value": 0}},
+        ]},
+    },
+    "fan_dac": {
+        "title": "Fan node (GP8403 0–10 V converter)", "alias": "fan", "chips": ["esp32"],
+        "config": {"schema": 1, "batch_ms": 100, "components": [
+            {"id": "i2c0", "driver": "i2c_bus", "pins": {"sda": 21, "scl": 22}, "params": {"freq_hz": 100000}},
+            {"id": "drive", "driver": "gp8403", "pins": {}, "uses": {"bus": "i2c0"},
+             "params": {"address": 88, "output": 0, "range_v": 10, "initial": 0, "max_rate_pct_s": 0},
+             "failsafe": {"timeout_ms": 500, "action": "value", "value": 0}},
+        ]},
+    },
     "empty": {"title": "Empty (configure later)", "alias": "node", "config": {"schema": 1, "batch_ms": 100, "components": []}},
 }
 

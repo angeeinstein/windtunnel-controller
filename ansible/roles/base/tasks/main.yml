@@ -323,8 +323,8 @@
   register: base_config_txt
   when: wt_pi
 
-# Hardware PWM0 on GPIO12 for the fan (D6), and charging of the RTC battery only for a
-# rechargeable cell (D29). Both take effect after a restart.
+# Charging of the RTC battery only for a rechargeable cell (D29); takes effect after a restart.
+# (The fan's setpoint comes from a node, D70: the Pi drives no PWM pin.)
 - name: Manage the Raspberry Pi boot configuration
   ansible.builtin.blockinfile:
     path: /boot/firmware/config.txt

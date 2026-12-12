@@ -24,12 +24,12 @@ from .calsession import CalibrationSession
 from .channels import ChannelStore
 from .clock import US, now_us
 from .config import AP_ADDRESS, Settings, load_settings
-from .control import ControlService, PwmSysfs, SimulatedFan
+from .control import ControlService, SimulatedFan
 from .db import Database, SampleWriter
 from .derive import Deriver
 from .library import ModelLibrary
 from .nodes import NodeError, NodeHub
-from .outputs import Outputs
+from .outputs import NodeFan, Outputs
 from .sequences import SequenceRunner
 from .services import Auth, Jobs, Recorder, RunService
 from .sim.nodes import SimNode, make_nodes
@@ -106,10 +106,15 @@ class Core:
         self.plant: Plant | None = Plant() if settings.simulated else None
         self.deriver = Deriver(self.store, self.db, self.plant)
         self.sync_plant()
-        fan = SimulatedFan(self.plant) if self.plant else PwmSysfs(settings.fan.pwm_chip, settings.fan.pwm_channel,
-                                                                   settings.fan.frequency_hz, self.db.get_setting("pwm_linearisation"))
+        self.node_token = _secret(settings, self.db, "node_token", lambda: secrets.token_hex(16))
+        self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
+        self.outputs = Outputs(self.hub, self.db, self.store, self.ui.event)
+        # The fan's setpoint goes to a node output (D70); in a demo it drives the simulated tunnel.
+        fan = SimulatedFan(self.plant) if self.plant else NodeFan(self.outputs, self.db.get_setting("pwm_linearisation"))
         self.control = ControlService(self.store, self.db, fan, self.ui.event,
                                       airspeed_key=lambda: self.deriver.roles["airspeed"] or "airspeed")
+        if isinstance(fan, NodeFan):  # the node did not report 0 % after a stop (a DAC's bus stuck)
+            fan.on_stuck = lambda msg: self.control.raise_alarm("fan_output", msg)
         self.deriver.holding_airspeed = lambda: self.control.mode == "airspeed"
         self.deriver.warn = self.control.warn
         # Runs keep the constants with the reference values the formulas used (area, ref_offset).
@@ -119,14 +124,12 @@ class Core:
         self._after_stop()
         if self.plant:
             self._seed_demo()
-        self.node_token = _secret(settings, self.db, "node_token", lambda: secrets.token_hex(16))
         # The first PIN: the demo PIN in a demo, otherwise 4 random digits (`./windtunnel info`).
         self.auth = Auth(self.db, Auth.DEMO_PIN if settings.simulated else f"{secrets.randbelow(10**4):04d}")
-        self.hub = NodeHub(self.db, self.store, self.node_token, self.ui.event)
-        self.outputs = Outputs(self.hub, self.db, self.store, self.ui.event)
         self.control.on_stop.append(self.outputs.stop_motors)  # every fan stop (STOP, an alarm): motors to 0 % (D64)
         self.control.motors_running = self.outputs.motors_running  # the no-screen watchdog stops them too
         self.outputs.still = lambda: self.control.hold  # no motor runs while still air is measured
+        self.outputs.fan_running = lambda: self.control.mode != "stopped"  # the fan's output stays while it runs
         self.sequences = SequenceRunner(self.db, self.control, self.runs, self.outputs, self.store, self.ui.event,
                                         self.aoa_follows)
         self.sequences.blocked = lambda: ("The controller tuning is running. Start the sequence when it is done."

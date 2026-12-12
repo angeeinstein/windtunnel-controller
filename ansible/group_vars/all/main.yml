@@ -82,11 +82,6 @@ wt_kiosk_touch_mouse_emulation: false
 # ---- app ----------------------------------------------------------------------------
 # uv, used to install the backend's locked dependencies.
 wt_uv_version: 0.11.32
-# Fan PWM (conventions: [fan] in config.toml). auto: the Pi 5's PWM0 chip (RP1,
-# 1f00098000.pwm), found after the restart that loads the overlay; 0 until then.
-wt_fan_pwm_chip: auto
-wt_fan_pwm_channel: 0
-wt_fan_frequency_hz: 2000
 # Demo: try real ESP32 nodes (docs/deployment-guide.md, "Testing with real nodes in a demo"):
 # flashing over USB with esptool instead of simulated, and no simulated nodes beside them.
 wt_demo_real_nodes: false

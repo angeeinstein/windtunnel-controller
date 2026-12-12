@@ -80,6 +80,8 @@ port once it has its own power supply: from here on it works over Wi-Fi, also fo
    | Force-balance node | The 3-component floor balance: three load cells on an ESP32 |
    | 6-component balance node | The 6-component platform balance: six load cells on an ESP32-S3 |
    | AoA servo node | A servo that turns the model |
+   | Fan node (PWM → 0–10 V module) | The fan's setpoint: a PWM output (GPIO 25) into a PWM to 0–10 V module at the drive cabinet |
+   | Fan node (GP8403 0–10 V converter) | The fan's setpoint: a GP8403 0–10 V converter on I²C (GPIO 21 and 22) at the drive cabinet |
    | Saved from a node | Templates saved earlier with *Configure* → *Save as template* |
 
 3. Tap **Adopt node**.

@@ -1227,7 +1227,8 @@ export interface paths {
         get?: never;
         /**
          * Set Output Role
-         * @description Which output is used as `role`: "aoa", the model's angle of attack (a servo); null: none.
+         * @description Which output is used as `role`: "aoa", the model's angle of attack (a servo), or "fan", the
+         *     output that drives the fan (D70: `pwm_out` or `gp8403`; not while the fan runs); null: none.
          */
         put: operations["set_output_role_api_output_roles__role__put"];
         post?: never;

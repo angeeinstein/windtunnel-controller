@@ -801,6 +801,8 @@ def build_context(entries: list[dict], roles: dict[str, str], channels: list[dic
     cands: dict[str, list[str]] = {}  # output key → the names it may be called, best first
     by_comp: dict[tuple[str, str], list[dict]] = {}
     for e in entries:
+        if "fan" in (e.get("roles") or []):
+            continue  # the output that drives the fan (D70) is set as "fan" only, never by its own name
         by_comp.setdefault((e["node"], e["component"]), []).append(e)
     alias_of = {e["node"]: e["key"].split(".")[0] for e in entries}
     for (node, comp), es in by_comp.items():

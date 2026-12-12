@@ -235,7 +235,7 @@ function FanPanel() {
             <dd>
               {fan.linearisation.length
                 ? `corrected (measured ${fan.linearisation_measured ? dateTime(fan.linearisation_measured / 1e6) : ''}): x % fan power gives x % of 10 V`
-                : 'not corrected: x % fan power is x % PWM duty'}
+                : 'not corrected: x % fan power is x % on the fan node\'s output'}
             </dd>
           </dl>
         ) : (
@@ -268,7 +268,7 @@ function FanPanel() {
 }
 
 /** The output voltage at the drive's setpoint input (the BNC socket), measured with a multimeter
-    at a few fan powers: from it the PWM is corrected so that x % gives x % of 10 V. */
+    at a few fan powers: from it the fan node's output is corrected so that x % gives x % of 10 V. */
 function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Close; onSaved: () => void; corrected: boolean; curveMeasured: boolean }) {
   const [pts, setPts] = useState<[number, number][]>([]);
   const output = useLive((s) => s.control?.output ?? 0);
@@ -311,7 +311,7 @@ function VoltageWizard({ close, onSaved, corrected, curveMeasured }: { close: Cl
             Cancel
           </button>
           {corrected ? (
-            <button className="btn" onClick={() => confirmDialog('Remove the correction?', 'Fan power then drives the PWM duty directly again.', 'Remove', () => save(null))}>
+            <button className="btn" onClick={() => confirmDialog('Remove the correction?', 'Fan power then goes to the fan node\'s output directly again.', 'Remove', () => save(null))}>
               Remove correction
             </button>
           ) : null}

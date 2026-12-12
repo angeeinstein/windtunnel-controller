@@ -46,7 +46,7 @@ messages:
 ## I²C bus (`i2c_bus`) {#i2c-bus}
 
 Two wires, SDA (data) and SCL (clock), that several sensors share: the SDP8xx, ADS1115, BME280
-and AS5600 are all I²C devices. Add the bus first, then each device with this bus as its
+and AS5600 are all I²C devices, and so is the GP8403 0–10 V output. Add the bus first, then each device with this bus as its
 **bus**.
 
 | Bus pin | Wire to |
@@ -68,10 +68,13 @@ and AS5600 are all I²C devices. Add the bus first, then each device with this b
   lists them (*0x26 · maybe Sensirion SDP8xx/SDP3x…*, from the sensors that can use that
   address), or says that no device answered.
 * Each address belongs to one device on a bus. Two devices with the same address need
-  different address settings (where the chip has them) or two buses.
+  different address settings (where the chip has them) or two buses. The inputs of one ADS1115
+  and the two outputs of one GP8403 share their chip's address.
 * The ESP32, S2 and S3 have 2 I²C buses, the C3, C5 and C6 one.
-* All devices on one bus together may keep it busy at most 60 % of the time. If the node
-  refuses a configuration for this, lower their *rate hz* or *avg*, or raise *freq hz*.
+* All devices on one bus together may keep it busy at most 60 % of the time; a GP8403 output
+  counts as 100 writes a second. If the node refuses a configuration for this (the message is at
+  the bus's *freq hz*), raise *freq hz*, lower the sensors' *rate hz* or *avg*, or move devices
+  to the other bus.
 
 ## Differential pressure, SDP8xx / SDP3x (`sdp8xx`) {#sdp8xx}
 
@@ -326,6 +329,66 @@ Channels: `duty` (%) and `duty_cmd` (%). On the screens: a slider.
 * Servos and PWM outputs together: at most 8 (ESP32, S2, S3) or 6 (C3, C5, C6), and at most 4
   different frequencies (all servos share 50 Hz). The S2, S3 and C3 go down to 5 Hz, the
   others to 1 Hz.
+
+## 0–10 V output, GP8403 (`gp8403`) {#gp8403}
+
+A clean, steady voltage of 0–10 V (or 0–5 V), set over the I²C bus: for example the setpoint
+input of the fan's drive, which expects 0–10 V for 0 to full speed. The GP8403 chip has two
+outputs; a board such as the DFRobot DFR0971 *Gravity: 2-Channel I2C DAC Module (0-10V)* carries
+it. Add one component for each output you use.
+
+| DAC board | Wire to |
+|---|---|
+| VCC | 3.3 V of the node (the board makes the higher voltage for the 10 V range itself) |
+| GND | GND |
+| SDA, SCL | the bus's SDA and SCL |
+| VOUT0 or VOUT1, and GND | the input it drives and that input's 0 V. On the tunnel: the drive cabinet's BNC socket, VOUT to the centre pin, GND to the shield. |
+
+| Setting | Default | Meaning |
+|---|---|---|
+| bus | — | The `i2c_bus` it is on. |
+| address | 0x58 (88) | Set by the A0, A1, A2 switches on the board: `0x58` with all off, up to `0x5F` (95) with all on. |
+| output | 0 | Which output: 0 (VOUT0) or 1 (VOUT1). |
+| range v | 10 | 10 for 0–10 V, 5 for 0–5 V. |
+| initial | 0 | Level in % after the node starts, before the first command. |
+| max rate pct s | 0 | Fade: the largest change in % per second (0: at once). |
+
+Channels: `level` (% of the range: 100 % is 10 V at range 10, 5 V at range 5) and `level_cmd`
+(%, what the chip took). On the screens: a slider, unless it drives the fan, which is run from
+the Tunnel screen: see [The fan output and the drive](help:calibration/fan-output). The level is
+set in steps of 0.025 % (2.4 mV at 10 V).
+
+* **Both outputs of one board have the same range**: the chip has one range setting for the two.
+  The node refuses two outputs of one board with different ranges, or the same output twice.
+* Connect the board's GND to the 0 V of the input it drives. Without it the voltage has nothing
+  to refer to, and the drive sees noise. A shielded cable helps beside motor wiring.
+* The output is a signal, not a supply: it drives inputs such as a drive's setpoint input, not a
+  load that draws current.
+* If the board is unplugged or the bus fails, the component says so in amber and `level_cmd`
+  shows —. The node tries again five times a second, and sets the level again once the board
+  answers.
+* The node writes the level and the range to the board again once a second, so a board that
+  lost power for a moment is set again.
+* *If no command arrives* ([failsafe](help:nodes/outputs#failsafe)): *disable* gives 0 V at once;
+  a value goes there at the fade's speed (at once with *max rate pct s* 0). **Drives the fan**
+  sets what the fan needs: start at 0 %, no fade, 0 % when no command arrives.
+* When you remove the component or change its settings, the node sets the output to 0 V first.
+  So it does before it restarts when it is told to (a restart from the Pi, a firmware update).
+  If the board does not answer then, the node remembers that output and tries again at every
+  start and every change of its setup. Meanwhile its card shows *GP8403 at 0x58, output 0 …
+  could not be set to 0 V: it may still give a voltage*: check the board's wiring and power.
+
+* **When the node restarts by itself** (a crash, or a power dip of the node alone) the board
+  keeps its voltage. So the first thing the node does when it starts, before Wi-Fi, is to set
+  every GP8403 output of its stored setup to 0 V: also in safe mode, and also when it will not
+  run that setup. That is about half a second after the restart, or 1–2 s after a crash.
+* After a stop, the tunnel computer checks that the fan node reports its output at 0 % within
+  2 s. If it does not, it raises an alarm: see [Fan output failed](help:tunnel/alarms#fan-output).
+
+> **Warning:** The software is not a safety device. In danger, press the **NOT-AUS** on the drive
+> cabinet. The voltage can stay as it was in a few cases: while the node hangs without
+> restarting (its watchdog restarts it within 10 s), and when the board does not answer as the
+> node starts (unplugged, or a stuck bus): the node then goes on starting without it.
 
 ## Servo (`servo_pwm`) {#servo-pwm}
 

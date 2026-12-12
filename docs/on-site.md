@@ -10,7 +10,8 @@ the full list of what has not been tried on the hardware yet is in [07-status.md
 * **Flash the SSD** with Raspberry Pi Imager (deployment guide, step 1): desktop OS, host
   name `windtunnel`, your user (e.g. `windtunnel`), SSH on, **Wi-Fi left empty**. This saves 10 minutes on site.
 * If the Pi can come home: **run the whole install there** (installer, restart, touchscreen,
-  access point, both nodes flashed through the Pi's USB, the PWM checked with a multimeter).
+  access point, the three nodes (pitot, balance, fan) flashed through the Pi's USB, the fan
+  node's 0–10 V output checked with a multimeter).
   On site only the sensors, the fan drive and the calibration are left.
 * If you tested the nodes on your own Wi-Fi (demo container): they must be **flashed again
   on the tunnel's Pi** (Nodes → Add node), about 2 minutes each. Zero, tare and calibrations
@@ -25,8 +26,8 @@ the full list of what has not been tried on the hardware yet is in [07-status.md
 |---|---|---|
 | 0–5 | Pi on the 27 W supply, screen on its own supply, phone tethering on (or the stick on the hotspot). Fan drive **off**, BNC **unplugged** from the drive. | The desktop appears. |
 | 5–30 | Run the installer (deployment guide, step 4), then `sudo reboot`. Meanwhile: check the wiring (see *Wiring* below). | It ends with "Restart needed … sudo reboot". |
-| 30–33 | `./windtunnel info`; `pinctrl get 12`. | Power ok (no undervoltage), node firmware present, GPIO12 shows `PWM0_CHAN0`. The touchscreen shows the UI. |
-| 33–38 | **Fan output, BNC still unplugged, multimeter on the module's output.** System → Calibration → Fan → *Measure output voltage*. Then fan power 50 % on the Tunnel screen and `sudo systemctl kill -s KILL windtunnel`. | The voltage follows the fan power. After the kill it drops to **0 V** within a few seconds and the service starts again by itself. |
+| 30–33 | `./windtunnel info`. | Power ok (no undervoltage), node firmware present. The touchscreen shows the UI. |
+| 33–38 | **Fan output, BNC still unplugged, multimeter on the 0–10 V output.** Nodes → *Add node* for the fan node (template *Fan node*), adopt it, Configure → its output → *Drives the fan*. System → Calibration → Fan → *Measure output voltage*. Then fan power 50 % on the Tunnel screen and `sudo systemctl kill -s KILL windtunnel`; again, and switch the fan node's supply off. | The voltage follows the fan power. After the kill, and with the node's Wi-Fi gone, it drops to **0 V** within a second; the fan does not start again by itself. |
 | 38–45 | Nodes → *Add node* for each ESP32 on the Pi's USB, then adopt: *Pitot node* and *Force-balance node*. | Both show *online*. The pitot node shows Δp near 0 Pa; each load cell changes when its cell is pressed by hand (note which is which). About 10 samples/s per load cell. |
 | 45–50 | Plug the BNC in, drive to **external setpoint**, drive on. Fan power 20 % (fan power mode). | Airspeed reads **positive** and rises with the fan. STOP stops it. |
 | 50–55 | Stop the fan, wait for still air: *Zero* (airspeed) and *Tare* (balance). Type in the air temperature from a thermometer (Channels → Air temperature). | Zero and tare are accepted. |
@@ -42,6 +43,10 @@ the access point change and revert, and an update from the UI (07-status, steps 
 * **ESP32 module:** the label must say **WROOM-32**. A WROVER uses GPIO16 and 17 for its
   memory, and the templates need them.
 * **SDP811** on SDA 16, SCL 5, 3.3 V. If the airspeed reads negative, the two tubes are swapped.
+* **Fan node** (D70), at the drive cabinet, on its own USB supply (its only link to the Pi is
+  Wi-Fi): with a PWM to 0–10 V module, the node's GPIO 25 to the module's PWM input and the
+  module on its own 12–24 V supply; with a GP8403 converter, SDA 21, SCL 22, 3.3 V. The 0–10 V
+  output to the BNC's centre pin, its ground to the BNC's shield.
 * The status LED is on GPIO2. Espressif's own DevKitC has none (only a red power LED): then
   look at the Nodes screen instead.
 * **Power button** on the Pi 5's J2 header (marked PWR BUT). Off: a press starts the Pi.
@@ -55,7 +60,7 @@ the access point change and revert, and an update from the UI (07-status, steps 
 |---|---|
 | The installer stops | Its last lines name the task. Usually no internet: phone tethering, then `./windtunnel apply` again (safe to repeat). |
 | The UI does not load | `./windtunnel logs` (backend). `systemctl status windtunnel`. |
-| No PWM, the fan does not react | `pinctrl get 12`, `ls /sys/class/pwm/`; was the Pi restarted after the install? The backend log names the PWM it found. |
+| The fan does not react | The Tunnel screen says why under **Start**. Is the fan node *online*, with *drives the fan* on its output (Nodes)? A multimeter on the 0–10 V output while the fan power changes. Is the cabinet on *external setpoint*? |
 | The ESP32 does not appear in *Add node* | Another cable (charge-only cables are common). `ls /dev/serial/by-id/`. `./windtunnel logs agent`. |
 | Flashing fails | The flash log in the dialog. It already retries at a lower speed by itself. If it cannot connect to the chip: hold BOOT, tap EN, let go of BOOT, flash again. |
 | The node stays offline after flashing | Step 3 of *Add node* reads its console and says which step hangs and why; *The node's console* there shows the lines. Its LED (fast blink: no Wi-Fi; double blink: no server). `nmcli connection show wt-ap`. |

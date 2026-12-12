@@ -49,7 +49,7 @@ until you tap **Dismiss**, start the fan again, or its cause is gone.
 | **No airflow** | The fan above 40 % for 10 s, but the airspeed stays near 0 | Airspeed mode: the fan stops. Fan power mode: a warning only. Check that the cabinet is on *external setpoint* and the tubes are connected. |
 | **Too fast** | More than 3 m/s above the maximum airspeed for 3 s | The fan stops. |
 | **No screen connected** | For **60 s** no screen has the page open (the touchscreen's browser crashed, a laptop was closed, the Wi-Fi was lost) | The fan stops, and any motor goes to 0 %. A page in a background tab still counts as connected. |
-| **Fan output fails** | The fan's output on the Pi cannot be written | The fan stops (see [The fan output's safe state](#safe-state)). |
+| **Fan output lost** | The fan node goes offline (Wi-Fi gone, node off), stops running its setup, or sets its output to 0 by itself | The fan stops and stays stopped (see [The fan output's safe state](#safe-state)). |
 
 Two checks only warn and never stop the fan: an airspeed much lower than the measured fan
 curve gives at this power (a leaking or kinked pitot tube), and an air temperature sensor
@@ -73,18 +73,26 @@ the fan:
 
 ## The fan output's safe state {#safe-state}
 
-The fan's setpoint is a voltage from the Pi (0 V = stopped, 10 V = full). It falls to
+The fan's setpoint is a voltage from the fan node at the drive cabinet (0 V = stopped, 10 V =
+full; see [The fan output and the drive](help:calibration/fan-output#fan-node)). It falls to
 **0 V** whenever the control software is not running it:
 
-* when the software stops, crashes or is killed, a separate program sets the output to
-  0 V right after, and the software starts again by itself, with the fan stopped;
-* when the control loop hangs for 5 s, the system restarts it the same way;
-* at every start of the software, the output starts at 0 V.
+* the fan node sets its output to 0 V by itself when no command arrives for half a second:
+  the Wi-Fi is gone, the Pi is off, or the software stopped, crashed or hangs;
+* the software then stops the fan with an alarm, and it never starts again by itself, also
+  not when the node is back;
+* after a restart of the software or of the node, the output starts at 0 V;
+* after a stop, the fan node must report its output at 0 % within 2 s, or an alarm says so.
+
+One case is left: if the fan node itself hangs without restarting, its output can stay until
+its watchdog restarts it (up to 10 s), although the Pi has stopped the fan on its side. This
+is what the cabinet's **NOT-AUS** is for.
 
 To check it on the tunnel (part of the first install): with the BNC cable unplugged from
 the drive and a multimeter on the output, set some fan power, then run
 `sudo systemctl kill -s KILL windtunnel` on the Pi. The voltage must drop to 0 V within a
-few seconds, and the software starts again by itself.
+second, and the software starts again by itself with the fan stopped. Then do the same and
+switch off the Pi's Wi-Fi, or the fan node's supply.
 
 ## The Pi's power button {#power-button}
 

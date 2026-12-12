@@ -10,7 +10,7 @@
 
 # ---- Account and directories -------------------------------------------------------------
 
-- name: Look up the groups for the fan PWM and USB serial ports
+- name: Look up the groups for the USB serial ports
   ansible.builtin.getent:
     database: group
 
@@ -18,8 +18,7 @@
   ansible.builtin.user:
     name: "{{ wt_backend_account }}"
     group: "{{ wt_backend_account }}"
-    # gpio exists on Raspberry Pi OS only.
-    groups: "{{ ['gpio', 'dialout', 'plugdev'] | select('in', ansible_facts['getent_group']) | list }}"
+    groups: "{{ ['dialout', 'plugdev'] | select('in', ansible_facts['getent_group']) | list }}"
     system: true
     shell: /usr/sbin/nologin
     home: /var/lib/windtunnel
@@ -43,12 +42,6 @@
     - {path: /var/lib/windtunnel, owner: "{{ wt_backend_account }}", mode: "0750"}
     # The node firmware: written by root only (fetch-firmware), read and served by the backend.
     - {path: /var/lib/windtunnel-firmware}
-
-- name: Install the fan switch-off program (ExecStopPost of the backend)
-  ansible.builtin.copy:
-    src: pwm-off
-    dest: /opt/windtunnel/bin/pwm-off
-    mode: "0755"
 
 # ---- uv (installs the backend's locked dependencies) ----------------------------------------
 
@@ -167,8 +160,8 @@
     # From the checkout's lockfile, after the frontend build and right before the backend is
     # copied: without the backend itself (installed below) and removing nothing (--inexact).
     # It changes the running backend's packages, so it also asks for the restart: if the copy
-    # below fails, the backend then restarts at once (a failure shows now, and pwm-off switches
-    # the fan off) instead of running on with old code and new packages.
+    # below fails, the backend then restarts at once (a failure shows now, and the fan node's
+    # failsafe has the fan at 0) instead of running on with old code and new packages.
     - name: Install the backend's locked dependencies (uv sync --frozen)
       ansible.builtin.command:
         argv: [/opt/windtunnel/tools/bin/uv, sync, --frozen, --no-dev, --no-install-project, --inexact,
@@ -290,29 +283,7 @@
           The UI cannot update the nodes until it is there; apply again with internet.
       when: app_firmware.rc != 0 or app_firmware.stdout is search('not downloaded')
 
-# ---- Configuration, fan PWM, service --------------------------------------------------------
-
-# Raspberry Pi 5: PWM0 of the RP1 chip (GPIO12) once the overlay is loaded (after the
-# restart that follows the first apply). Only looked up here to say whether a restart is due.
-- name: Find the fan's PWM chip
-  ansible.builtin.shell:
-    cmd: >-
-      set -o pipefail;
-      for chip in /sys/class/pwm/pwmchip*; do
-        case "$(readlink -f "$chip")" in *1f00098000.pwm*) basename "$chip" | tr -dc 0-9; echo; esac;
-      done
-    executable: /bin/bash
-  register: app_pwm_found
-  changed_when: false
-  check_mode: false
-  when: wt_pi and wt_fan_pwm_chip == 'auto'
-
-- name: Note that the fan's PWM appears after the restart
-  ansible.builtin.debug:
-    msg: >-
-      The fan PWM (GPIO12) appears after the restart that loads the boot setting: restart
-      (sudo reboot). The backend finds it by itself then.
-  when: wt_pi and wt_mode == 'hardware' and wt_fan_pwm_chip == 'auto' and app_pwm_found.stdout | trim | length == 0
+# ---- Configuration, service --------------------------------------------------------------
 
 # HTTPS beside HTTP (D54): a self-signed certificate, made once and kept like the secrets.
 # Browsers warn once per device; once accepted, the page counts as secure, which flashing nodes
@@ -396,14 +367,6 @@
     state: absent
   when: app_firmware_installed.stat.exists | default(false)
 
-- name: Let the backend drive the fan PWM (Raspberry Pi)
-  ansible.builtin.copy:
-    src: 99-windtunnel-pwm.rules
-    dest: /etc/udev/rules.d/99-windtunnel-pwm.rules
-    mode: "0644"
-  when: wt_pi
-  notify: Apply the PWM permissions
-
 - name: Install the backend service
   ansible.builtin.template:
     src: windtunnel.service.j2
@@ -411,6 +374,16 @@
     mode: "0644"
   register: app_unit
   notify: Restart the backend
+
+# The fan's setpoint comes from a node now (D70): the Pi's fan PWM and what served it go. After the
+# unit above, so a backend restarted by a failed apply never names the removed stop hook.
+- name: Remove the fan PWM's switch-off program and permissions
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /opt/windtunnel/bin/pwm-off
+    - /etc/udev/rules.d/99-windtunnel-pwm.rules
 
 - name: Check for the installed backend
   ansible.builtin.stat:

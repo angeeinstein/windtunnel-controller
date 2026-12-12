@@ -177,8 +177,14 @@ def test_fan_output_not_ready_or_failing(tmp_path):
         def safe_off(self) -> None:
             self.set(0.0)
 
-        def holding(self) -> bool:
-            return False
+        def problem(self) -> str | None:
+            return None if self.ok else "Its node is offline."
+
+        def reset(self) -> None:
+            pass
+
+        def start_problem(self) -> str | None:
+            return self.problem()
 
     core = _core(tmp_path)
     c = core.control
@@ -192,7 +198,7 @@ def test_fan_output_not_ready_or_failing(tmp_path):
     c.tick(0.5)
     fan.ok = False  # a write fails while running
     c.tick(0.05)
-    assert c.mode == "stopped" and c.alarm["code"] == "fan_output"
+    assert c.mode == "stopped" and c.alarm["code"] == "fan_output" and "offline" in c.alarm["message"]
 
 
 def test_stop_completes_when_the_event_log_fails(tmp_path):
@@ -265,7 +271,7 @@ def test_fan_curve_and_linearisation(tmp_path):
     with pytest.raises(ValueError):
         _use_curve(c, [(10, 0.0), (20, 0.1), (30, 0.1)])
     assert [p[0] for p in c.fan_info()["curve"]] == [10, 30, 50, 70, 80]  # a refused curve changes nothing
-    c.fan.lin = None  # as on the tunnel: PwmSysfs keeps the table in .lin
+    c.fan.lin = None  # as on the tunnel: NodeFan keeps the table in .lin
     c.set_linearisation([(50, 4.0), (90, 8.0)])  # 50 % gives 4 V: the output is too low
     lin = c.fan_info()["linearisation"]
     assert lin[0] == [0.0, 0.0] and lin[1] == [40.0, 50.0] and lin[2] == [80.0, 90.0] and lin[-1][0] == 100.0

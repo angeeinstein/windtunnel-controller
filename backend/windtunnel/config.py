@@ -12,13 +12,6 @@ AP_ADDRESS = "10.42.0.1"  # the Pi on its own access point (network-and-time.md)
 
 
 @dataclass
-class FanConfig:
-    pwm_chip: int | str = "auto"  # number of /sys/class/pwm/pwmchip<N>, or "auto" (Pi 5 RP1 PWM)
-    pwm_channel: int = 0
-    frequency_hz: int = 2000
-
-
-@dataclass
 class SimConfig:
     # Both force balances (D65): the one in use carries the loads, the other's cells read idle.
     nodes: list[str] = field(default_factory=lambda: ["pitot", "balance", "balance6"])
@@ -54,7 +47,6 @@ class Settings:
     # system.DemoAgent), e.g. ["usb", "ap", "uplink", "time", "system", "serial"]; the rest goes
     # to the real agent. Empty with agent_socket set: everything real (the tunnel).
     agent_simulate: list[str] = field(default_factory=list)
-    fan: FanConfig = field(default_factory=FanConfig)
     sim: SimConfig = field(default_factory=SimConfig)
     nodes: NodeNetConfig = field(default_factory=NodeNetConfig)
 
@@ -87,9 +79,6 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
     for key in ("data_dir", "frontend_dir", "firmware_dir", "secrets_dir", "tls_cert", "tls_key"):
         if raw.get(key):
             setattr(s, key, Path(raw[key]))
-    if isinstance(raw.get("fan"), dict):
-        fan = {k: v for k, v in raw["fan"].items() if k in FanConfig.__dataclass_fields__}
-        s.fan = FanConfig(**{k: (v if k == "pwm_chip" and v == "auto" else int(v)) for k, v in fan.items()})
     if isinstance(raw.get("nodes"), dict):
         s.nodes = NodeNetConfig(wifi_ssid=str(raw["nodes"].get("wifi_ssid", "")), server=str(raw["nodes"].get("server", "")))
     if isinstance(raw.get("sim"), dict) and "nodes" in raw["sim"]:

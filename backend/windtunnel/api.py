@@ -1325,6 +1325,7 @@ class ActionBody(Body):
 
 @router.post("/nodes/{device_id}/action")
 async def node_action(device_id: str, body: ActionBody, c: Core = Depends(core)) -> dict:
+    _not_the_running_fan(c, device_id)  # e.g. a bus scan would hold up the fan converter's writes
     return await _node(c.hub.command(device_id, "component.action", body.model_dump(), timeout=45))
 
 
@@ -1498,7 +1499,10 @@ class DashboardBody(Body):
 
 @router.put("/outputs/{key}/dashboard", dependencies=ADMIN)
 def set_output_dashboard(key: str, body: DashboardBody, c: Core = Depends(core)) -> dict:
-    c.outputs.set_dashboard(key, body.on)
+    try:
+        c.outputs.set_dashboard(key, body.on)
+    except OutputError as e:  # the fan's output has no control there (D70)
+        raise fail(400, e.code, e.message) from e
     return {"key": key, "dashboard": body.on}
 
 
@@ -1525,11 +1529,12 @@ class RoleBody(Body):
 
 @router.put("/output-roles/{role}", dependencies=ADMIN)
 def set_output_role(role: str, body: RoleBody, c: Core = Depends(core)) -> dict:
-    """Which output is used as `role`: "aoa", the model's angle of attack (a servo); null: none."""
+    """Which output is used as `role`: "aoa", the model's angle of attack (a servo), or "fan", the
+    output that drives the fan (D70: `pwm_out` or `gp8403`; not while the fan runs); null: none."""
     try:
         c.outputs.set_role(role, body.key)
     except OutputError as e:
-        raise fail(400, e.code, e.message) from e
+        raise fail(409 if e.code == "busy" else 400, e.code, e.message) from e
     chosen = c.outputs.role("aoa") if role == "aoa" else None
     if chosen and chosen["value"] is not None:  # the model is where the servo was sent: not moved now
         c.aoa_follows(chosen["value"])
@@ -1565,8 +1570,17 @@ class ConfigBody(Body):
     config: dict[str, Any]
 
 
+def _not_the_running_fan(c: Core, device_id: str) -> None:
+    """The node whose output drives the fan (D70) is not set up again, restarted or forgotten while
+    the fan runs: the fan would stop on an alarm, mid-run."""
+    fan = c.outputs.role("fan")
+    if c.control.mode != "stopped" and fan and fan["node"] == device_id:
+        raise fail(409, "tunnel_running", "Stop the fan first: this node drives the fan.")
+
+
 @router.put("/nodes/{device_id}/config", dependencies=ADMIN)
 async def put_config(device_id: str, body: ConfigBody, c: Core = Depends(core)) -> dict:
+    _not_the_running_fan(c, device_id)
     held = device_id in c.outputs.motor_nodes()
     if held:
         # A new setup changes what a motor's angle means (its range, failsafe, rate limit): the
@@ -1602,6 +1616,7 @@ async def rename_node(device_id: str, body: RenameBody, c: Core = Depends(core))
 
 @router.delete("/nodes/{device_id}", dependencies=ADMIN)
 async def forget_node(device_id: str, c: Core = Depends(core)) -> dict:
+    _not_the_running_fan(c, device_id)
     await c.hub.forget(device_id)
     c.outputs.prune()
     c.ui.event("channels.changed", {"key": None})
@@ -1610,6 +1625,7 @@ async def forget_node(device_id: str, c: Core = Depends(core)) -> dict:
 
 @router.post("/nodes/{device_id}/reboot", dependencies=ADMIN)
 async def reboot_node(device_id: str, c: Core = Depends(core)) -> dict:
+    _not_the_running_fan(c, device_id)
     return await _node(c.hub.command(device_id, "node.reboot", {"delay_ms": 300}))
 
 

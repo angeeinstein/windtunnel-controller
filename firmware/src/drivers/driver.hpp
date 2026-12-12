@@ -88,6 +88,14 @@ class Driver {
     (void)value;
   }
 
+  // A config that no longer has this component is about to be stored (and
+  // then applied): drive the output now to what stop() leaves it at. For an
+  // output that outlives the node's control (a GP8403 keeps its voltage
+  // while the node restarts): should the node restart before stop(), the
+  // stored config no longer names it, and nothing would set it again. Called
+  // with both component locks held. False: it could not.
+  virtual bool off_before_removal() { return true; }
+
   // Extra fields for this component in `state` / config.applied.
   virtual void add_status(cJSON* obj) const { (void)obj; }
 

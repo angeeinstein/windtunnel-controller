@@ -11,6 +11,7 @@
 #include "catalog.hpp"
 #include "clock.hpp"
 #include "commands.hpp"
+#include "components.hpp"
 #include "config_service.hpp"
 #include "device.hpp"
 #include "esp_http_client.h"
@@ -475,7 +476,8 @@ void link_task(void*) {
       // in their link-down failsafe already.
       ESP_LOGE(TAG, "no network socket left: restarting the node");
       vTaskDelay(pdMS_TO_TICKS(200));
-      esp_restart();
+      components::restart("no network socket left");
+      for (;;) vTaskDelay(pdMS_TO_TICKS(1000));  // until it restarts (components::kRestartFallbackUs at most)
     }
     if (ok) {
       failures = 0;

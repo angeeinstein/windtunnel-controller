@@ -1,6 +1,6 @@
 # Managed by the wind tunnel controller (ansible/roles/app, docs/spec/conventions.md).
 # Changed by hand, it is put back by the next ./windtunnel apply: change the settings in
-# config/local.yml instead (wt_mode, wt_fan_*, wt_sim_nodes, wt_demo_real_nodes, wt_node_*).
+# config/local.yml instead (wt_mode, wt_sim_nodes, wt_demo_real_nodes, wt_node_*).
 mode = "{{ wt_mode }}"                 # hardware | demo | dev
 host = "0.0.0.0"
 port = 80
@@ -15,11 +15,6 @@ tls_key = "/etc/windtunnel/tls/key.pem"
 agent_socket = "/run/windtunnel-agent/agent.sock"
 # Agent actions simulated here (a demo: what this machine does not have); empty on the tunnel.
 agent_simulate = {{ app_agent_simulate | to_json }}
-
-[fan]
-pwm_chip = {{ app_pwm_chip }}          # /sys/class/pwm/pwmchip<N>
-pwm_channel = {{ wt_fan_pwm_channel | int }}        # GPIO12 = PWM0 channel 0 with dtoverlay=pwm,pin=12,func=4
-frequency_hz = {{ wt_fan_frequency_hz | int }}
 
 [sim]
 nodes = {{ wt_sim_nodes | to_json }}      # simulated nodes started in demo/dev mode

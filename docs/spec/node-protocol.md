@@ -143,6 +143,7 @@ node stores a copy in NVS.
   * output roles on input-only pins 34–39;
   * missing bus references;
   * parameters out of range;
+  * two devices at one I²C address on a bus (except the inputs of one ADS1115, and the two outputs of one GP8403, which must have the same range);
   * more servos and PWM outputs than the chip has LED PWM channels, or more different PWM frequencies than it has timers (4);
   * more RGB LED strips (`rgb_led`) than the chip has RMT channels that can send, less one for an RGB status LED whose pin no component uses.
 
@@ -270,7 +271,7 @@ when a batch fills up:
   It is set per output in the node's setup dialog (Nodes → Configure → *If no command arrives*): the wait (0.05 s to 10 min) and what the output does. The dialog always sends a failsafe for every output, the node's default (`hold` after 1000 ms) included, so the node never has to fall back on it. The node card shows it ("No command for 1 s: keeps its last value") and says when an output is in failsafe.
 * Setpoints count only within a session: a `set` that reaches the node before it has handled `welcome` is ignored (the next one is applied).
 * The server repeats the setpoints it holds every 0.5 s (and right after a node connects), so the lease runs out only when the server is gone (D57).
-* The fan is **not** a node actuator: it is driven directly by the Pi. Node actuators are things like the AoA servo, a dimmable LED strip (`pwm_out`), addressable RGB LEDs (`rgb_led`, with three outputs: `level`, `hue` and `sat`) or future steppers.
+* The fan's setpoint comes from a node output too (D70): a `pwm_out` into a PWM-to-0–10 V module, or a `gp8403`, wired to the drive cabinet's setpoint input; only the fan control sets it. Node actuators are things like the AoA servo, a dimmable LED strip (`pwm_out`), a 0–10 V analogue output (`gp8403`), addressable RGB LEDs (`rgb_led`, with three outputs: `level`, `hue` and `sat`) or future steppers.
 
 ## OTA update
 
