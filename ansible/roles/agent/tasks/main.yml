@@ -1,7 +1,7 @@
 ---
 # The agent (docs/spec/deployment.md): a small root service with a fixed list of actions
 # for the backend (updates, network, USB sticks, flashing nodes, time, restart). The
-# backend reaches it through a Unix socket only the group windtunnel can open.
+# backend reaches it through a Unix socket only the backend's group can open.
 - name: Look for this checkout's CLI
   ansible.builtin.stat:
     path: "{{ wt_checkout }}/windtunnel"
@@ -101,6 +101,8 @@
       WT_PROFILE={{ wt_profile }}
       WT_ESPTOOL=/opt/windtunnel/agent/venv/bin/esptool
       WT_FIRMWARE_DIR=/var/lib/windtunnel-firmware
+      WT_APP_USER={{ wt_backend_account }}
+      WT_AGENT_GROUP={{ wt_backend_account }}
     mode: "0644"
   notify: Restart the agent
 
@@ -117,7 +119,7 @@
       [Service]
       EnvironmentFile=/etc/windtunnel/agent.env
       ExecStart=/usr/bin/python3 /opt/windtunnel/agent/windtunnel_agent.py serve
-      # /run/windtunnel-agent/agent.sock: group windtunnel, mode 0660 (made by the agent).
+      # /run/windtunnel-agent/agent.sock: the backend's group, mode 0660 (made by the agent).
       RuntimeDirectory=windtunnel-agent
       RuntimeDirectoryMode=0755
       # Job records and logs: /var/lib/windtunnel-agent/jobs.

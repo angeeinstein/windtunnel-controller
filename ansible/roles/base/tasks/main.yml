@@ -38,9 +38,118 @@
     state: present
   when: wt_profile == 'tunnel' or wt_demo_real_nodes | bool
 
+# Until D68 the backend's account was called windtunnel, the name people give the Pi's login
+# user. Such a system account (uid below 1000, home /var/lib/windtunnel) is the old backend's
+# and is renamed in place, with its group: the numbers stay, so every file it owns, the
+# agent's socket and the secrets stay its own, and nothing is copied or changed hands. The
+# backend's unit and the agent's settings follow at once, so both run again even when a later
+# step of this apply fails.
+# A login user called windtunnel is never touched.
+- name: Look up an old backend account
+  ansible.builtin.getent:
+    database: passwd
+    key: windtunnel
+    fail_key: false
+  register: base_old_account
+  tags: always
+
+- name: Look up the backend's account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ wt_backend_account }}"
+    fail_key: false
+  register: base_backend_account
+  tags: always
+
+- name: Look up the old backend group
+  ansible.builtin.getent:
+    database: group
+    key: windtunnel
+    fail_key: false
+  register: base_old_group
+  tags: always
+
+- name: Look up the backend's group
+  ansible.builtin.getent:
+    database: group
+    key: "{{ wt_backend_account }}"
+    fail_key: false
+  register: base_backend_group
+  tags: always
+
+- name: Look for the backend's unit and the agent's settings
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/etc/systemd/system/windtunnel.service, /etc/windtunnel/agent.env]
+  register: base_installed
+  tags: always
+
+# Only when everything is as an earlier version left it: the old account and its group (the
+# account's own group number), and nothing called wt-backend yet. Runs with any tags (apply
+# agent too), so nothing is set to the new name before it exists.
+- name: Rename the old backend account
+  when:
+    - (base_old_account.ansible_facts['getent_passwd']['windtunnel'] | default(none)) is not none
+    - base_old_account.ansible_facts['getent_passwd']['windtunnel'][1] | int < 1000
+    - base_old_account.ansible_facts['getent_passwd']['windtunnel'][4] == '/var/lib/windtunnel'
+    - (base_old_group.ansible_facts['getent_group']['windtunnel'] | default(none)) is not none
+    - base_old_group.ansible_facts['getent_group']['windtunnel'][1]
+      == base_old_account.ansible_facts['getent_passwd']['windtunnel'][2]
+    - (base_backend_account.ansible_facts['getent_passwd'][wt_backend_account] | default(none)) is none
+    - (base_backend_group.ansible_facts['getent_group'][wt_backend_account] | default(none)) is none
+    - not ansible_check_mode
+  tags: always
+  block:
+    - name: Stop the backend (its account cannot be renamed while it runs)
+      ansible.builtin.systemd_service:
+        name: windtunnel
+        state: stopped
+      failed_when: false
+
+    - name: Rename the old backend account and its group
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [usermod, --login, "{{ wt_backend_account }}", windtunnel]
+        - [groupmod, --new-name, "{{ wt_backend_account }}", windtunnel]
+      changed_when: true
+
+    - name: Run the backend as the renamed account
+      ansible.builtin.replace:
+        path: /etc/systemd/system/windtunnel.service
+        regexp: '^(User|Group)=windtunnel$'
+        replace: '\1={{ wt_backend_account }}'
+      when: base_installed.results[0].stat.exists
+
+    # The agent finds the backend's account and group by name: it follows at once too (its
+    # jobs, this update among them, run in units of their own and go on).
+    - name: Tell the agent the backend's new name
+      ansible.builtin.lineinfile:
+        path: /etc/windtunnel/agent.env
+        regexp: "^{{ item }}="
+        line: "{{ item }}={{ wt_backend_account }}"
+      loop: [WT_APP_USER, WT_AGENT_GROUP]
+      when: base_installed.results[1].stat.exists
+
+    - name: Restart the agent with it
+      ansible.builtin.systemd_service:
+        name: windtunnel-agent
+        state: restarted
+      when: base_installed.results[1].stat.exists
+      failed_when: false
+  always:
+    # whatever happened above, the backend is not left stopped
+    - name: Start the backend again
+      ansible.builtin.systemd_service:
+        name: windtunnel
+        state: started
+        daemon_reload: true
+      when: base_installed.results[0].stat.exists
+      failed_when: false
+
 - name: Create the group of the wind tunnel services (backend; may use the agent)
   ansible.builtin.group:
-    name: windtunnel
+    name: "{{ wt_backend_account }}"
     system: true
 
 # Raspberry Pi Imager sets up the first boot with cloud-init, which would set the
@@ -159,16 +268,16 @@
     mode: "{{ item.mode }}"
   loop:
     - {path: /etc/windtunnel, group: root, mode: "0755"}
-    - {path: /etc/windtunnel/secrets, group: windtunnel, mode: "0750"}
+    - {path: /etc/windtunnel/secrets, group: "{{ wt_backend_account }}", mode: "0750"}
 
 # Made once, at random, and never changed by apply (conventions: secrets). The backend
-# reads them (group windtunnel); ./windtunnel info shows the passphrase.
+# reads them (its group); ./windtunnel info shows the passphrase.
 - name: Make the secrets once
   ansible.builtin.copy:
     dest: /etc/windtunnel/secrets/{{ item.name }}
     content: "{{ lookup('ansible.builtin.password', '/dev/null', length=item.length, chars=[item.chars]) }}\n"
     owner: root
-    group: windtunnel
+    group: "{{ wt_backend_account }}"
     mode: "0640"
     force: false
   loop:
@@ -186,7 +295,7 @@
   ansible.builtin.file:
     path: /etc/windtunnel/secrets/{{ item }}
     owner: root
-    group: windtunnel
+    group: "{{ wt_backend_account }}"
     mode: "0640"
   loop: [node_token, ap_psk]
   when: not ansible_check_mode
@@ -196,7 +305,7 @@
     dest: /etc/windtunnel/secrets/node_wifi_psk
     content: "{{ wt_node_wifi_psk }}\n"
     owner: root
-    group: windtunnel
+    group: "{{ wt_backend_account }}"
     mode: "0640"
   no_log: true
   diff: false

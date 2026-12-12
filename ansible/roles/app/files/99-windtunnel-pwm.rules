@@ -1,4 +1,4 @@
-# Managed by the wind tunnel controller (ansible/roles/app): the backend (user windtunnel,
+# Managed by the wind tunnel controller (ansible/roles/app): the backend (user wt-backend,
 # group gpio) may export and drive the fan PWM in /sys/class/pwm. Exporting a channel
 # sends a "change" event for its chip, so the new pwmN files are covered as well.
 SUBSYSTEM=="pwm", ACTION=="add|change", RUN+="/bin/sh -c 'chgrp -R gpio /sys%p && chmod -R g+w /sys%p'"

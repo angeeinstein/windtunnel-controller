@@ -1,6 +1,6 @@
 ---
 # The application (docs/spec/conventions.md, installed layout): the backend as the
-# systemd service windtunnel.service (user windtunnel), the built frontend beside it, and
+# systemd service windtunnel.service (user wt_backend_account), the built frontend beside it, and
 # the node firmware images. Code and builds come from this checkout; data lives in
 # /var/lib/windtunnel and is never touched by an update.
 #
@@ -16,8 +16,8 @@
 
 - name: Create the backend's system user
   ansible.builtin.user:
-    name: windtunnel
-    group: windtunnel
+    name: "{{ wt_backend_account }}"
+    group: "{{ wt_backend_account }}"
     # gpio exists on Raspberry Pi OS only.
     groups: "{{ ['gpio', 'dialout', 'plugdev'] | select('in', ansible_facts['getent_group']) | list }}"
     system: true
@@ -40,7 +40,7 @@
     - {path: /opt/windtunnel/bin}
     - {path: /var/cache/windtunnel}
     # Its parent belongs to root, so the backend cannot swap this folder itself for a link.
-    - {path: /var/lib/windtunnel, owner: windtunnel, mode: "0750"}
+    - {path: /var/lib/windtunnel, owner: "{{ wt_backend_account }}", mode: "0750"}
     # The node firmware: written by root only (fetch-firmware), read and served by the backend.
     - {path: /var/lib/windtunnel-firmware}
 
@@ -322,7 +322,7 @@
     path: /etc/windtunnel/tls
     state: directory
     owner: root
-    group: windtunnel
+    group: "{{ wt_backend_account }}"
     mode: "0750"
 
 - name: Look for the HTTPS certificate and its key
@@ -361,7 +361,7 @@
   ansible.builtin.file:
     path: /etc/windtunnel/tls/{{ item.name }}
     owner: root
-    group: windtunnel
+    group: "{{ wt_backend_account }}"
     mode: "{{ item.mode }}"
   loop:
     - {name: key.pem, mode: "0640"}
@@ -375,7 +375,7 @@
     src: config.toml.j2
     dest: /etc/windtunnel/config.toml
     owner: root
-    group: windtunnel
+    group: "{{ wt_backend_account }}"
     mode: "0640"
   notify: Restart the backend
 

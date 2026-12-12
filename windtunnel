@@ -66,7 +66,7 @@ as_root() {
 
 # The backend's data (/var/lib/windtunnel) is read and changed as the backend's own account,
 # never as root: the backend can swap anything in there for a link.
-as_backend() { as_root runuser -u windtunnel -- "$@"; }
+as_backend() { as_root runuser -u "$BACKEND" -- "$@"; }
 
 # Settings from config/local.yml (simple "key: value" lines).
 setting() { # <key>
@@ -105,6 +105,15 @@ check_account() {
   [[ "${WT_AGENT:-}" == 1 ]] && return 0
   [[ "$(profile)" == demo ]] && return 0
   die "run this as your normal (desktop) user, not root; sudo is used where needed. (Only the demo profile may run as root.)"
+}
+
+# The backend runs as its own system account (BACKEND, D68): a login user of that name would be
+# turned into it (no shell, its home moved), so the desktop could no longer log in.
+BACKEND=wt-backend
+check_user_name() {
+  [[ "$(admin_user)" != "$BACKEND" ]] && return 0
+  die "your user is called $BACKEND, the name of the backend's own system account. Nothing was changed.
+Flash the SSD again with another user name in Raspberry Pi Imager (windtunnel, for example), then run the installer."
 }
 
 # ---- One change at a time ---------------------------------------------------------------
@@ -210,6 +219,7 @@ make_config() {
 
 cmd_setup() {
   check_account
+  check_user_name
   hold_lock
   ensure_toolchain
   make_config

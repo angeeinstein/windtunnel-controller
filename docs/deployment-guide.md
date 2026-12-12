@@ -22,7 +22,7 @@ safe: install, update and repair are the same step. Recorded data lives in
 | Settings for the backend | `/etc/windtunnel/config.toml` | Written by apply; change `config/local.yml` instead |
 | Secrets | `/etc/windtunnel/secrets/` | `node_token`, `ap_psk`; made once; `./windtunnel info` shows the passphrase |
 | HTTPS certificate | `/etc/windtunnel/tls/` | `cert.pem`, `key.pem`: self-signed, made once (D54); delete both and apply to make a new one |
-| Data | `/var/lib/windtunnel/` | Database and everything else the backend records. Owner `windtunnel`; nothing running as root writes in there. |
+| Data | `/var/lib/windtunnel/` | Database and everything else the backend records. Owner `wt-backend` (the backend's system account); nothing running as root writes in there. |
 | Node firmware | `/var/lib/windtunnel-firmware/<version>/` | Downloaded by apply (as root); the backend reads and serves it |
 | Agent jobs | `/var/lib/windtunnel-agent/jobs/` | Record and log of every update, repair and flash |
 
@@ -53,7 +53,8 @@ brown out. `./windtunnel info` shows whether the Pi has seen undervoltage.
    * Device *Raspberry Pi 5*, operating system *Raspberry Pi OS (64-bit)* (the one
      **with desktop**, current release, Debian 13 "Trixie"), storage: the SSD.
    * In the customisation ("Edit settings"): host name `windtunnel`; a user name and
-     password (this is your account on the Pi; the touchscreen logs in as this user);
+     password (this is your account on the Pi; the touchscreen logs in as this user),
+     for example `windtunnel` and a real password (SSH is on);
      time zone `Europe/Vienna` and your keyboard layout; under *Services* enable SSH.
    * **Leave Wi-Fi empty.** The built-in Wi-Fi becomes the tunnel's access point. (If
      you set it anyway, the Pi uses it for the installation; at the next restart the
@@ -236,7 +237,18 @@ active before the last update and applies it. The checkout is then not on a bran
 * `./windtunnel update` returns to the newest version of the branch;
 * `./windtunnel rollback` again returns to where the rollback started.
 
-Rolling back changes the software only. Recorded data stays. If the newer version
+Rolling back changes the software only. Recorded data stays. To roll back to a version
+from before the backend's account was renamed to `wt-backend` (D68, December 2026), first
+give the account its old name back, then roll back:
+
+```bash
+sudo systemctl stop windtunnel
+sudo usermod --login windtunnel wt-backend
+sudo groupmod --new-name windtunnel wt-backend
+./windtunnel rollback
+```
+
+The older version's login user must then not be called `windtunnel`. If the newer version
 had already changed the database layout, the older backend refuses to start on it
 rather than write into a layout it does not know: the System screen is then not
 reachable, `./windtunnel logs` says so, and `./windtunnel update` brings the newer
@@ -250,7 +262,7 @@ update is then lost from the database, so export it first:
 
 ```bash
 sudo systemctl stop windtunnel
-sudo -u windtunnel cp /var/lib/windtunnel/backups/windtunnel_before-*.db /var/lib/windtunnel/windtunnel.db
+sudo -u wt-backend cp /var/lib/windtunnel/backups/windtunnel_before-*.db /var/lib/windtunnel/windtunnel.db
 sudo rm -f /var/lib/windtunnel/windtunnel.db-wal /var/lib/windtunnel/windtunnel.db-shm
 sudo systemctl start windtunnel
 ``` Older node firmware versions are kept in
@@ -260,7 +272,7 @@ sudo systemctl start windtunnel
 
 The backend runs without root rights. For the few actions that need root it asks the
 agent (`windtunnel-agent.service`, root), through a Unix socket that only the group
-`windtunnel` can open. The agent offers a fixed list of actions and checks every
+`wt-backend` can open. The agent offers a fixed list of actions and checks every
 argument; nothing is passed through a shell.
 
 | Action | What it does |
