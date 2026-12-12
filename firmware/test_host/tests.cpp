@@ -1505,6 +1505,84 @@ static void test_gp8403() {
   CHECK(std::fabs(volts(code(37.5f), 10) - 3.75f) < 0.0013f);  // within half a step (1.2 mV)
 }
 
+// The GP8403 outputs set to 0 V at boot, read from the stored config.
+static void test_gp8403_boot() {
+  using namespace gp8403;
+  auto outs = [](const std::string& comps, const char* chip_name = "esp32") {
+    Json j(R"({"schema":1,"components":[)" + comps + "]}");
+    return boot_outputs(j.p, chip(chip_name));
+  };
+  const std::string bus = R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22}})";
+  // Defaults: address 0x58, output 0; the bus at 400 kHz with pull-ups
+  std::vector<BootBus> v = outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})");
+  CHECK_EQ(v.size(), size_t(1));
+  if (v.size() == 1) {
+    CHECK_EQ(v[0].sda, 21);
+    CHECK_EQ(v[0].scl, 22);
+    CHECK_EQ(v[0].freq_hz, uint32_t(400000));
+    CHECK(v[0].pullup);
+    CHECK_EQ(v[0].outputs.size(), size_t(1));
+    CHECK_EQ(int(v[0].outputs[0].address), 0x58);
+    CHECK_EQ(v[0].outputs[0].output, 0);
+  }
+  // Both outputs of a chip, another chip, the bus's own clock and pull-ups; the bus may come after
+  v = outs(R"({"id":"a","driver":"gp8403","uses":{"bus":"b"},"params":{"address":89,"output":1,"range_v":5}},)"
+           R"({"id":"c","driver":"gp8403","uses":{"bus":"b"},"params":{"address":89}},)"
+           R"({"id":"d","driver":"gp8403","uses":{"bus":"b"},"params":{"address":95,"output":1}},)"
+           R"({"id":"b","driver":"i2c_bus","pins":{"sda":18,"scl":19},"params":{"freq_hz":100000,"pullup":false}})");
+  CHECK_EQ(v.size(), size_t(1));
+  if (v.size() == 1) {
+    CHECK_EQ(v[0].freq_hz, uint32_t(100000));
+    CHECK(!v[0].pullup);
+    CHECK_EQ(v[0].outputs.size(), size_t(3));
+    if (v[0].outputs.size() == 3) {
+      CHECK_EQ(int(v[0].outputs[0].address), 89);
+      CHECK_EQ(v[0].outputs[0].output, 1);
+      CHECK_EQ(v[0].outputs[1].output, 0);
+      CHECK_EQ(int(v[0].outputs[2].address), 95);
+    }
+  }
+  // Two buses, in the order of their first output; an output named twice is written once
+  v = outs(bus + R"(,{"id":"b2","driver":"i2c_bus","pins":{"sda":25,"scl":26}},)"
+                 R"({"id":"x","driver":"gp8403","uses":{"bus":"b2"}},{"id":"y","driver":"gp8403","uses":{"bus":"b"}},)"
+                 R"({"id":"z","driver":"gp8403","uses":{"bus":"b2"}})");
+  CHECK_EQ(v.size(), size_t(2));
+  if (v.size() == 2) {
+    CHECK_EQ(v[0].sda, 25);
+    CHECK_EQ(v[0].outputs.size(), size_t(1));
+    CHECK_EQ(v[1].sda, 21);
+  }
+  // Also from a config the firmware would refuse (an unknown parameter, a bad sensor elsewhere)
+  CHECK_EQ(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"new_thing":1}},)"
+                      R"({"id":"s","driver":"nope"})").size(), size_t(1));
+  // A bad clock falls back to 400 kHz
+  v = outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22},"params":{"freq_hz":5}},)"
+           R"({"id":"fan","driver":"gp8403","uses":{"bus":"b"}})");
+  CHECK(v.size() == 1 && v[0].freq_hz == 400000);
+  // Left out: no such bus, not a bus, no bus named, pins that are not I2C pins on this chip, a bad address or output
+  CHECK(outs(R"({"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"gpio_out","pins":{"pin":21}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403"})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":34,"scl":22}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());  // input-only
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":6,"scl":22}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());  // flash
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":21}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":21,"scl":22.5}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());
+  CHECK(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":40,"scl":41}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})").empty());  // no such pins on the ESP32
+  CHECK_EQ(outs(R"({"id":"b","driver":"i2c_bus","pins":{"sda":40,"scl":41}},{"id":"fan","driver":"gp8403","uses":{"bus":"b"}})",
+                "esp32s3").size(), size_t(1));
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"address":87}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"address":"88"}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"output":2}})").empty());
+  CHECK(outs(bus + R"(,{"id":"fan","driver":"gp8403","uses":{"bus":"b"},"params":{"output":0.5}})").empty());
+  // ... and nothing else: other drivers on the bus, no components, not a config
+  CHECK(outs(bus + R"(,{"id":"p","driver":"ads1115","uses":{"bus":"b"}})").empty());
+  CHECK(outs("").empty());
+  Json not_cfg("[1,2]");
+  CHECK(boot_outputs(not_cfg.p, chip("esp32")).empty());
+  CHECK(boot_outputs(nullptr, chip("esp32")).empty());
+}
+
 static void test_pulse_counter() {
   using namespace pulse_counter;
   constexpr int64_t ms = 1000, s = 1000000, timeout = 2 * s;
@@ -1991,7 +2069,7 @@ int main(int argc, char** argv) {
       {"colour", test_colour},
       {"codecs", test_codecs},           {"simgen", test_simgen},
       {"ads1115", test_ads1115},         {"bme280", test_bme280},   {"as5600", test_as5600},
-      {"gp8403", test_gp8403},
+      {"gp8403", test_gp8403},           {"gp8403_boot", test_gp8403_boot},
       {"pulse_counter", test_pulse_counter},
       {"ws_message", test_ws_message},   {"json_limits", test_json_limits},
       {"boot_guard", test_boot_guard},

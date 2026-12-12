@@ -372,10 +372,16 @@ set in steps of 0.025 % (2.4 mV at 10 V).
   sets what the fan needs: start at 0 %, no fade, 0 % when no command arrives.
 * When you remove the component or change its settings, the node sets the output to 0 V first.
 
-> **Warning:** The board keeps its last voltage while the node restarts (until the node has set
-> it up again, a second or two) and while the node is in safe mode, which does not run the
-> setup. Do not rely on this signal alone to stop the fan: the drive's own stop or enable input
-> has to stop it too.
+* **When the node restarts** (after an update, a crash or a power dip of the node alone) the
+  board itself keeps its voltage. So the first thing the node does when it starts, before Wi-Fi,
+  is to set every GP8403 output of its stored setup to 0 V: also in safe mode, and also when it
+  will not run that setup. That is about half a second after the restart, or 1–2 s after a crash.
+  If the board does not answer then (unplugged, a stuck bus), the node goes on starting and the
+  output keeps its voltage.
+
+> **Warning:** Until then, and when the node itself hangs without restarting, the voltage stays
+> as it was. Do not rely on this signal alone to stop the fan: the drive's own stop or enable
+> input has to stop it too.
 
 ## Servo (`servo_pwm`) {#servo-pwm}
 

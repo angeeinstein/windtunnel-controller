@@ -637,9 +637,11 @@ Shape as in the spec, plus:
   setpoint; at once with `max_rate_pct_s` 0), `disable` sets 0 V at once;
   the next setpoint fades up from 0 %. When the component stops (removed or
   changed by a new config, or the node stopping its components) the output
-  is set to 0 V first. The chip keeps its last voltage while the node
-  restarts, until the stored config sets it up again (and in safe mode,
-  where the config is not applied).
+  is set to 0 V first. The chip itself is not reset when the node restarts,
+  so at every boot, before the stored config is checked (and also when it
+  is then not applied: safe mode, a config this firmware refuses), every
+  `gp8403` output the stored config names is set to 0 V (see **gp8403**
+  below).
 * RGB LEDs (`rgb_led`) show white at `initial` from start until the first
   setpoint; every change shows at once, without a fade. Failsafe `hold` keeps
   the colour, `value` sets the brightness (`level`) and keeps hue and
@@ -908,6 +910,24 @@ Driver behaviour:
   chip's non-volatile store (its value at power-up) is never written. Its
   state has `level` (what the chip took, `null` while failing), `volts` and
   `target`. Counted on its bus as 100 writes a second.
+  **0 V at every boot:** the chip keeps its voltage while the node restarts
+  (a crash, a watchdog, an update, `node.reboot`). So the first thing the
+  node does with its stored config, before WiFi and before checking it
+  (`config_service::boot`, right after the pins it names are released), is
+  to write code 0 to every `gp8403` output it names: the bus pins and clock
+  come from the config's `i2c_bus` (read leniently, so also from a config
+  this firmware refuses, and also in safe mode); outputs whose bus is
+  missing, or whose pins are not I²C pins on this chip, are left out
+  (`core/gp8403.cpp`, host-tested). Only the data register is written, not
+  the range nor the non-volatile store. Each output is tried twice, and the
+  writes stop after 100 ms in all, so a stuck bus or a missing chip delays
+  the boot by about 0.1 s at most; a failure is logged ("could not set
+  0 V") and the boot goes on. The log line "GP8403 outputs done … ms after
+  start" says when. From the reset that is the boot itself, roughly 0.3–0.5
+  s (bootloader, which checks the image, then the app's start), and after a
+  crash also the panic handler and the core dump written to flash, about
+  1–2 s in all. Then, unless in safe mode, the component starts at
+  `initial`.
 * **rgb_led**: WS2812, WS2812B and SK6812 (RGB) LEDs on one data line, sent
   by an RMT channel at 0.1 µs steps (a 0 bit 0.3 µs high and 0.9 µs low, a 1
   bit 0.9 µs high and 0.3 µs low, then 280 µs low so the LEDs take the

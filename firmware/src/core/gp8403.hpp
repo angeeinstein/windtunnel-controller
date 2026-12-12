@@ -16,6 +16,10 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
+
+#include "board.hpp"
+#include "cJSON.h"
 
 namespace wt::gp8403 {
 
@@ -56,5 +60,26 @@ inline void output_bytes(int output, uint16_t c, uint8_t out[3]) {
 // bytes (4 x 9 clock cycles).
 constexpr int kWriteClocks = 4 * 9;
 constexpr double kBusClocksPerS = (100 + 2) * kWriteClocks;
+
+// ---- 0 V at boot --------------------------------------------------------------
+// The chip keeps its last voltage while the node restarts. So at every boot,
+// before the stored config is checked or applied (and also when it is not:
+// safe mode, a config this firmware refuses), every GP8403 output the stored
+// config names is set to 0 V (app/config_service.cpp). These are those
+// outputs, grouped by the bus they are on, read from the stored config as
+// leniently as is safe: an output is left out when its bus or its pins cannot
+// be found or are not I2C pins on this chip, or its address or output is not
+// one the driver knows; a missing setting takes the driver's default.
+struct BootOutput {
+  uint8_t address;
+  int output;
+};
+struct BootBus {
+  int sda, scl;
+  uint32_t freq_hz;
+  bool pullup;
+  std::vector<BootOutput> outputs;
+};
+std::vector<BootBus> boot_outputs(const cJSON* cfg, const board::Chip& chip);
 
 }  // namespace wt::gp8403
