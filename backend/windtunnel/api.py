@@ -1830,6 +1830,7 @@ async def repair(c: Core = Depends(core)) -> dict:
 @router.get("/system/network")
 async def network(request: Request, c: Core = Depends(core)) -> dict:
     """Access point, internet uplink and connected nodes. The AP passphrase only for the admin.
+    `adapters`: the Wi-Fi adapters for the uplink (the USB stick), empty when none is plugged in.
     `bench`: the network the nodes join instead of the access point (config.toml [nodes], a
     bench test), or null."""
     agent_ap = await _agent(c, "ap.get")
@@ -1838,13 +1839,13 @@ async def network(request: Request, c: Core = Depends(core)) -> dict:
     if c.auth.valid(request.cookies.get("wt_admin")):
         ap["psk"] = agent_ap.get("psk", "")
     up = await _agent(c, "uplink.status")
-    try:  # saved uplink networks; fails without NetworkManager or the second adapter
-        saved = (await c.agent.call("uplink.list", {"scan": False})).get("saved", [])
-    except AgentError:
-        saved = []
+    try:  # saved uplink networks and the Wi-Fi adapters besides the access point's (the USB stick)
+        listed = await c.agent.call("uplink.list", {"scan": False})
+    except AgentError:  # no NetworkManager here
+        listed = {}
     ssid, _, server = c.node_network()
     bench = {"ssid": ssid, "server": server} if c.settings.nodes.wifi_ssid else None
-    return {"ap": ap, "uplink": up, "saved": saved, "bench": bench,
+    return {"ap": ap, "uplink": up, "saved": listed.get("saved", []), "adapters": listed.get("adapters", []), "bench": bench,
             "clients": [n for n in c.hub.summary() if n["online"]]}
 
 
@@ -1895,6 +1896,13 @@ class UplinkBody(Body):
     psk: str = Field("", max_length=63)
 
 
+@router.get("/system/uplink/scan", dependencies=ADMIN)
+async def uplink_scan(c: Core = Depends(core)) -> dict:
+    """The Wi-Fi networks the USB stick sees, strongest first, to pick one to save."""
+    listed = await _agent(c, "uplink.list", {"scan": True})
+    return {"adapters": listed.get("adapters", []), "visible": listed.get("visible", [])}
+
+
 @router.post("/system/uplink", dependencies=ADMIN)
 async def uplink_join(body: UplinkBody, c: Core = Depends(core)) -> dict:
     return await _agent(c, "uplink.join", body.model_dump())
@@ -1927,13 +1935,14 @@ async def power(body: PowerBody, c: Core = Depends(core)) -> dict:
 
 
 class ButtonBody(Body):
-    action: Literal["shutdown", "cancel", "press"]
+    action: Literal["shutdown", "restart", "cancel", "press"]
 
 
 @router.post("/system/power/button")
 async def power_button(body: ButtonBody, c: Core = Depends(core)) -> dict:
-    """The answer to the question a press of the Pi's power button opens on the screens. No PIN:
-    whoever pressed it stands at the machine, and only the 30 s after a press accept it. `press`
+    """The answer to the question a press of the Pi's power button opens on the screens (shut down,
+    restart or cancel). No PIN: whoever pressed it stands at the machine, and only the 30 s after a
+    press accept it. `press`
     stands in for the button in a demo."""
     if body.action == "press":
         if not c.agent.simulates("system"):
@@ -1943,10 +1952,10 @@ async def power_button(body: ButtonBody, c: Core = Depends(core)) -> dict:
         await _agent(c, "system.button.cancel")
     else:
         if not (await _agent(c, "system.button")).get("open"):
-            raise fail(409, "not_pressed", "The power button was pressed too long ago. Press it again to shut down.")
-        # First the shutdown, which the agent refuses while an update runs: a refused one must not
-        # stop a test. It follows in 3 s; stopping the backend stops the fan, and so does this.
-        await _agent(c, "system.shutdown")
+            raise fail(409, "not_pressed", "The power button was pressed too long ago. Press it again.")
+        # First the shutdown or restart, which the agent refuses while an update runs: a refused one
+        # must not stop a test. It follows in 3 s; stopping the backend stops the fan, and so does this.
+        await _agent(c, "system.reboot" if body.action == "restart" else "system.shutdown")
         c.control.stop("power button")
         await _agent(c, "system.button.cancel")
     c.set_power_button(await _agent(c, "system.button"))

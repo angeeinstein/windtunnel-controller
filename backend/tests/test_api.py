@@ -307,8 +307,12 @@ def test_network_hides_the_ap_passphrase_without_admin(client):
     assert "psk" not in net["ap"] and net["ap"]["address"] == "10.42.0.1" and net["bench"] is None
     assert net["saved"] == [{"ssid": "Phone hotspot", "active": False}]
     assert net["uplink"]["state"] in ("none", "connected", "internet")
+    assert net["adapters"] == ["wlan1"]  # the USB Wi-Fi stick
+    assert client.get("/api/system/uplink/scan").status_code == 403  # a scan needs the admin too
     client.post("/api/auth/unlock", json={"pin": "1234"})
     assert client.get("/api/system/network").json()["ap"]["psk"] == "demo-passphrase"
+    scan = client.get("/api/system/uplink/scan").json()
+    assert scan["adapters"] == ["wlan1"] and scan["visible"][0]["ssid"] == "Phone hotspot"
 
 
 def test_ap_change_reports_the_agents_revert_time(client):
@@ -1904,7 +1908,7 @@ def test_a_stuck_node_does_not_hold_up_the_others_outputs(client):
 
 def test_the_power_button_asks_before_the_pi_shuts_down(client):
     """A short press of the Pi's power button opens a question on every screen (no PIN); Shut down
-    answers it within its 30 s, Cancel closes it; without a press nothing shuts down."""
+    or Restart answers it within its 30 s, Cancel closes it; without a press nothing happens."""
     c = client.app.state.core
     post = lambda action: client.post("/api/system/power/button", json={"action": action})  # noqa: E731
     r = post("shutdown")
@@ -1917,6 +1921,24 @@ def test_the_power_button_asks_before_the_pi_shuts_down(client):
     c.control.mode = "manual"  # a running fan is stopped first
     r = post("shutdown")
     assert r.status_code == 200 and r.json()["open"] is False
+    assert c.control.mode == "stopped"
+    assert post("restart").status_code == 409  # answered: a restart needs a new press
+    reboots = []
+    real = c.agent.call
+
+    async def call(action, args=None, **kw):
+        reboots.append(action)
+        return await real(action, args, **kw)
+
+    c.agent.call = call
+    try:
+        post("press")
+        c.control.mode = "manual"
+        r = post("restart")
+    finally:
+        c.agent.call = real
+    assert r.status_code == 200 and r.json()["open"] is False
+    assert "system.reboot" in reboots and "system.shutdown" not in reboots
     assert c.control.mode == "stopped"
 
 

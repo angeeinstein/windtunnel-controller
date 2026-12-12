@@ -70,10 +70,15 @@ internet*, *offline*).
 
 * **USB tethering:** connect a phone by USB and turn on USB tethering on the phone. No
   setup needed.
-* **Phone hotspot through a USB Wi-Fi stick:** plug the stick into the Pi. Save the hotspot
-  once: **Tunnel network** → **Internet uplink networks** (admin PIN), enter its
-  **Network name** and **Password**, tap **Add network**. From then on the Pi joins it by
-  itself whenever it is in range. **Forget** removes a saved network.
+* **Phone hotspot through a USB Wi-Fi stick:** plug the stick into the Pi. **Tunnel network**
+  → **USB WiFi stick** says *found* once the Pi sees it (with its name, e.g. `wlan1`), and
+  which network it is connected to; *not plugged in* if the Pi does not see it. Save the
+  hotspot once: **Internet uplink networks** (admin PIN) lists the **Networks in range**;
+  tap **Choose** next to the hotspot (or type its **Network name**), enter the **Password**
+  and tap **Add network**. From then on the Pi joins it by itself whenever it is in range.
+  **Look again** searches once more; **Forget** removes a saved network.
+
+  ![Saving the phone hotspot for the USB Wi-Fi stick](img/system-uplink.webp "Tunnel network → Internet uplink networks")
 * **A network cable**, if there is one at the tunnel.
 
 ## Open the page from the phone's network {#other-networks}
@@ -102,6 +107,7 @@ the browser warns (*Your connection is not private*): choose **Advanced**, then
 | The network `windtunnel` is not in the list | Wait a minute after switching the Pi on. If a change was made, look for the new name, or wait 3 minutes for the old one to come back. See [Common problems](help:troubleshooting/common-problems#access-point). |
 | The laptop joins but the page does not open | Use `http://10.42.0.1/` (not `https://` unless needed, and not a `.local` name). |
 | *No internet* on the phone | Intended: the access point has none. Keep the phone on it. |
+| **USB WiFi stick** says *not plugged in*, but it is | Plug it in again (another USB port), wait 10 s, reload the page. If it still is not found, Linux has no driver for this stick: use another stick, or USB tethering. |
 | The Internet line says *offline* | Turn on the hotspot or USB tethering; check that the hotspot is saved under **Internet uplink networks**. |
 | *no internet*: the uplink is connected, but GitHub cannot be reached | The phone itself has no data, or the network blocks GitHub. |
 | *Node network* instead of *Tunnel network* | This is a test setup whose nodes use another Wi-Fi, set in `config/local.yml` on the computer. |

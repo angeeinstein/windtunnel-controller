@@ -573,7 +573,8 @@ export interface paths {
         put?: never;
         /**
          * Start Balance Calibration
-         * @description Starts a new weight calibration (the one before is dropped).
+         * @description Starts a new weight calibration. One in progress with readings that were not saved is
+         *     replaced only with `replace` (its readings are lost); answers `warnings` about the plan file.
          */
         post: operations["start_balance_calibration_api_balance_calibration_post"];
         /** Balance Calibration Discard */
@@ -582,26 +583,6 @@ export interface paths {
         head?: never;
         /** Balance Calibration Settings */
         patch: operations["balance_calibration_settings_api_balance_calibration_patch"];
-        trace?: never;
-    };
-    "/api/balance/calibration/plan": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Balance Calibration Plan
-         * @description The load plan: from a CSV file (name, direction, grams, x_mm, y_mm, z_mm), or the preset's.
-         */
-        put: operations["balance_calibration_plan_api_balance_calibration_plan_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
         trace?: never;
     };
     "/api/balance/calibration/capture": {
@@ -1553,6 +1534,7 @@ export interface paths {
         /**
          * Network
          * @description Access point, internet uplink and connected nodes. The AP passphrase only for the admin.
+         *     `adapters`: the Wi-Fi adapters for the uplink (the USB stick), empty when none is plugged in.
          *     `bench`: the network the nodes join instead of the access point (config.toml [nodes], a
          *     bench test), or null.
          */
@@ -1597,6 +1579,26 @@ export interface paths {
         put?: never;
         /** Confirm Ap */
         post: operations["confirm_ap_api_system_ap_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/uplink/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Uplink Scan
+         * @description The Wi-Fi networks the USB stick sees, strongest first, to pick one to save.
+         */
+        get: operations["uplink_scan_api_system_uplink_scan_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1682,8 +1684,9 @@ export interface paths {
         put?: never;
         /**
          * Power Button
-         * @description The answer to the question a press of the Pi's power button opens on the screens. No PIN:
-         *     whoever pressed it stands at the machine, and only the 30 s after a press accept it. `press`
+         * @description The answer to the question a press of the Pi's power button opens on the screens (shut down,
+         *     restart or cancel). No PIN: whoever pressed it stands at the machine, and only the 30 s after a
+         *     press accept it. `press`
          *     stands in for the button in a demo.
          */
         post: operations["power_button_api_system_power_button_post"];
@@ -2040,7 +2043,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "shutdown" | "cancel" | "press";
+            action: "shutdown" | "restart" | "cancel" | "press";
         };
         /** CalCapture */
         CalCapture: {
@@ -2091,24 +2094,6 @@ export interface components {
                 number
             ];
         };
-        /** CalPlan */
-        CalPlan: {
-            /** Csv */
-            csv?: string | null;
-            /**
-             * Offset
-             * @default [
-             *       0,
-             *       0,
-             *       0
-             *     ]
-             */
-            offset?: [
-                number,
-                number,
-                number
-            ];
-        };
         /** CalSettings */
         CalSettings: {
             /** Standing */
@@ -2140,6 +2125,26 @@ export interface components {
              * @default 15
              */
             average_s?: number;
+            /** Csv */
+            csv?: string | null;
+            /**
+             * Offset
+             * @default [
+             *       0,
+             *       0,
+             *       0
+             *     ]
+             */
+            offset?: [
+                number,
+                number,
+                number
+            ];
+            /**
+             * Replace
+             * @default false
+             */
+            replace?: boolean;
         };
         /** CalibrationBody */
         CalibrationBody: {
@@ -3990,41 +3995,6 @@ export interface operations {
             };
         };
     };
-    balance_calibration_plan_api_balance_calibration_plan_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CalPlan"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     balance_calibration_capture_api_balance_calibration_capture_post: {
         parameters: {
             query?: never;
@@ -5808,6 +5778,28 @@ export interface operations {
         };
     };
     confirm_ap_api_system_ap_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    uplink_scan_api_system_uplink_scan_get: {
         parameters: {
             query?: never;
             header?: never;
