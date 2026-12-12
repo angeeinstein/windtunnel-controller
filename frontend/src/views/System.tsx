@@ -781,7 +781,13 @@ function UplinkDialog({ close, net, onDone }: { close: Close; net: NetworkInfo; 
               setSsid('');
               setPsk('');
               await refresh();
-              toast(r.connected ? 'Network saved and connected' : 'Network saved. The Pi joins it when it is in range.');
+              toast(
+                r.connected
+                  ? 'Network saved and connected'
+                  : stick
+                    ? 'Network saved. The Pi joins it when it is in range.'
+                    : 'Network saved. The Pi joins it once the USB WiFi stick is plugged in.',
+              );
             }, 'Changing uplink networks needs the admin PIN.')
           }
         >

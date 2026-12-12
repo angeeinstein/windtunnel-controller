@@ -749,14 +749,12 @@ def uplink_list(args):
 @action("uplink.join", required=("ssid",), optional=("psk",))
 def uplink_join(args):
     """Saves a Wi-Fi network for the uplink adapter (e.g. the phone hotspot) and connects.
-    The UI runs on the access point, so a failed join never cuts anyone off."""
+    The UI runs on the access point, so a failed join never cuts anyone off. Without the USB
+    stick it is only saved: NetworkManager joins it once the stick is plugged in."""
     require_nm()
     ssid = ssid_arg(args)
     psk = psk_arg(args, required=False)
     adapters = uplink_adapters()
-    if not adapters:
-        raise Refused("no second Wi-Fi adapter: plug in the USB Wi-Fi stick (the built-in one is the access point)",
-                      "unavailable")
     ap = ap_device()
     for profile in wifi_profiles():
         if profile["ssid"] == ssid:
@@ -775,6 +773,9 @@ def uplink_join(args):
     code, output = nmcli(*settings)
     if code != 0:
         raise Refused(output or "NetworkManager did not save the network", "failed")
+    if not adapters:
+        return {"saved": True, "connected": False,
+                "message": "no USB Wi-Fi stick: the Pi joins this network once the stick is plugged in"}
     code, output = nmcli("--wait", "45", "connection", "up", name, "ifname", adapters[0], timeout=60)
     return {"saved": True, "connected": code == 0, "message": "" if code == 0 else output}
 
