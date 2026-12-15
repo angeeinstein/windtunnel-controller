@@ -112,7 +112,7 @@
     - name: Report a pending restart
       ansible.builtin.debug:
         msg: >-
-          A restart is needed for a change to take effect (a boot setting such as the fan
-          PWM, or a system package that was updated): sudo reboot
+          A restart is needed for a change to take effect (a boot setting in config.txt, or
+          a system package that was updated): sudo reboot
       when: wt_reboot.stat.exists
       tags: always
